@@ -1,4 +1,8 @@
-# Jetbridge local direct call
+# Jetbridge
+
+Realtime media platform service for FCV2 (Atlas, Central): an SFU plus TURN with project-scoped access and SDKs. Suite Meet will eventually be built on these primitives.
+
+## Local direct call
 
 First slice of Phase A. Independent Node/mediasoup gateway, core browser SDK, and a demo with its own admission backend. No Suite, Central, Atlas, Docker or sudo required. This is a local development call, not the full Phase A release or a production service.
 
@@ -45,6 +49,6 @@ The local HMAC grant wire profile and protocol 1 are bootstrap-only contracts. B
 
 See [the slice decision](docs/decisions/0001-phase-a-slice-1.md) for deviations and remaining architectural work, and [the manifest](artifacts/manifest.json) for exact pins/digests. Existing architecture documents remain the source of the full service requirements.
 
-Architecture references: [spec](docs/spec.md), [implementation plan](docs/implementation-plan.md), [release gates](docs/handoff-gates.md), [environment survey](docs/research/runway-dev-recon.md).
+Architecture references: [spec](docs/spec.md), [implementation plan](docs/implementation-plan.md), [release gates](docs/handoff-gates.md), [environment survey](docs/research/runway-dev-recon.md), [local Atlas/Central baseline](docs/dev/fc-baseline.md) (`scripts/fc-baseline.sh start|stop|status`).
 
 Repository boundary: never modify the existing Runway/Atlas/Central checkouts or their configuration (`~/projects/exp/fc-bench`, `~/projects/exp/runway`), or Suite. Integrate through adapters in their owning repositories when separately authorized.
