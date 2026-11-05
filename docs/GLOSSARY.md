@@ -1,0 +1,50 @@
+# FCV2 realtime service
+
+Vocabulary for the independent realtime service and applications that consume it. Suite's [Meet Integrations glossary](/home/t3code/projects/suite/.scratch/meet-sdks/GLOSSARY.md) supplies prior terminology to evaluate as this model develops.
+
+## Language
+
+**Project**:
+An isolated collection of realtime resources with its own credentials and quotas.
+_Avoid_: Suite site, billing account
+
+**Room**:
+A persistent conversation identity and its policy, independent of whether a call is active.
+_Avoid_: Media session
+
+**Media Session**:
+One active incarnation of media activity within a room.
+_Avoid_: Room, participant connection
+
+**Subject**:
+An application-asserted participant identity within a project, including a guest identity.
+_Avoid_: Service account, verified human
+
+**Participant Connection**:
+One separately authorized live presence of a subject in a media session.
+_Avoid_: Subject, media session
+
+**Application Moderation**:
+An application's decisions about who may join a conversation and what participants may do within it.
+_Avoid_: Platform suspension, content inspection
+
+**Service Enforcement**:
+The realtime service's application of authorized access and media restrictions to active and future connections.
+_Avoid_: UI state, application policy
+
+**Platform Abuse Response**:
+Actions by the service operator concerning misuse of a customer project or the service as a whole, including investigation and suspension.
+_Avoid_: Room moderation
+
+**Content Inspection**:
+Examination of the substance of audio, video or messages to identify content subject to a policy.
+_Avoid_: E2EE enforcement, traffic metadata
+
+**Hosted Service**:
+The realtime service operated by FCV2 for its customers.
+_Avoid_: Suite Cloud, Suite site
+
+**Self-hosted Service**:
+The realtime service operated independently by its deployer.
+_Avoid_: Customer application, SDK
+
