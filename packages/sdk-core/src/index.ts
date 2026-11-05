@@ -29,7 +29,10 @@ const authCodes = new Set([
   "identity_in_use",
 ]);
 export class Call {
-  constructor(private readonly options: { iceTransportPolicy?: "all" | "relay"; turnTransport?: "udp" | "tcp" | "tls" } = {}) {}
+  constructor(private readonly options: {
+    iceTransportPolicy?: "all" | "relay";
+    turnTransport?: "udp" | "tcp" | "tls";
+  } = {}) {}
   state: State = "idle";
   onTrack?: (track: MediaStreamTrack, producerId: string) => void;
   onTrackClosed?: (producerId: string) => void;
@@ -154,7 +157,19 @@ export class Call {
       const { Device } = await import("mediasoup-client");
       this.device = new Device();
       await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
-      const iceServers = (joined.iceServers ?? []).map((server: any) => ({ ...server, urls: server.urls.filter((url: string) => !this.options.turnTransport || (this.options.turnTransport === "tls" ? url.startsWith("turns:") : url.startsWith("turn:") && url.includes(`transport=${this.options.turnTransport}`))) })).filter((server: any) => server.urls.length);
+      const iceServers = (joined.iceServers ?? [])
+        .map((server: RTCIceServer) => ({
+          ...server,
+          urls: (Array.isArray(server.urls) ? server.urls : [server.urls])
+            .filter((url) => {
+              const protocol = this.options.turnTransport;
+              if (!protocol) return true;
+              return protocol === "tls"
+                ? url.startsWith("turns:")
+                : url.startsWith("turn:") && url.includes(`transport=${protocol}`);
+            }),
+        }))
+        .filter((server: RTCIceServer) => server.urls.length);
       const ice = { iceServers, iceTransportPolicy: this.options.iceTransportPolicy };
       this.send = this.device.createSendTransport(
         { ...(await this.request("createTransport", { direction: "send" })), ...ice },

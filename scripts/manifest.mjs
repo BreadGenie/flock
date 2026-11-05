@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 const sha = (file) =>
@@ -15,6 +15,8 @@ function walk(path) {
 for (const dir of ["packages", "examples", "tests"]) walk(dir);
 files.push(
   "scripts/dev.sh",
+  "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/probe-turn.py",
+  "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
   "scripts/install.sh",
   "scripts/manifest.mjs",
   ".node-version",
@@ -43,7 +45,7 @@ const vite = JSON.parse(
 );
 dependencies.vite = { version: vite.version, license: vite.license };
 const manifest = {
-  release: "0.1.0-local-direct",
+  release: "0.1.0-turn-public",
   productionReady: false,
   suiteReference: {
     revision: "39940b786092554e9632c1391d1e0636c0ef77d8",
@@ -77,11 +79,13 @@ const manifest = {
     major: 1,
     minor: 0,
     testedPairs: ["sdk-core 0.1.0 / server 0.1.0"],
-    requiredCapabilities: ["direct-udp", "audio-opus", "video-vp8"],
+    requiredCapabilities: ["direct-udp", "audio-opus", "video-vp8", "turn-rest", "forced-relay"],
     predecessor: null,
   },
   dependencies,
+  nativeSources: JSON.parse(readFileSync("scripts/turn-sources.json")),
   artifacts: {
+    ...(existsSync(".dev/turn/bin/turnserver") ? { coturn: { version: "4.18.0", sha256: sha(".dev/turn/bin/turnserver"), patches: [] } } : {}),
     sdk: {
       path: "artifacts/jetbridge-sdk-core-0.1.0.tgz",
       sha256: sha("artifacts/jetbridge-sdk-core-0.1.0.tgz"),
@@ -93,8 +97,8 @@ const manifest = {
     },
   },
   limits: [
-    "local development only",
-    "no TURN, Datum, native expiry, fencing, E2EE or production qualification",
+    "development only; real external media qualification pending",
+    "no Datum, native expiry, fencing, E2EE or production qualification",
   ],
 };
 writeFileSync(
