@@ -1,7 +1,10 @@
 node_modules/
 dist/
+.dev/
+*.tsbuildinfo
+test-results/
+playwright-report/
 .venv/
 __pycache__/
-.dev/
 *.log
 .env

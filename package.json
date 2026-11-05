@@ -1,0 +1,28 @@
+{
+  "name": "jetbridge",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "yarn@1.22.22",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -p packages/server && tsc -p packages/sdk-core",
+    "pack:sdk": "npm pack ./packages/sdk-core --pack-destination artifacts",
+    "setup": "yarn build && yarn pack:sdk && npm --prefix examples/two-person ci && npm --prefix examples/two-person run build",
+    "test": "tsx --test tests/*.test.ts",
+    "test:browser": "playwright test"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "tsx": "4.20.6",
+    "@types/node": "24.10.0",
+    "@types/ws": "8.18.1",
+    "@playwright/test": "1.58.2"
+  },
+  "type": "module",
+  "engines": {
+    "node": "24.21.0",
+    "yarn": "1.22.22"
+  }
+}

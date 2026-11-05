@@ -1,0 +1,287 @@
+import type { Device, types } from "mediasoup-client";
+export class AuthorizationError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AuthorizationError";
+  }
+}
+export class JetbridgeError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "JetbridgeError";
+  }
+}
+export type State = "idle" | "connected" | "joined" | "closed";
+export type Source = "camera" | "mic" | "screen";
+const authCodes = new Set([
+  "invalid_grant",
+  "invalid_credentials",
+  "grant_expired",
+  "scope_mismatch",
+  "grant_replayed",
+  "not_joined",
+  "identity_in_use",
+]);
+export class Call {
+  state: State = "idle";
+  onTrack?: (track: MediaStreamTrack, producerId: string) => void;
+  onTrackClosed?: (producerId: string) => void;
+  onError?: (error: Error) => void;
+  onStateChange?: (state: State) => void;
+  private socket?: WebSocket;
+  private device?: Device;
+  private send?: types.Transport;
+  private recv?: types.Transport;
+  private sequence = 0;
+  private pending = new Map<
+    number,
+    {
+      resolve: (v: any) => void;
+      reject: (e: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private publications = new Map<Source, types.Producer>();
+  private consumers = new Map<string, types.Consumer>();
+  private subscriptions = Promise.resolve();
+  private buffered: { id: string }[] = [];
+  private change(state: State) {
+    this.state = state;
+    this.onStateChange?.(state);
+  }
+  async connect(url: string) {
+    if (this.state !== "idle" && this.state !== "closed")
+      throw new JetbridgeError(
+        "invalid_state",
+        "Leave before connecting again",
+      );
+    const socket = new WebSocket(url);
+    this.socket = socket;
+    socket.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id !== undefined) {
+        const p = this.pending.get(m.id);
+        if (!p) return;
+        clearTimeout(p.timer);
+        this.pending.delete(m.id);
+        if (m.error)
+          p.reject(
+            authCodes.has(m.error.code)
+              ? new AuthorizationError(m.error.code, m.error.message)
+              : new JetbridgeError(m.error.code, m.error.message),
+          );
+        else p.resolve(m.result);
+      } else if (m.event === "producer") {
+        if (!this.recv) this.buffered.push(m.data);
+        else this.subscribe(m.data.id);
+      } else if (m.event === "producerClosed") {
+        this.consumers.get(m.data.id)?.close();
+        this.consumers.delete(m.data.id);
+        this.onTrackClosed?.(m.data.id);
+      }
+    };
+    socket.onclose = (e) => {
+      if (this.socket !== socket) return;
+      this.dispose();
+      if (e.code === 4003)
+        this.onError?.(
+          new AuthorizationError(
+            "grant_expired",
+            "Join grant expired; request fresh admission",
+          ),
+        );
+    };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.onopen = () => resolve();
+        socket.onerror = () =>
+          reject(
+            new JetbridgeError(
+              "connection_failed",
+              "Signaling connection failed",
+            ),
+          );
+        const timer = setTimeout(() => {
+          socket.close();
+          reject(
+            new JetbridgeError(
+              "connection_timeout",
+              "Signaling connection timed out",
+            ),
+          );
+        }, 10000);
+        socket.addEventListener("open", () => clearTimeout(timer), {
+          once: true,
+        });
+        socket.addEventListener("error", () => clearTimeout(timer), {
+          once: true,
+        });
+      });
+      this.change("connected");
+    } catch (e) {
+      socket.close();
+      this.dispose();
+      throw e;
+    }
+  }
+  private request(method: string, data: unknown = {}): Promise<any> {
+    if (this.socket?.readyState !== WebSocket.OPEN)
+      return Promise.reject(
+        new JetbridgeError("not_connected", "Connect first"),
+      );
+    const id = ++this.sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new JetbridgeError("request_timeout", `${method} timed out`));
+      }, 10000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket!.send(JSON.stringify({ id, method, data }));
+    });
+  }
+  async join(options: { token: string; project: string; room: string }) {
+    if (this.state !== "connected")
+      throw new JetbridgeError("invalid_state", "Connect before joining");
+    try {
+      const joined = await this.request("join", { ...options, protocol: 1 });
+      const { Device } = await import("mediasoup-client");
+      this.device = new Device();
+      await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
+      this.send = this.device.createSendTransport(
+        await this.request("createTransport", { direction: "send" }),
+      );
+      this.recv = this.device.createRecvTransport(
+        await this.request("createTransport", { direction: "recv" }),
+      );
+      for (const t of [this.send, this.recv])
+        t.on("connect", ({ dtlsParameters }, ok, fail) => {
+          this.request("connectTransport", {
+            transportId: t.id,
+            dtlsParameters,
+          }).then(() => ok(), fail);
+        });
+      this.send.on("produce", ({ kind, rtpParameters }, ok, fail) => {
+        this.request("produce", {
+          transportId: this.send!.id,
+          kind,
+          rtpParameters,
+        }).then(ok, fail);
+      });
+      this.change("joined");
+      for (const p of [...joined.producers, ...this.buffered])
+        this.subscribe(p.id);
+      this.buffered = [];
+      await this.subscriptions;
+    } catch (e) {
+      await this.leave();
+      throw e;
+    }
+  }
+  private subscribe(id: string) {
+    this.subscriptions = this.subscriptions
+      .then(async () => {
+        if (this.consumers.has(id) || this.state !== "joined") return;
+        const options = await this.request("consume", {
+          transportId: this.recv!.id,
+          producerId: id,
+          rtpCapabilities: this.device!.rtpCapabilities,
+        });
+        const consumer = await this.recv!.consume(options);
+        this.consumers.set(id, consumer);
+        this.onTrack?.(consumer.track, id);
+        await this.request("resume", { consumerId: consumer.id });
+      })
+      .catch((e) => this.onError?.(e));
+  }
+  async publish(source: Source): Promise<MediaStreamTrack> {
+    if (this.state !== "joined")
+      throw new JetbridgeError("invalid_state", "Join before publishing");
+    if (this.publications.has(source))
+      return this.publications.get(source)!.track!;
+    const stream =
+      source === "screen"
+        ? await navigator.mediaDevices.getDisplayMedia({ video: true })
+        : await navigator.mediaDevices.getUserMedia({
+            video: source === "camera",
+            audio: source === "mic",
+          });
+    const track = stream.getTracks()[0];
+    if (this.state !== "joined") {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new JetbridgeError("invalid_state", "Call left during capture");
+    }
+    try {
+      const producer = await this.send!.produce({ track });
+      this.publications.set(source, producer);
+      producer.on("trackended", () => {
+        void this.unpublish(source).catch((e) => this.onError?.(e));
+      });
+      return track;
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw e;
+    }
+  }
+  publishCamera() {
+    return this.publish("camera");
+  }
+  publishMic() {
+    return this.publish("mic");
+  }
+  publishScreen() {
+    return this.publish("screen");
+  }
+  async unpublish(source: Source) {
+    const p = this.publications.get(source);
+    if (!p) return;
+    this.publications.delete(source);
+    p.close();
+    await this.request("closeProducer", { producerId: p.id });
+  }
+  async inboundStats() {
+    const reports = await Promise.all(
+      [...this.consumers.values()].map((c) => c.getStats()),
+    );
+    return reports.flatMap((r) =>
+      [...r.values()]
+        .filter((v) => v.type === "inbound-rtp")
+        .map((v) => ({
+          kind: v.kind,
+          bytesReceived: v.bytesReceived as number,
+        })),
+    );
+  }
+  async leave() {
+    try {
+      if (this.state === "joined") await this.request("leave");
+    } finally {
+      this.socket?.close();
+      this.dispose();
+    }
+  }
+  private dispose() {
+    this.socket = undefined;
+    for (const p of this.publications.values()) p.close();
+    for (const c of this.consumers.values()) c.close();
+    this.publications.clear();
+    this.consumers.clear();
+    this.send?.close();
+    this.recv?.close();
+    this.send = undefined;
+    this.recv = undefined;
+    this.device = undefined;
+    this.buffered = [];
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new JetbridgeError("connection_closed", "Connection closed"));
+    }
+    this.pending.clear();
+    this.change("closed");
+  }
+}

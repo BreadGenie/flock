@@ -1,0 +1,17 @@
+{
+  "name": "@jetbridge/sdk-core",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "mediasoup-client": "3.18.8"
+  }
+}
