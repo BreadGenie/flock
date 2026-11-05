@@ -1,0 +1,124 @@
+import { test, expect } from "@playwright/test";
+test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    permissions: ["camera", "microphone"],
+  });
+  const a = await context.newPage(),
+    b = await context.newPage();
+  const base = `http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
+  for (const [page, subject] of [
+    [a, "alice"],
+    [b, "bob"],
+  ] as const) {
+    await page.goto(base);
+    await page.locator("#subject").fill(subject);
+    await page.locator("#room").fill("acceptance");
+    await page.locator("#join").click();
+    await expect(page.locator("#status")).toHaveText("joined");
+  }
+  for (const page of [a, b]) {
+    await page.locator("#camera").click();
+    await page.locator("#mic").click();
+  }
+  const stats = async (page: typeof a) =>
+    page.evaluate(
+      async () =>
+        (await (window as any).jetbridge.inboundStats()) as {
+          kind: string;
+          bytesReceived: number;
+        }[],
+    );
+  for (const page of [a, b]) {
+    await expect
+      .poll(async () => {
+        const s = await stats(page);
+        return ["audio", "video"].every((k) =>
+          s.some((v) => v.kind === k && v.bytesReceived > 0),
+        );
+      })
+      .toBe(true);
+    const first = await stats(page);
+    await expect
+      .poll(async () => {
+        const s = await stats(page);
+        return first.every((old) =>
+          s.some(
+            (v) => v.kind === old.kind && v.bytesReceived > old.bytesReceived,
+          ),
+        );
+      })
+      .toBe(true);
+    console.log("Inbound RTP increasing:", JSON.stringify(await stats(page)));
+  }
+  await a.locator("#screen").click();
+  await expect(b.locator("#remote video")).toHaveCount(2);
+  await expect
+    .poll(
+      async () =>
+        (await stats(b)).filter(
+          (s) => s.kind === "video" && s.bytesReceived > 0,
+        ).length,
+    )
+    .toBe(2);
+  await a.locator("#stopScreen").click();
+  await expect(b.locator("#remote video")).toHaveCount(1);
+  await b.locator("#leave").click();
+  await expect(b.locator("#status")).toHaveText("closed");
+  await expect(a.locator("#remote video")).toHaveCount(0);
+  await b.locator("#join").click();
+  await expect(b.locator("#status")).toHaveText("joined");
+  await expect(b.locator("#remote video")).toHaveCount(1);
+  for (const page of [a, b]) await page.locator("#leave").click();
+  await context.close();
+});
+
+test("packed SDK reports typed cross-project and wrong-room authorization errors", async ({
+  page,
+}) => {
+  const { readFileSync } = await import("node:fs");
+  const credentials = JSON.parse(
+    readFileSync(
+      `${process.env.JETBRIDGE_DATA_DIR ?? ".dev/data"}/credentials.json`,
+      "utf8",
+    ),
+  );
+  const base = `http://127.0.0.1:${process.env.SERVER_PORT ?? 7880}`;
+  const res = await fetch(base + "/v1/grants", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${credentials.projects.find((p: { id: string }) => p.id === "beta").secret}`,
+    },
+    body: JSON.stringify({ room: "private", subject: "mallory" }),
+  });
+  const { token } = await res.json();
+  await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`);
+  for (const [project, room] of [
+    ["alpha", "private"],
+    ["beta", "wrong"],
+  ]) {
+    const error = await page.evaluate(
+      async ({ token, project, room, url }) => {
+        const call = (window as any).jetbridge;
+        await call.connect(url);
+        try {
+          await call.join({ token, project, room });
+          return null;
+        } catch (e) {
+          return {
+            name: (e as any).name,
+            code: (e as any).code,
+            message: (e as any).message,
+          };
+        }
+      },
+      { token, project, room, url: base.replace("http:", "ws:") + "/signal" },
+    );
+    expect(error).toMatchObject({
+      name: "AuthorizationError",
+      code: "scope_mismatch",
+    });
+    expect(error!.message).toContain("project/room");
+  }
+});

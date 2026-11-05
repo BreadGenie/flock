@@ -1,0 +1,106 @@
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+const sha = (file) =>
+  createHash("sha256").update(readFileSync(file)).digest("hex");
+const files = [];
+function walk(path) {
+  for (const e of readdirSync(path, { withFileTypes: true })) {
+    if (["node_modules", "dist"].includes(e.name)) continue;
+    const p = `${path}/${e.name}`;
+    if (e.isDirectory()) walk(p);
+    else files.push(p);
+  }
+}
+for (const dir of ["packages", "examples", "tests"]) walk(dir);
+files.push(
+  "scripts/dev.sh",
+  "scripts/install.sh",
+  "scripts/manifest.mjs",
+  ".node-version",
+  "README.md",
+  "docs/direct-call-evidence.md",
+  "package.json",
+  "yarn.lock",
+  "tsconfig.json",
+  "playwright.config.ts",
+  "docs/decisions/0001-phase-a-slice-1.md",
+);
+const dependencies = {};
+for (const name of [
+  "mediasoup",
+  "mediasoup-client",
+  "ws",
+  "typescript",
+  "tsx",
+  "@playwright/test",
+]) {
+  const p = JSON.parse(readFileSync(`node_modules/${name}/package.json`));
+  dependencies[name] = { version: p.version, license: p.license };
+}
+const vite = JSON.parse(
+  readFileSync("examples/two-person/node_modules/vite/package.json"),
+);
+dependencies.vite = { version: vite.version, license: vite.license };
+const manifest = {
+  release: "0.1.0-local-direct",
+  productionReady: false,
+  suiteReference: {
+    revision: "39940b786092554e9632c1391d1e0636c0ef77d8",
+    access: "read-only",
+  },
+  sourceBase: execFileSync("git", ["rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim(),
+  sourceSnapshot: Object.fromEntries(files.sort().map((f) => [f, sha(f)])),
+  runtime: {
+    node: process.version,
+    yarn: "1.22.22",
+    platform: process.platform,
+    arch: process.arch,
+    nativeBuild: {
+      python: "3.14.7 (private uv environment)",
+      compiler: "Zig 0.14.1 C/C++ wrappers",
+      invoke: "3.0.3",
+      meson: "1.9.1",
+      ninja: "1.10.2.4",
+    },
+    browser: {
+      playwright: "1.58.2",
+      chromium: "145.0.7632.6",
+      artifactPlatform: "ubuntu24.04-x64",
+      host: "Ubuntu 26.04 x64",
+    },
+  },
+  schema: 1,
+  protocol: {
+    major: 1,
+    minor: 0,
+    testedPairs: ["sdk-core 0.1.0 / server 0.1.0"],
+    requiredCapabilities: ["direct-udp", "audio-opus", "video-vp8"],
+    predecessor: null,
+  },
+  dependencies,
+  artifacts: {
+    sdk: {
+      path: "artifacts/jetbridge-sdk-core-0.1.0.tgz",
+      sha256: sha("artifacts/jetbridge-sdk-core-0.1.0.tgz"),
+    },
+    worker: {
+      version: "3.19.19",
+      patches: [],
+      sha256: sha("node_modules/mediasoup/worker/out/Release/mediasoup-worker"),
+    },
+  },
+  limits: [
+    "local development only",
+    "no TURN, Datum, native expiry, fencing, E2EE or production qualification",
+  ],
+};
+writeFileSync(
+  "artifacts/manifest.json",
+  JSON.stringify(manifest, null, 2) + "\n",
+);
+console.log(
+  "artifacts/manifest.json: exact source snapshot, dependency licenses and artifact SHA256 recorded",
+);

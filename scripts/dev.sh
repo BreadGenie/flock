@@ -38,14 +38,14 @@ case "${1:-status}" in
     [[ -f examples/two-person/dist/index.html ]] || { echo 'Run yarn install && yarn setup first'; exit 1; }
     # Verify ports before starting anything; never attach to someone else’s listener.
     node --input-type=module -e 'import net from "node:net";import dgram from "node:dgram"; for(const port of [Number(process.env.SERVER_PORT),Number(process.env.DEMO_PORT)]){const s=net.createServer();await new Promise((r,j)=>{s.once("error",j);s.listen(port,"127.0.0.1",r)});await new Promise(r=>s.close(r));}const s=dgram.createSocket("udp4");await new Promise((r,j)=>{s.once("error",j);s.bind(Number(process.env.RTC_PORT),process.env.RTC_LISTEN_IP ?? "127.0.0.1",r)});s.close();'
-    nohup node packages/server/dist/index.js >.dev/server.log 2>&1 < /dev/null & echo $! >.dev/server.pid
+    setsid nohup node packages/server/dist/index.js >.dev/server.log 2>&1 < /dev/null & echo $! >.dev/server.pid
     trap 'stop' ERR
     for i in {1..100}; do
       if curl -fsS "http://127.0.0.1:$SERVER_PORT/health" >/dev/null 2>&1; then break; fi
       sleep .1
     done
     curl -fsS "http://127.0.0.1:$SERVER_PORT/health" >/dev/null
-    (cd examples/two-person; exec nohup node backend.mjs) >.dev/demo.log 2>&1 < /dev/null & echo $! >.dev/demo.pid
+    (cd examples/two-person; exec setsid nohup node backend.mjs) >.dev/demo.log 2>&1 < /dev/null & echo $! >.dev/demo.pid
     for i in {1..50}; do if curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null 2>&1; then break; fi; sleep .1; done
     curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null
     echo "Jetbridge ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"

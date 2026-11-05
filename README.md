@@ -1,15 +1,50 @@
-# Jetbridge
+# Jetbridge local direct call
 
-Realtime media platform service for FCV2 (Atlas, Central): an SFU plus TURN with project-scoped access and SDKs. Suite Meet will eventually be built on these primitives.
+First slice of Phase A. Independent Node/mediasoup gateway, core browser SDK, and a demo with its own admission backend. No Suite, Central, Atlas, Docker or sudo required. This is a local development call, not the full Phase A release or a production service.
 
-Status: planning complete, Phase A (independent two-person call) starting.
+From this directory, using Node **24.21.0** and Yarn **1.22.22**:
 
-- Architecture: [docs/spec.md](docs/spec.md)
-- Implementation plan: [docs/implementation-plan.md](docs/implementation-plan.md)
-- Release gates: [docs/handoff-gates.md](docs/handoff-gates.md)
-- Dev environment survey: [docs/research/runway-dev-recon.md](docs/research/runway-dev-recon.md)
+```bash
+./scripts/install.sh
+./scripts/dev.sh start
+./scripts/dev.sh status
+```
 
-## Ground rules
+Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and different identities, click Join in each, then Camera and Mic. Remote tracks play automatically when browser policy allows; interact with the page to enable audio if necessary. Share screen / Stop sharing and Leave are explicit controls. Rejoin requests a fresh grant. Grants expire after five minutes and close media; renewal is deferred.
 
-- Self-contained: the dev stack runs as native processes from this repo, on its own ports.
-- Never modify the existing Runway/Atlas/Central checkouts or their config (`~/projects/exp/fc-bench`, `~/projects/exp/runway`). Integrate through adapters; upstream changes go to their owning repos with approval.
+```bash
+yarn test
+PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn test:browser
+./scripts/dev.sh stop
+```
+
+`yarn test` uses HTTP 7888 and UDP 50099 (override `TEST_SERVER_PORT` / `TEST_RTC_PORT`) and checks grant verification/scope, a real worker/gateway's cross-project join/read/signaling and expiry behavior, and **installed packed SDK** SSR inertness. `yarn test:browser` requires the stack running. It uses Chromium fake devices, verifies increasing inbound audio/video RTP bytes on both clients, screen-track delivery/removal, leave/rejoin and typed authorization errors. On this Ubuntu 26.04 host, Playwright 1.58.2 does not recognize the platform. Install its pinned browser with `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn playwright install chromium` and use the same override for the test command above. This exercises the Ubuntu 24.04 browser artifact locally; it is not broad Ubuntu 26.04 qualification. On a natively supported host, omit the override. Report missing OS dependencies instead of using sudo.
+
+Logs and PIDs are `.dev/{server,demo}.{log,pid}`. SQLite and generated local credentials are in `.dev/data/`; preserve them across restarts. Do not commit or serve credentials. The local demo admission policy grants alpha membership to any local visitor: replace this with application user authentication before using real users.
+
+Configuration is inherited by `scripts/dev.sh`:
+
+| Variable                        | Default                                       |
+| ------------------------------- | --------------------------------------------- |
+| `SERVER_PORT`                   | 7880 (loopback HTTP/WebSocket)                |
+| `DEMO_PORT`                     | 7881 (loopback demo backend/static page)      |
+| `RTC_PORT`                      | 50000 (one UDP WebRtcServer)                  |
+| `RTC_MIN_PORT` / `RTC_MAX_PORT` | 50001 / 50100 (unused auxiliary worker range) |
+| `RTC_LISTEN_IP`                 | 127.0.0.1                                     |
+| `RTC_ANNOUNCED_IP`              | 127.0.0.1                                     |
+| `JETBRIDGE_DATA_DIR`            | repository `.dev/data`                        |
+| `JETBRIDGE_CREDENTIALS`         | data directory `backend-alpha.json`           |
+
+Keep the ports distinct. The single WebRtcServer provides ICE candidates on `RTC_PORT`; no worker ephemeral RTC listeners are allocated. The worker's unused auxiliary range is 50001–50100. Changing public addresses alone does not qualify a remote call; HTTPS/WSS, NAT and firewall behavior are outside this slice.
+
+The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
+
+On this host, kernel 7 has no upstream 3.19.19 worker prebuild, and system Python lacks pip. `scripts/install.sh` uses available `uv` to seed a private `.dev/python` environment for mediasoup's source-build fallback. A C/C++ build toolchain is required; missing system dependencies must be reported, not installed with sudo. Native build logs remain in package manager output. No Suite binary is reused.
+
+The local HMAC grant wire profile and protocol 1 are bootstrap-only contracts. Backend `POST /v1/grants` derives project from its Bearer credential; `GET /v1/projects/:project/rooms/:room` requires a credential belonging to that project. Browser WebSocket `/signal` accepts a single-use grant in a `join` message, never in the URL. Every signaling resource resolves through the connection's authenticated room and ownership maps.
+
+See [the slice decision](docs/decisions/0001-phase-a-slice-1.md) for deviations and remaining architectural work, and [the manifest](artifacts/manifest.json) for exact pins/digests. Existing architecture documents remain the source of the full service requirements.
+
+Architecture references: [spec](docs/spec.md), [implementation plan](docs/implementation-plan.md), [release gates](docs/handoff-gates.md), [environment survey](docs/research/runway-dev-recon.md).
+
+Repository boundary: never modify the existing Runway/Atlas/Central checkouts or their configuration (`~/projects/exp/fc-bench`, `~/projects/exp/runway`), or Suite. Integrate through adapters in their owning repositories when separately authorized.

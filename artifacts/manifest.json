@@ -1,0 +1,119 @@
+{
+  "release": "0.1.0-local-direct",
+  "productionReady": false,
+  "suiteReference": {
+    "revision": "39940b786092554e9632c1391d1e0636c0ef77d8",
+    "access": "read-only"
+  },
+  "sourceBase": "5bde367874cf164696bad44d88d5759e807c061a",
+  "sourceSnapshot": {
+    ".node-version": "73fb1b615e2043a933be1c0895cde4358036acc28d785692509b822aa53c761f",
+    "README.md": "824a4831586000ba4822f2ce2bc59b3770c51c993777e67220424fe371109c92",
+    "docs/decisions/0001-phase-a-slice-1.md": "d0dbf483039a1afc9f1d3d33cda585db0fb1f7320492f32a085460d37c2cd294",
+    "docs/direct-call-evidence.md": "ed151858071bdb26c6ce892b7c89eeae29e05fe3be7cf2753f0df6f7e2786737",
+    "examples/two-person/backend.mjs": "b8f4b1648223acc14cb44ce75bc997933ba9694142370b6fa14b3a479be36c39",
+    "examples/two-person/index.html": "bd94fd56e4ea8f5ef78321b1bc8b35240ea87c318ef5acad48baae5332c9f8dc",
+    "examples/two-person/package-lock.json": "d661e2756831d0193ddbce85a28c04eb2b65c1022aaa23d32da56d193dd6d8da",
+    "examples/two-person/package.json": "80d9152ce21dcde98cfc2fd5318f1a4bede90f3df1e46851f5877c02309811c7",
+    "examples/two-person/src/main.ts": "41eab0f507246877c01ac6df2d33a98da941229afa61d3b1f2a16f4b4609ec51",
+    "examples/two-person/tsconfig.json": "02520238450d098deae06d5891abed55132cd5dd0a226e8dca334cd6ddabbf70",
+    "package.json": "efa2aa3adf05f0b6ac8127ee154f646b77971338cb84e2e15b4217e922fbcbc3",
+    "packages/sdk-core/package.json": "0d2f4f0b3354f8ee35be3871a3b98ac2743fdd240365ab15124c3f7c15979752",
+    "packages/sdk-core/src/index.ts": "ba0a5d06f9f1364aa5b751e306a21bb0c97e903a23b7a26f8c12de04a704627a",
+    "packages/sdk-core/tsconfig.json": "7150db1e2d72268fef3525ea5e8d34a8c2c5e230de1e6e711b187258d6128bdb",
+    "packages/server/package.json": "4d41c99e0fc84643592aa61f15cc00c10ee70d67afc844ff178cf6feba105ab9",
+    "packages/server/src/auth.ts": "9552757ea18ab8de28733ca045fb336f695c3c21e1d1bea3c06d292d946bb9bb",
+    "packages/server/src/index.ts": "9dffaa217e77f2a1540481c5e423a25538d6a5dee1d735799a5fc1c9bf8e20a9",
+    "packages/server/src/store.ts": "d343f3ead122c6d9fcb24f5d999f13f5c689f5943a54180b83f5ed6e29b397f4",
+    "packages/server/tsconfig.json": "7150db1e2d72268fef3525ea5e8d34a8c2c5e230de1e6e711b187258d6128bdb",
+    "playwright.config.ts": "5cc4b479b8b157b7de05d0d484af2a4ffdabff4869c5450509c1118d52fd8bca",
+    "scripts/dev.sh": "aebef89225fa7e6e3eac8ffb6854a350a50385f6feed46b3723e1b0018072ab5",
+    "scripts/install.sh": "f4bba8eeaa75523ad8afb83e5646097e5b4c9c0ba19f71f25ed050a14c38ea59",
+    "scripts/manifest.mjs": "4f152dcdd799c261be09bdc576e3b90f62083d2216a0431a4f31c4d3fa049d6f",
+    "tests/auth.test.ts": "e00df4cd3632ce17ccf93100068b54f507af4de999002c0cbafcdc977fa03033",
+    "tests/browser/media.spec.ts": "1b33e1624f789613a556ce30a62ca76b944484a743dc2e47df92ecac456dab60",
+    "tests/import.test.ts": "c04505677a179209ad50ba76e4faced3abc7bae2ff84fa5e5e115424b7d2cc12",
+    "tests/integration.test.ts": "678577856a65f9b4eeff6a672aa60d987382788603b45d21b3e604b7fa4ea490",
+    "tests/store.test.ts": "c71a932be1bd72c3455a85338f3170ee8f3be8d7b71af9f79bdf5ee1d566c558",
+    "tsconfig.json": "816dae294fd481e4e74d273dbcafdc71f175cad03d952a67c54a9fb3e7a5342b",
+    "yarn.lock": "66f706d2df9bb75b97fd94c7f0766279a71298160a0be487f1850052e087037b"
+  },
+  "runtime": {
+    "node": "v24.21.0",
+    "yarn": "1.22.22",
+    "platform": "linux",
+    "arch": "x64",
+    "nativeBuild": {
+      "python": "3.14.7 (private uv environment)",
+      "compiler": "Zig 0.14.1 C/C++ wrappers",
+      "invoke": "3.0.3",
+      "meson": "1.9.1",
+      "ninja": "1.10.2.4"
+    },
+    "browser": {
+      "playwright": "1.58.2",
+      "chromium": "145.0.7632.6",
+      "artifactPlatform": "ubuntu24.04-x64",
+      "host": "Ubuntu 26.04 x64"
+    }
+  },
+  "schema": 1,
+  "protocol": {
+    "major": 1,
+    "minor": 0,
+    "testedPairs": [
+      "sdk-core 0.1.0 / server 0.1.0"
+    ],
+    "requiredCapabilities": [
+      "direct-udp",
+      "audio-opus",
+      "video-vp8"
+    ],
+    "predecessor": null
+  },
+  "dependencies": {
+    "mediasoup": {
+      "version": "3.19.19",
+      "license": "ISC"
+    },
+    "mediasoup-client": {
+      "version": "3.18.8",
+      "license": "ISC"
+    },
+    "ws": {
+      "version": "8.18.3",
+      "license": "MIT"
+    },
+    "typescript": {
+      "version": "5.9.3",
+      "license": "Apache-2.0"
+    },
+    "tsx": {
+      "version": "4.20.6",
+      "license": "MIT"
+    },
+    "@playwright/test": {
+      "version": "1.58.2",
+      "license": "Apache-2.0"
+    },
+    "vite": {
+      "version": "6.4.5",
+      "license": "MIT"
+    }
+  },
+  "artifacts": {
+    "sdk": {
+      "path": "artifacts/jetbridge-sdk-core-0.1.0.tgz",
+      "sha256": "294e4710e845e5704a2098206ac0e0693c3df2da27f96b07b33a2e6bf060ef27"
+    },
+    "worker": {
+      "version": "3.19.19",
+      "patches": [],
+      "sha256": "84b34fb4bbf417c1132f03ceff6693bceebcc62d726c0744ec4c4ae2818986a2"
+    }
+  },
+  "limits": [
+    "local development only",
+    "no TURN, Datum, native expiry, fencing, E2EE or production qualification"
+  ]
+}
