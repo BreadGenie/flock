@@ -2,6 +2,25 @@
 
 Realtime media platform service for FCV2 (Atlas, Central): an SFU plus TURN with project-scoped access and SDKs. Suite Meet will eventually be built on these primitives.
 
+## TURN and public development call
+
+Build pinned native dependencies without sudo (logs/builds stay in `.dev/`):
+
+```bash
+./scripts/build-coturn.sh >.dev/build-coturn.log 2>&1
+./scripts/dev.sh stop
+./scripts/dev.sh start --public
+cat .dev/public-url
+```
+
+Open the printed HTTPS URL from two browsers, use the same room and different subjects, Join, Camera and Mic. Direct media targets **103.48.90.246 UDP 50000**. Append `?ice=relay&turn=udp` or `?ice=relay&turn=tcp` to force TURN. TLS uses `turn=tls` but the generated self-signed certificate is not suitable for ordinary browser trust. The tunnel carries demo/signaling only; media still needs reachable inbound ports. This is a public synthetic demo with open alpha admission: anyone knowing its URL can request a demo grant. Use synthetic media and stop it when finished.
+
+`./scripts/dev.sh start` keeps the loopback media profile and starts TURN if built. SDK clients can use `new Call({iceTransportPolicy:'relay', turnTransport:'udp'})`; iceServers arrive only in authenticated join responses. Diagnostics: `await window.jetbridge.selectedCandidates()` and `await window.jetbridge.inboundStats()`.
+
+Additional environment configuration: `PUBLIC_IP` (103.48.90.246), `TURN_LISTEN_IP` (172.16.0.2 public / 127.0.0.1 local), `TURN_PORT` (3478 UDP/TCP), `TURN_TLS_PORT` (5349 TLS), `TURN_MIN_PORT`/`TURN_MAX_PORT` (50200/50400 UDP relay), `TURN_URLS` (comma-separated URLs), `CLOUDFLARED_BIN` (installed executable or detected T3 tool), `TUNNEL_METRICS_PORT` (7890 loopback), `BUILD_JOBS` (4). Media bind/announced IP overrides below still apply. Public inbound NAT must preserve the listener and relay ports. All secrets, keys and generated configuration remain ignored under `.dev/`; TURN secret/key/config are mode 0600. Logs/PIDs also include `turn` and `tunnel`.
+
+Reproduction and honest reachability limits: [TURN/public evidence](docs/turn-public-evidence.md). Build provenance, peer allow rule, certificate behavior and security limitations: [decision 0002](docs/decisions/0002-turn-public.md).
+
 ## Local direct call
 
 First slice of Phase A. Independent Node/mediasoup gateway, core browser SDK, and a demo with its own admission backend. No Suite, Central, Atlas, Docker or sudo required. This is a local development call, not the full Phase A release or a production service.
@@ -39,7 +58,7 @@ Configuration is inherited by `scripts/dev.sh`:
 | `JETBRIDGE_DATA_DIR`            | repository `.dev/data`                        |
 | `JETBRIDGE_CREDENTIALS`         | data directory `backend-alpha.json`           |
 
-Keep the ports distinct. The single WebRtcServer provides ICE candidates on `RTC_PORT`; no worker ephemeral RTC listeners are allocated. The worker's unused auxiliary range is 50001–50100. Changing public addresses alone does not qualify a remote call; HTTPS/WSS, NAT and firewall behavior are outside this slice.
+Keep the ports distinct. The single WebRtcServer provides ICE candidates on `RTC_PORT`; no worker ephemeral RTC listeners are allocated. The worker's unused auxiliary range is 50001–50100. Changing public addresses alone does not qualify a remote call; HTTPS/WSS, NAT and firewall qualification for the public profile is recorded separately in the TURN/public evidence.
 
 The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
 

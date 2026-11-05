@@ -3,6 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 mkdir -p .dev
+export JETBRIDGE_PROFILE="${JETBRIDGE_PROFILE:-loopback}"
+if [[ "${2:-}" == --public ]]; then export JETBRIDGE_PROFILE=public; fi
+export TURN_PORT="${TURN_PORT:-3478}" TURN_TLS_PORT="${TURN_TLS_PORT:-5349}"
+if [[ "$JETBRIDGE_PROFILE" == public ]]; then
+  export PUBLIC_IP="${PUBLIC_IP:-103.48.90.246}"
+  export RTC_LISTEN_IP="${RTC_LISTEN_IP:-172.16.0.2}" RTC_ANNOUNCED_IP="${RTC_ANNOUNCED_IP:-$PUBLIC_IP}"
+fi
 export SERVER_PORT="${SERVER_PORT:-7880}" DEMO_PORT="${DEMO_PORT:-7881}" RTC_PORT="${RTC_PORT:-50000}"
 export JETBRIDGE_DATA_DIR="${JETBRIDGE_DATA_DIR:-$ROOT/.dev/data}"
 export JETBRIDGE_CREDENTIALS="${JETBRIDGE_CREDENTIALS:-$JETBRIDGE_DATA_DIR/backend-alpha.json}"
@@ -17,12 +24,12 @@ running() {
   [[ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" == "$expected_cwd" ]] || return 1
   cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline")
   case "$name:$cmdline" in
-    'server:node packages/server/dist/index.js '|'demo:node backend.mjs ') return 0 ;;
+    'server:node packages/server/dist/index.js '|'demo:node backend.mjs '|"turn:$ROOT/.dev/turn/bin/turnserver -c $ROOT/.dev/turnserver.conf "|tunnel:*cloudflared*"--url http://127.0.0.1:$DEMO_PORT"*) return 0 ;;
     *) return 1 ;;
   esac
 }
 stop() {
-  for name in demo server; do
+  for name in demo server tunnel turn; do
     if running "$name"; then
       pid=$(cat ".dev/$name.pid")
       kill "$pid"
@@ -34,10 +41,41 @@ stop() {
 }
 case "${1:-status}" in
   start)
-    if running server || running demo; then echo 'Stack already running; use status or stop'; exit 1; fi
+    if running server || running demo || running turn || running tunnel; then echo 'Stack already running; use status or stop'; exit 1; fi
     [[ -f examples/two-person/dist/index.html ]] || { echo 'Run yarn install && yarn setup first'; exit 1; }
     # Verify ports before starting anything; never attach to someone else’s listener.
-    node --input-type=module -e 'import net from "node:net";import dgram from "node:dgram"; for(const port of [Number(process.env.SERVER_PORT),Number(process.env.DEMO_PORT)]){const s=net.createServer();await new Promise((r,j)=>{s.once("error",j);s.listen(port,"127.0.0.1",r)});await new Promise(r=>s.close(r));}const s=dgram.createSocket("udp4");await new Promise((r,j)=>{s.once("error",j);s.bind(Number(process.env.RTC_PORT),process.env.RTC_LISTEN_IP ?? "127.0.0.1",r)});s.close();'
+    export CHECK_TURN=0
+    [[ ! -x .dev/turn/bin/turnserver ]] || export CHECK_TURN=1
+    node scripts/check-ports.mjs
+    trap 'stop' ERR
+    if [[ -x .dev/turn/bin/turnserver ]]; then
+      export TURN_SECRET_FILE="$JETBRIDGE_DATA_DIR/turn-secret"
+      export TURN_URLS="${TURN_URLS:-turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=udp,turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=tcp,turns:${PUBLIC_IP:-127.0.0.1}:$TURN_TLS_PORT?transport=tcp}"
+      node scripts/configure-turn.mjs
+      setsid nohup "$ROOT/.dev/turn/bin/turnserver" -c "$ROOT/.dev/turnserver.conf" >.dev/turn.log 2>&1 < /dev/null & echo $! >.dev/turn.pid
+      sleep 1
+      running turn || { echo 'TURN failed: see .dev/turn.log'; exit 1; }
+    elif [[ "$JETBRIDGE_PROFILE" == public ]]; then
+      echo 'Run scripts/build-coturn.sh first'; exit 1
+    fi
+    if [[ "$JETBRIDGE_PROFILE" == public ]]; then
+      CLOUD="${CLOUDFLARED_BIN:-$(command -v cloudflared || true)}"
+      if [[ -z "$CLOUD" ]]; then
+        for candidate in "$HOME"/.t3/tools/cloudflared/*/linux-x64/cloudflared; do
+          [[ ! -x "$candidate" ]] || CLOUD="$candidate"
+        done
+      fi
+      [[ -x "$CLOUD" ]] || { echo 'Set CLOUDFLARED_BIN to a cloudflared executable'; stop; exit 1; }
+      setsid nohup "$CLOUD" tunnel --url "http://127.0.0.1:$DEMO_PORT" --no-autoupdate --metrics "127.0.0.1:${TUNNEL_METRICS_PORT:-7890}" >.dev/tunnel.log 2>&1 < /dev/null & echo $! >.dev/tunnel.pid
+      for i in {1..200}; do
+        PUBLIC_ORIGIN=$(sed -n 's/.*\(https:\/\/[a-z0-9-]*\.trycloudflare\.com\).*/\1/p' .dev/tunnel.log | head -1)
+        [[ -z "$PUBLIC_ORIGIN" ]] || break
+        sleep .1
+      done
+      [[ -n "$PUBLIC_ORIGIN" ]] || { echo 'Tunnel failed: see .dev/tunnel.log'; stop; exit 1; }
+      export PUBLIC_ORIGIN
+      echo "$PUBLIC_ORIGIN" >.dev/public-url
+    else rm -f .dev/public-url; fi
     setsid nohup node packages/server/dist/index.js >.dev/server.log 2>&1 < /dev/null & echo $! >.dev/server.pid
     trap 'stop' ERR
     for i in {1..100}; do
@@ -48,9 +86,10 @@ case "${1:-status}" in
     (cd examples/two-person; exec setsid nohup node backend.mjs) >.dev/demo.log 2>&1 < /dev/null & echo $! >.dev/demo.pid
     for i in {1..50}; do if curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null 2>&1; then break; fi; sleep .1; done
     curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null
+    [[ ! -f .dev/public-url ]] || cat .dev/public-url
     echo "Jetbridge ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"
     ;;
   stop) stop ;;
-  status) for name in server demo; do if running "$name"; then echo "$name running PID $(cat ".dev/$name.pid")"; else echo "$name stopped"; fi; done ;;
-  *) echo 'Usage: scripts/dev.sh start|stop|status'; exit 2 ;;
+  status) for name in server demo turn tunnel; do if running "$name"; then echo "$name running PID $(cat ".dev/$name.pid")"; else echo "$name stopped"; fi; done ;;
+  *) echo 'Usage: scripts/dev.sh start [--public]|stop|status'; exit 2 ;;
 esac

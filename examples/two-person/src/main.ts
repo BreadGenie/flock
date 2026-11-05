@@ -1,5 +1,6 @@
 import { Call } from "@jetbridge/sdk-core";
-const call = new Call();
+const params = new URLSearchParams(location.search);
+const call = new Call({ iceTransportPolicy: params.get("ice") === "relay" ? "relay" : "all", turnTransport: (params.get("turn") ?? undefined) as "udp" | "tcp" | "tls" | undefined });
 const $ = (id: string) => document.getElementById(id)!;
 const status = (s: string) => {
   $("status").textContent = s;
@@ -41,7 +42,7 @@ action("join", async () => {
   const grant = await res.json();
   if (!res.ok) throw new Error(grant.message);
   const config = await (await fetch("/config")).json();
-  await call.connect(config.signaling);
+  await call.connect(new URL(config.signaling, location.href.replace(/^http/, "ws")).href);
   await call.join({ token: grant.token, project: grant.project, room });
 });
 action("camera", async () => {

@@ -12,6 +12,7 @@ import {
   scope,
   type Grant,
 } from "./auth.js";
+import { turnCredentials } from "./turn.js";
 type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
   ws: WebSocket;
@@ -231,6 +232,7 @@ export async function start(
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
                 result = {
+                  iceServers: turnCredentials(g),
                   rtpCapabilities: room.router.rtpCapabilities,
                   producers: [...room.peers].flatMap((p) =>
                     p === peer

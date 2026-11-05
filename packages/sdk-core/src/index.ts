@@ -29,6 +29,7 @@ const authCodes = new Set([
   "identity_in_use",
 ]);
 export class Call {
+  constructor(private readonly options: { iceTransportPolicy?: "all" | "relay"; turnTransport?: "udp" | "tcp" | "tls" } = {}) {}
   state: State = "idle";
   onTrack?: (track: MediaStreamTrack, producerId: string) => void;
   onTrackClosed?: (producerId: string) => void;
@@ -153,11 +154,13 @@ export class Call {
       const { Device } = await import("mediasoup-client");
       this.device = new Device();
       await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
+      const iceServers = (joined.iceServers ?? []).map((server: any) => ({ ...server, urls: server.urls.filter((url: string) => !this.options.turnTransport || (this.options.turnTransport === "tls" ? url.startsWith("turns:") : url.startsWith("turn:") && url.includes(`transport=${this.options.turnTransport}`))) })).filter((server: any) => server.urls.length);
+      const ice = { iceServers, iceTransportPolicy: this.options.iceTransportPolicy };
       this.send = this.device.createSendTransport(
-        await this.request("createTransport", { direction: "send" }),
+        { ...(await this.request("createTransport", { direction: "send" })), ...ice },
       );
       this.recv = this.device.createRecvTransport(
-        await this.request("createTransport", { direction: "recv" }),
+        { ...(await this.request("createTransport", { direction: "recv" })), ...ice },
       );
       for (const t of [this.send, this.recv])
         t.on("connect", ({ dtlsParameters }, ok, fail) => {
@@ -182,6 +185,19 @@ export class Call {
       await this.leave();
       throw e;
     }
+  }
+  async selectedCandidates() {
+    const result = [];
+    for (const transport of [this.send, this.recv]) {
+      if (!transport) continue;
+      const stats = await transport.getStats();
+      for (const row of stats.values()) {
+        if (row.type !== "transport" || !row.selectedCandidatePairId) continue;
+        const pair = stats.get(row.selectedCandidatePairId);
+        result.push({ direction: transport.direction, local: stats.get(pair.localCandidateId), remote: stats.get(pair.remoteCandidateId) });
+      }
+    }
+    return result;
   }
   private subscribe(id: string) {
     this.subscriptions = this.subscriptions

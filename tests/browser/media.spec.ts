@@ -7,12 +7,12 @@ test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", asy
   });
   const a = await context.newPage(),
     b = await context.newPage();
-  const base = `http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
+  const base = process.env.PUBLIC_DEMO_URL ?? `http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
   for (const [page, subject] of [
     [a, "alice"],
     [b, "bob"],
   ] as const) {
-    await page.goto(base);
+    await page.goto(base + (process.env.TEST_ICE === "relay" ? `?ice=relay&turn=${process.env.TEST_TURN ?? "udp"}` : ""));
     await page.locator("#subject").fill(subject);
     await page.locator("#room").fill("acceptance");
     await page.locator("#join").click();
@@ -51,6 +51,19 @@ test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", asy
       })
       .toBe(true);
     console.log("Inbound RTP increasing:", JSON.stringify(await stats(page)));
+  }
+  for (const page of [a, b]) {
+    const pairs = await page.evaluate(() => (window as any).jetbridge.selectedCandidates());
+    console.log("Selected candidates:", JSON.stringify(pairs));
+    expect(pairs).toHaveLength(2);
+    for (const pair of pairs) {
+      expect(pair.remote.address).toBe(process.env.EXPECT_SFU_IP ?? "127.0.0.1");
+      if (process.env.TEST_ICE === "relay") {
+        expect(pair.local.candidateType).toBe(process.env.EXPECT_HAIRPIN_PRFLX === "1" ? "prflx" : "relay");
+        expect(pair.local.url).toContain(process.env.TEST_TURN === "tls" ? "turns:" : "turn:");
+        expect(pair.local.relayProtocol).toBe(process.env.TEST_TURN ?? "udp");
+      }
+    }
   }
   await a.locator("#screen").click();
   await expect(b.locator("#remote video")).toHaveCount(2);

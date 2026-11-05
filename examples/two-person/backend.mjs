@@ -1,3 +1,4 @@
+import { request as httpRequest } from "node:http";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve, extname } from "node:path";
@@ -10,13 +11,14 @@ const { secret } = JSON.parse(
     "utf8",
   ),
 );
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   try {
     if (req.method === "POST" && req.url === "/join-token") {
       if (
         req.headers.origin &&
         req.headers.origin !== `http://127.0.0.1:${port}` &&
-        req.headers.origin !== `http://localhost:${port}`
+        req.headers.origin !== `http://localhost:${port}` &&
+        req.headers.origin !== process.env.PUBLIC_ORIGIN
       ) {
         res.writeHead(403);
         res.end();
@@ -44,7 +46,7 @@ createServer(async (req, res) => {
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
-          signaling: `ws://127.0.0.1:${process.env.SERVER_PORT ?? 7880}/signal`,
+          signaling: "/signal",
         }),
       );
       return;
@@ -75,6 +77,23 @@ createServer(async (req, res) => {
       }),
     );
   }
-}).listen(port, "127.0.0.1", () =>
+});
+// Only signaling is forwarded. Backend grant APIs stay on gateway loopback.
+server.on("upgrade", (req, socket, head) => {
+  if (req.url !== "/signal") { socket.destroy(); return; }
+  const upstream = httpRequest(gateway + "/signal", { headers: req.headers });
+  upstream.on("upgrade", (res, remote, remoteHead) => {
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Object.entries(res.headers).map(([k,v]) => `${k}: ${v}`).join("\r\n")}\r\n\r\n`);
+    if (head.length) remote.write(head);
+    if (remoteHead.length) socket.write(remoteHead);
+    socket.pipe(remote).pipe(socket);
+    remote.on("error", () => socket.destroy());
+    socket.on("error", () => remote.destroy());
+    socket.on("close", () => remote.destroy());
+  });
+  upstream.on("error", () => socket.destroy());
+  upstream.end();
+});
+server.listen(port, "127.0.0.1", () =>
   console.log(`Demo http://127.0.0.1:${port}`),
 );
