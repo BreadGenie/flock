@@ -81,7 +81,7 @@ export class Call {
       context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
       meter={context,analyser,values:new Float32Array(analyser.fftSize)};this.meters.set(p.id,meter);
     }
-    if(meter.context.state!=="running")return false;
+    if(meter.context.state!=="running"){void meter.context.resume().catch(()=>{});return false;}
     meter.analyser.getFloatTimeDomainData(meter.values);
     return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
   }
@@ -625,6 +625,38 @@ export class Call {
     consumers: {id:string;producerId:string;paused:boolean}[];
     transports: {id:string;direction:string}[];
   }> { return this.request("mediaInventory"); }
+  /** Redacted JSON suitable for a user-initiated problem report. No DOM discovery. */
+  async exportDiagnostics(playback: {producerId:string;paused?:boolean;readyState?:number;playRejected?:boolean}[] = []):Promise<string> {
+    const generation=this.generation;
+    const sample=async()=>{
+      const media=[...this.publications].map(([source,p])=>({direction:"send",source,producerId:p.id,consumerId:undefined as string|undefined,kind:p.kind,track:p.track,media:p as types.Producer|types.Consumer}));
+      media.push(...[...this.consumers].map(([id,c])=>({direction:"recv",source:undefined as any,producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c})));
+      return Promise.all(media.slice(0,32).map(async entry=>{
+        const rows=await this.boundedStats(entry.media);
+        const r=rows.find(r=>r.type===(entry.direction==="send"?"outbound-rtp":"inbound-rtp")&&!r.isRemote);
+        const counters:Record<string,number|null>={};
+        for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
+        return {direction:entry.direction,source:entry.source,producerId:entry.producerId,consumerId:entry.consumerId,kind:entry.kind,
+          track:entry.track?{enabled:entry.track.enabled,muted:entry.track.muted,state:entry.track.readyState}:null,counters};
+      }));
+    };
+    const before=await sample();await new Promise(r=>setTimeout(r,1000));const after=await sample();
+    if(generation!==this.generation)throw new JetbridgeError("obsolete_activation","Diagnostic activation changed");
+    const media=after.map(row=>{
+      const old=before.find(p=>p.producerId===row.producerId&&p.consumerId===row.consumerId);
+      const delta:Record<string,number|null>={};
+      for(const [key,value] of Object.entries(row.counters)){
+        const previous=old?.counters[key];delta[key]=typeof value==="number"&&typeof previous==="number"&&value>=previous?value-previous:null;
+      }
+      return {...row,delta};
+    });
+    const report={version:1,at:Date.now(),activation:generation,state:this.state,server:this.serverEvidence??null,
+      media,health:this.mediaHealth(),recovery:this.healthEvents.slice(-60),
+      playback:playback.filter(p=>this.consumers.has(p.producerId)).slice(0,32).map(p=>({producerId:p.producerId,paused:typeof p.paused==="boolean"?p.paused:undefined,readyState:typeof p.readyState==="number"?p.readyState:undefined,playRejected:typeof p.playRejected==="boolean"?p.playRejected:undefined}))};
+    let encoded=JSON.stringify(report);
+    if(new TextEncoder().encode(encoded).length>65536)encoded=JSON.stringify({version:1,at:report.at,activation:generation,state:this.state,truncated:true});
+    return encoded;
+  }
   async inboundStats() {
     const entries = [...this.consumers.entries()];
     const reports = await Promise.all(

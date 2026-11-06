@@ -2,6 +2,8 @@ import {test,expect} from '@playwright/test';
 test('one paused SFU audio Consumer is recreated while video and reverse media keep flowing',async({browser})=>{
  const {start}=await import('../../packages/server/dist/index.js');
  const {readFileSync}=await import('node:fs');
+ process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";
+ process.env.TURN_URLS="turn:127.0.0.1:3478?transport=udp";
  const app=await start({port:7896,rtcPort:50103,testFaults:true});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});

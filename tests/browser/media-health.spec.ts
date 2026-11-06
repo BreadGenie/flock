@@ -11,7 +11,7 @@ test('live microphone with detached RTP sender is repaired without interrupting 
    const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
    navigator.mediaDevices.getUserMedia=async options=>{
     if(!options?.audio)return original(options);
-    const ctx=new AudioContext(),osc=ctx.createOscillator(),dest=ctx.createMediaStreamDestination();osc.connect(dest);osc.start();w.oscillator=ctx;return dest.stream;
+    const ctx=new AudioContext();await ctx.resume();const osc=ctx.createOscillator(),dest=ctx.createMediaStreamDestination();osc.connect(dest);osc.start();w.oscillator=ctx;return dest.stream;
    };
   });
   const room='sender-health-'+Date.now();
