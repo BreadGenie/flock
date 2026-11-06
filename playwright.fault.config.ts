@@ -7,7 +7,7 @@ export default defineConfig({
   ...base.use,
   browserName: process.env.FAULT_BROWSER === 'firefox' ? 'firefox' : 'chromium',
   launchOptions: process.env.FAULT_BROWSER === 'firefox' ? {
-   firefoxUserPrefs: {'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,'media.autoplay.default':0},
+   firefoxUserPrefs: {'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,'media.autoplay.default':0,'media.peerconnection.ice.loopback':true},
   } : base.use?.launchOptions,
  },
 });

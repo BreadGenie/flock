@@ -346,10 +346,14 @@ export class Call {
     for (const transport of [this.send, this.recv]) {
       if (!transport) continue;
       const stats = await transport.getStats();
-      for (const row of stats.values()) {
-        if (row.type !== "transport" || !row.selectedCandidatePairId) continue;
-        const pair = stats.get(row.selectedCandidatePairId);
-        result.push({ direction: transport.direction, local: stats.get(pair.localCandidateId), remote: stats.get(pair.remoteCandidateId) });
+      const rows = [...stats.values()];
+      const transportStats = rows.find(row => row.type === "transport" && row.selectedCandidatePairId);
+      const pair = transportStats ? stats.get(transportStats.selectedCandidatePairId) :
+        rows.find(row => row.type === "candidate-pair" && row.selected === true) ??
+        rows.find(row => row.type === "candidate-pair" && row.nominated && row.state === "succeeded");
+      if (pair) {
+        const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
+        if (local && remote) result.push({direction:transport.direction,local,remote});
       }
     }
     return result;
