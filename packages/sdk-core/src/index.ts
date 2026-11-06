@@ -62,6 +62,8 @@ export class Call {
     }
   >();
   private publications = new Map<Source, types.Producer>();
+  private sourceIntents = new Map<Source, symbol>();
+  private publishing = new Map<Source, Promise<MediaStreamTrack>>();
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
   private buffered: { id: string; connection?: string }[] = [];
@@ -292,11 +294,26 @@ export class Call {
       }
     });
   }
-  async publish(source: Source, deviceId?: string): Promise<MediaStreamTrack> {
+  publish(source: Source, deviceId?: string): Promise<MediaStreamTrack> {
+    const pending = this.publishing.get(source);
+    if (pending) return pending;
+    const intent = Symbol(source);
+    this.sourceIntents.set(source, intent);
+    const work = this.capture(source, intent, deviceId);
+    this.publishing.set(source, work);
+    void work.finally(() => {
+      if (this.publishing.get(source) === work) this.publishing.delete(source);
+    }).catch(() => {});
+    return work;
+  }
+  private async capture(source: Source, intent: symbol, deviceId?: string): Promise<MediaStreamTrack> {
     if (this.state !== "joined")
       throw new JetbridgeError("invalid_state", "Join before publishing");
     if (this.publications.has(source))
       return this.publications.get(source)!.track!;
+    const generation = this.generation, send = this.send!;
+    const current = () => generation === this.generation && this.state === "joined" &&
+      this.sourceIntents.get(source) === intent && this.send === send;
     const stream =
       source === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: true })
@@ -305,14 +322,20 @@ export class Call {
             audio: source === "mic" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
           });
     const track = stream.getTracks()[0];
-    if (this.state !== "joined") {
+    if (!current()) {
       stream.getTracks().forEach((t) => t.stop());
       throw new JetbridgeError("invalid_state", "Call left during capture");
     }
     try {
-      const producer = await this.send!.produce({ track });
+      const producer = await send.produce({ track });
+      if (!current()) {
+        producer.close();
+        if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
+        throw new JetbridgeError("obsolete_capture", "Publication superseded");
+      }
       this.publications.set(source, producer);
       producer.on("trackended", () => {
+        if (this.publications.get(source) !== producer) return;
         void this.unpublish(source).catch((e) => this.onError?.(e));
       });
       return track;
@@ -331,6 +354,8 @@ export class Call {
     return this.publish("screen");
   }
   async unpublish(source: Source) {
+    this.sourceIntents.delete(source);
+    this.publishing.delete(source);
     const p = this.publications.get(source);
     if (!p) return;
     this.publications.delete(source);
@@ -361,6 +386,8 @@ export class Call {
   }
   private dispose() {
     ++this.generation;
+    this.sourceIntents.clear();
+    this.publishing.clear();
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
     this.socket = undefined;
