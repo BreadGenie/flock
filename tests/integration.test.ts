@@ -169,7 +169,8 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
       ).error.code,
       "scope_mismatch",
     );
-    const short = await mint(alpha.secret, "expiry", "eve", { ttl: 2 });
+    const expiryRoom = `expiry-${Date.now()}`;
+    const short = await mint(alpha.secret, expiryRoom, "eve", { ttl: 2 });
     const e = client(base.replace("http:", "ws:") + "/signal");
     sockets.push(e.ws);
     await e.ready;
@@ -179,7 +180,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
     await e.request("join", {
       token: short.token,
       project: "alpha",
-      room: "expiry",
+      room: expiryRoom,
       protocol: 1,
     });
     assert.equal(await closed, 4003);
