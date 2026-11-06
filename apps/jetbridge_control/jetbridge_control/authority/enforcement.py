@@ -54,9 +54,9 @@ def lease(b):
         old=assignments[0]
         if old.node_id != b['node_id'] or old.worker_id != b['worker_id']: raise ControlError('scope_mismatch')
         if get_datetime(old.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('lease_expired')
-        frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+60))
+        frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+60, timezone.utc).replace(tzinfo=None))
     else:
-        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,status='active',lease_expires_at=datetime.fromtimestamp(now+60))
+        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,status='active',lease_expires_at=datetime.fromtimestamp(now+60, timezone.utc).replace(tzinfo=None))
     return dict(expires_at=now+60,generation=generation)
 
 def activate(b):
