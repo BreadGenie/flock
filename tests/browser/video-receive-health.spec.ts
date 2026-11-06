@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {progressUntil,observeReceiveEpochs,expectMediaProgress} from './progress';
+import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
 for(const permanent of [false,true,'transport'])test(permanent==='transport'?'video Consumer exhaustion replaces the receive transport once and restores decode':permanent===true?'permanent video blackhole exhausts bounded transport repair with a typed visible error':'video stall requests a keyframe before recreating its Consumer while every unaffected path advances',async({browser})=>{
  test.setTimeout(90000);
  const {start}=await import('../../packages/server/dist/index.js');
@@ -19,13 +19,14 @@ for(const permanent of [false,true,'transport'])test(permanent==='transport'?'vi
    await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7896/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
    await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
   }
-  const sample=(p:typeof a)=>p.evaluate(async()=> (window as any).jetbridge.inboundStats().then((rows:any[])=>rows.map(r=>({...r,receiveEpoch:(window as any).receiveEpoch??0}))));
+  const sample=sampleInbound;
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
+  const originalRecv=(await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).transports.find((t:any)=>t.direction==='recv').id;
   const rows=await sample(b),affected=rows.find((s:any)=>s.kind==='video'),healthyAudio=rows.find((s:any)=>s.kind==='audio');
   const unaffected=async()=>{
     const x=await sample(a),y=(await sample(b)).filter((s:any)=>s.producerId!==affected.producerId);await b.waitForTimeout(1000);
-    for(const [page,old] of [[a,x],[b,y]] as const){const next=await sample(page);expect(old).toHaveLength(page===a?2:1);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);if(v.consumerId!==r.consumerId){expect(permanent).toBeTruthy();expect(page).toBe(b);expect(v.bytesReceived).toBeGreaterThan(0);expect(v.packetsReceived).toBeGreaterThan(0);}else expectMediaProgress(r,v);}}
+    for(const [page,old] of [[a,x],[b,y]] as const){const next=await sample(page);if(page===b&&permanent&&(await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).transports.every((t:any)=>t.id!==originalRecv))continue;expect(old).toHaveLength(page===a?2:1);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);if(v.consumerId!==r.consumerId){expect(permanent).toBeTruthy();expect(page).toBe(b);expect(v.bytesReceived).toBeGreaterThan(0);expect(v.packetsReceived).toBeGreaterThan(0);}else expectMediaProgress(r,v);}}
   };
   pause(affected.consumerId);const start=Date.now();
   await unaffected();const frozen=(await sample(b)).find((s:any)=>s.producerId===affected.producerId);await unaffected();expect((await sample(b)).find((s:any)=>s.producerId===affected.producerId).bytesReceived).toBe(frozen.bytesReceived);
@@ -35,7 +36,8 @@ for(const permanent of [false,true,'transport'])test(permanent==='transport'?'vi
     const actions=report.recovery.map((e:any)=>e.action);
     expect(actions).toEqual(['request_keyframe','recreate_consumer','recreate_consumer','replace_recv_transport','exhausted']);
     const elapsed=Date.now()-start;console.log('permanent receive give-up/observed ms',report.recovery.find((e:any)=>e.action==='exhausted').at-start,elapsed);
-    for(let i=0;i<4;i++)await unaffected();
+    await expect.poll(async()=> (await sample(b)).some((r:any)=>r.producerId===healthyAudio.producerId&&r.bytesReceived>0),{timeout:10000}).toBe(true);
+    for(let i=0;i<4;i++){const before=(await sample(b)).find((r:any)=>r.producerId===healthyAudio.producerId);await unaffected();expectMediaProgress(before,(await sample(b)).find((r:any)=>r.producerId===healthyAudio.producerId));}
     const stable=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));
     expect(stable.recovery.map((e:any)=>e.action)).toEqual(actions);
     expect((await sample(b)).find((s:any)=>s.producerId===affected.producerId)?.framesDecoded??0).toBe(0);
@@ -43,7 +45,8 @@ for(const permanent of [false,true,'transport'])test(permanent==='transport'?'vi
   }
   await progressUntil(30000,unaffected,async()=> (await sample(b)).some((s:any)=>s.producerId===affected.producerId&&s.consumerId!==affected.consumerId&&s.bytesReceived>0&&s.framesDecoded>0));
   const repairMs=Date.now()-start;const report=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));const attempt=report.recovery.find((e:any)=>e.id===affected.consumerId&&e.action==='recreate_consumer');expect(attempt).toBeTruthy();const keyframe=report.recovery.find((e:any)=>e.id===affected.consumerId&&e.action==='request_keyframe');expect(keyframe.at).toBeLessThan(attempt.at);if(permanent==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_recv_transport')).toBe(true);console.log('receive keyframe/recreate/first media ms',keyframe.at-start,attempt.at-start,repairMs);
-  for(let i=0;i<3;i++){const before=await sample(b),reverse=await sample(a);await b.waitForTimeout(1000);const after=await sample(b),reverseAfter=await sample(a);expect(before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(s.kind!=='video'||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=='number'||v.totalAudioEnergy>s.totalAudioEnergy)))).toBe(true);expect(reverse.every((s:any)=>reverseAfter.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived))).toBe(true);if(!permanent)expect(after.find((s:any)=>s.producerId===healthyAudio.producerId).consumerId).toBe(healthyAudio.consumerId);}
+  await expect.poll(async()=> (await sample(b)).some((r:any)=>r.producerId===healthyAudio.producerId&&r.bytesReceived>0)).toBe(true);
+  for(let i=0;i<3;i++){const before=await sample(b),reverse=await sample(a);await b.waitForTimeout(1000);const after=await sample(b),reverseAfter=await sample(a);expect(before).toHaveLength(2);expect(after).toHaveLength(2);expect(before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(s.kind!=='video'||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=='number'||v.totalAudioEnergy>s.totalAudioEnergy)))).toBe(true);expect(reverse.every((s:any)=>reverseAfter.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived))).toBe(true);if(!permanent)expect(after.find((s:any)=>s.producerId===healthyAudio.producerId).consumerId).toBe(healthyAudio.consumerId);}
   expect((await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers).toHaveLength(2);
  }catch(error){console.log(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await context.close();await app.close();}
 });

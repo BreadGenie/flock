@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {progressUntil,observeReceiveEpochs,expectMediaProgress} from './progress';
+import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
 
 for(const mode of ['stopped','encoder','never','missing','transport','permanent'])test(`video sender ${mode}: bounded repair and exact unaffected progression`,async({browser})=>{
  test.setTimeout(90000);
@@ -36,7 +36,7 @@ for(const mode of ['stopped','encoder','never','missing','transport','permanent'
   },{mode,firefox:browser.browserType().name()==='firefox'});
   const room='sender-health-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
-  const sample=(p:typeof a)=>p.evaluate(async()=> (window as any).jetbridge.inboundStats().then((rows:any[])=>rows.map(r=>({...r,receiveEpoch:(window as any).receiveEpoch??0}))));
+  const sample=sampleInbound;
   if(mode!=='never')await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const originalSend=inventory.transports.find((t:any)=>t.direction==='send').id;const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
