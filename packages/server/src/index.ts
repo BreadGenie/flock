@@ -1,3 +1,4 @@
+import {Roster,rosterReader} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -24,9 +25,9 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
+type Room = { roster: Roster; router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean } = {},
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
@@ -48,6 +49,7 @@ export async function start(
   worker.on("died", () => process.exit(1));
   const rtc = await worker.createWebRtcServer({
     listenInfos: [
+      ...(options.testRtcTcp?[{protocol:"tcp" as const,ip:"127.0.0.1",announcedAddress:"127.0.0.1",port:rtcPort}]:[]),
       {
         protocol: "udp",
         recvBufferSize,sendBufferSize,
@@ -60,13 +62,20 @@ export async function start(
   const rooms = new Map<string, Room>();
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const send = (ws: WebSocket, message: unknown) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const encoded=JSON.stringify(message);
+    // ws includes the in-flight frame in bufferedAmount. Never enqueue beyond 256 KiB.
+    // A slow consumer reconnects with fresh authority and starts a new roster snapshot.
+    if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
+    ws.send(encoded);
   };
-  const participants = (room: Room) => [...room.peers].map(p=>({connection:p.grant.connection,subject:p.grant.subject}));
-  const notifyParticipants = (room:Room) => {for(const p of room.peers)send(p.ws,{event:"participants",data:participants(room).map(item=>({...item,local:item.connection===p.grant.connection}))})};
+  const notifyParticipants = (room:Room, p:Peer, removed=false) => {
+    const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
+    for(const other of room.peers)send(other.ws,{event:"rosterDelta",data});
+  };
   function cleanup(peer: Peer, room: Room, preserve = false) {
     if (!room.peers.delete(peer)) return;
-    notifyParticipants(room);
+    notifyParticipants(room,peer,true);
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     // Fault entries are receiver-owned, including publications owned by another peer.
     for(const key of testBlackholes.keys())if(key.startsWith(peer.grant.connection+":"))testBlackholes.delete(key);
@@ -113,8 +122,10 @@ export async function start(
         const room = rooms.get(roomKey(row.payload.project,row.payload.room));
         // No room is not evidence that an unknown/crashed worker stopped.
         if (!room) continue;
-        const targets = [...room.peers].filter(p => row.payload.connections.includes(p.grant.connection));
-        if (targets.length !== row.payload.connections.length) continue;
+        const assigned=row.payload.assignments?.[room.generation]??(row.payload.assignments?undefined:row.payload.connections);
+        if(!assigned)continue;
+        const targets = [...room.peers].filter(p => assigned.includes(p.grant.connection));
+        if (targets.length !== assigned.length) continue;
         for (const p of targets) expire(p,room,row.payload.reason);
         // Channel barrier: closes have been handled in the native worker before receipt.
         await worker.dump();
@@ -190,7 +201,8 @@ export async function start(
     maxPayload: 65536,
   });
   // Serialize room creation and join admission across sockets, not only per socket.
-  let admission = Promise.resolve();
+  const admissions = new Map<string,Promise<void>>();
+  const reservations = new Map<string,number>();
   wss.on("connection", (ws) => {
     let peer: Peer | undefined, room: Room | undefined;
     const authDeadline = setTimeout(
@@ -198,7 +210,10 @@ export async function start(
       10000,
     );
     let queue = Promise.resolve();
+    let queued=0;
+    let readRoster:ReturnType<typeof rosterReader>|undefined;
     ws.on("message", (raw) => {
+      if(++queued>64){ws.close(4008,"slow_consumer");return;}
       queue = queue
         .then(async () => {
           let id: unknown;
@@ -215,7 +230,11 @@ export async function start(
                   "unsupported_protocol",
                   "Only protocol 1 is supported",
                 );
-              const join = admission.then(async () => {
+              const admissionKey=roomKey(String(b.project),String(b.room));
+              const reserved=reservations.get(admissionKey)??0;
+              if(reserved>=participantLimit)throw new AuthError("room_busy","Admission queue full; retry with jitter");
+              reservations.set(admissionKey,reserved+1);
+              const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
                 const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() });
                 const key = roomKey(g.project, g.room);
                 room = rooms.get(key);
@@ -236,7 +255,7 @@ export async function start(
                       },
                     ],
                   });
-                  room = { router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
+                  room = { roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
                   try { await ownerLease(room); }
                   catch (e) {
                     router.close();
@@ -277,7 +296,8 @@ export async function start(
                   consumers: new Map(),
                 };
                 room.peers.add(peer);
-                notifyParticipants(room);
+                notifyParticipants(room,peer);
+                readRoster=rosterReader(room.roster,g.connection);
                 clearTimeout(authDeadline);
                 peer.timer = setTimeout(
                   () => {
@@ -287,7 +307,8 @@ export async function start(
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
                 result = {
-                  participants: participants(room).map(item=>({...item,local:item.connection===g.connection})),
+                  participants: [{connection:g.connection,subject:g.subject,local:true}],
+                  rosterProtocol:1,
                   iceServers: turnCredentials(g),
                   rtpCapabilities: room.router.rtpCapabilities,
                   producers: [...room.peers].flatMap((p) =>
@@ -305,7 +326,12 @@ export async function start(
                   protocol: 1,
                 };
               });
-              admission = join.catch(() => {});
+              const settled=join.catch(()=>{}).finally(()=>{
+                const count=(reservations.get(admissionKey)??1)-1;
+                if(count)reservations.set(admissionKey,count);else reservations.delete(admissionKey);
+                if(admissions.get(admissionKey)===settled)admissions.delete(admissionKey);
+              });
+              admissions.set(admissionKey,settled);
               await join;
             } else {
               if (!peer || !room || !room.peers.has(peer))
@@ -332,6 +358,8 @@ export async function start(
                 if (!peer!.grant.actions.includes(action)) throw new AuthError("action_denied",action);
               };
               switch (m.method) {
+                case "rosterSnapshot": result=readRoster!(b);break;
+                case "rosterDeltas": result=room.roster.deltas(b.cursor,Math.max(1,Math.min(64,Number.isSafeInteger(b.limit)?b.limit:64)));break;
                 case "renew": {
                   const before = bootMs();
                   const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
@@ -352,7 +380,7 @@ export async function start(
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     iceServers:turnCredentials(g),rtpCapabilities:room.router.rtpCapabilities,
-                    participants:participants(room).map(item=>({...item,local:item.connection===g.connection})),
+                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,
                     producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].map(producer=>({id:producer.id,connection:p.grant.connection}))),
                   };
                   break;
@@ -370,7 +398,7 @@ export async function start(
                   const t = await room.router.createWebRtcTransport({
                     webRtcServer: rtc,
                     enableUdp: true,
-                    enableTcp: false,
+                    enableTcp: options.testRtcTcp??false,
                   });
                   await deadlines(t,peer.authority,room.lease);
                   meter.track(t, {project:peer.grant.project,connection:peer.grant.connection,execution_generation:room.generation,jti:peer.grant.jti,exp:peer.grant.exp});
@@ -567,7 +595,7 @@ export async function start(
             });
           }
         })
-        .catch(() => ws.close(1011));
+        .catch(() => ws.close(1011)).finally(()=>{queued--;});
     });
     ws.on("close", () => {
       clearTimeout(authDeadline);

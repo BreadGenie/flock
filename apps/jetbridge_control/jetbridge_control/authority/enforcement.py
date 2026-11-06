@@ -28,7 +28,13 @@ def moderate(project, b):
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
         for cid in connections: frappe.db.set_value('Connection Intent',cid,'status','revoked')
-        return dict(accepted=True,project=project,room=room,subject=subject,reason=kind,connections=connections)
+        assignments = {}
+        unassigned = []
+        for cid in connections:
+            generation = frappe.db.get_value('Connection Intent',cid,'generation')
+            if generation: assignments.setdefault(generation,[]).append(cid)
+            else: unassigned.append(cid)
+        return dict(accepted=True,project=project,room=room,subject=subject,reason=kind,connections=connections,assignments=assignments,unassigned=unassigned)
     return execute(project,b['operation_id'],dict(kind=kind,payload=b),b.get('expected_resource_version'),apply)
 
 def lease(b):
@@ -77,14 +83,25 @@ def pending(b):
 def receipt(b):
     row=frappe.get_doc('Outbox',b['id']); lock(row.project)
     payload=json.loads(row.payload)
-    # Only a worker generation which owned each target can acknowledge it. Missing
-    # targets are not proof: expiry is reconciled separately, never called enforcement.
-    for cid in payload['connections']:
-        generation=frappe.db.get_value('Connection Intent',cid,'generation')
-        if generation and generation != b['generation']: raise ControlError('scope_mismatch')
+    # Freeze the assignment roster at command acceptance. A later owner cannot
+    # acknowledge a different execution's native close barrier.
+    assignments=payload.get('assignments')
+    if assignments is None:  # Backward-compatible delivery of existing outbox rows.
+        assignments={}
+        for cid in payload['connections']:
+            generation=frappe.db.get_value('Connection Intent',cid,'generation')
+            if generation: assignments.setdefault(generation,[]).append(cid)
+    generation=b['generation']
+    if assignments and generation not in assignments: raise ControlError('scope_mismatch')
+    receipts=json.loads(row.enforcement_receipt or '{}').get('assignments',{})
+    receipts.setdefault(generation,dict(observed_at=time.time()))
+    delivered=all(g in receipts for g in assignments) and not payload.get('unassigned')
+    result=dict(generation=generation,reason=payload['reason'],observed_at=time.time(),assignments=receipts)
     if not row.delivered_at:
-        frappe.db.set_value('Outbox',row.name,dict(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),enforcement_receipt=json.dumps(dict(generation=b['generation'],reason=payload['reason'],observed_at=time.time()))))
-    return dict(delivered=True)
+        values=dict(enforcement_receipt=json.dumps(result))
+        if delivered: values['delivered_at']=datetime.now(timezone.utc).replace(tzinfo=None)
+        frappe.db.set_value('Outbox',row.name,values)
+    return dict(delivered=delivered)
 
 def reconcile(b):
     # An expired intent cannot allocate or renew. Keep undelivered moderation rows

@@ -52,6 +52,45 @@ export class Call {
     };
   } = {}) {}
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
+  private rosterCursor=0;
+  private rosterMembers=new Map<string,import("./session.js").Participant>();
+  private rosterSync?:Promise<void>;
+  private rosterDirty=false;
+  /** Iterate a stable, bounded roster snapshot. Restart on roster_reset. */
+  async *participants():AsyncGenerator<import("./session.js").Participant[]> {
+    let next:string|null=null;
+    do {const page:any=await this.request("rosterSnapshot",next?{next}:{});next=page.next;yield page.items;}while(next);
+  }
+  private syncRoster():Promise<void> {
+    this.rosterDirty=true;
+    if(this.rosterSync)return this.rosterSync;
+    const generation=this.generation;
+    const work=(async()=>{
+      do {
+        this.rosterDirty=false;
+        const members=new Map<string,import("./session.js").Participant>();
+        let next:string|null=null,cursor=0;
+        do {
+          const page:any=await this.request("rosterSnapshot",next?{next}:{});
+          for(const p of page.items)members.set(p.connection,p);
+          next=page.next;cursor=page.cursor;
+        }while(next);
+        let more:boolean;
+        do {
+          const page:any=await this.request("rosterDeltas",{cursor});
+          for(const d of page.items)if(d.removed)members.delete(d.removed);else members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
+          cursor=page.cursor;more=page.more;
+        }while(more);
+        if(generation!==this.generation)return;
+        this.rosterMembers=members;this.rosterCursor=cursor;
+        this.onParticipants?.([...members.values()]);
+      }while(this.rosterDirty);
+    })();
+    this.rosterSync=work;
+    void work.finally(()=>{if(this.rosterSync===work)this.rosterSync=undefined;}).catch(()=>{});
+    return work;
+  }
+  private localConnection?:string;
   private serverEvidence: any;
   private lastCloseReason?:string;
   private seenProducers = new Set<string>();
@@ -320,6 +359,14 @@ export class Call {
       } else if (m.event === "producer") {
         if (!this.recv) this.buffered.push(m.data);
         else this.subscribe(m.data.id,m.data.connection);
+      } else if (m.event === "rosterDelta") {
+        const d=m.data;
+        if(this.rosterSync){this.rosterDirty=true;return;}
+        if(d.cursor<=this.rosterCursor)return;
+        if(d.cursor!==this.rosterCursor+1){void this.syncRoster().catch(e=>this.onError?.(e));return;}
+        if(d.removed)this.rosterMembers.delete(d.removed);
+        else this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
+        this.rosterCursor=d.cursor;this.onParticipants?.([...this.rosterMembers.values()]);
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
       } else if (m.event === "producerClosed") {
@@ -465,7 +512,8 @@ export class Call {
           rtpParameters,
         }).then(ok, fail);
       });
-      this.onParticipants?.(joined.participants ?? []);
+      this.localConnection=joined.connection;
+      if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants ?? []);
       this.change("joined");
       for (const p of [...joined.producers, ...this.buffered])
         this.subscribe(p.id,p.connection);
@@ -519,7 +567,7 @@ export class Call {
       void this.renew().catch(error => {
         this.onRecoveryChange?.("authority_required"); this.onError?.(error);
       });
-    }, Math.max(1, remaining - Math.min(30000, remaining / 2)));
+    }, Math.max(1, remaining - Math.min(30000, remaining / 2) - Math.random()*Math.min(15000,remaining/4)));
   }
   /** Consume fresh authority, then replace ICE allocations with fresh TURN credentials. */
   renew(): Promise<void> {

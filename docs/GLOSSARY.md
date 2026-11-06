@@ -60,3 +60,15 @@ _Avoid_: Personal pins, participant list
 **Audio Selection**:
 The bounded set of speakers chosen for a Participant Connection to hear at a given time.
 _Avoid_: Open microphones, active publications
+
+**Participant Roster**:
+The current Participant Connections in a Media Session, independently of which media a receiver selects.
+_Avoid_: Shared Stage, Receiver Demand
+
+**Admission Reservation**:
+A temporary claim on a Room's admission capacity while a Participant Connection is being authorized and attached.
+_Avoid_: Grant, active presence
+
+**Assignment Receipt**:
+An execution owner's acknowledgement that its targeted Participant Connections have passed the native enforcement barrier for an Application Moderation command.
+_Avoid_: Command acceptance, authority expiry

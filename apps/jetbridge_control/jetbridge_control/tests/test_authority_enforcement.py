@@ -121,3 +121,20 @@ def test_authority_deadlines_are_utc_on_non_utc_hosts(monkeypatch, zone):
         if prior is None: os.environ.pop('TZ', None)
         else: os.environ['TZ']=prior
         time.tzset()
+
+def test_moderation_waits_for_every_assignment_barrier():
+    from jetbridge_control.authority.enforcement import retire
+    p,c=setup()
+    # A retired execution may still need an explicit native enforcement receipt.
+    retire(dict(project=p,session=c['session'],generation='owner'))
+    fresh=issue(p,dict(room='room',subject='bob'))
+    second=consume(dict(token=fresh['token'],project=p,room='room',protocol=1))
+    lease(dict(project=p,session=c['session'],generation='next',node_id='node',worker_id='next-worker'))
+    activate(dict(project=p,connection=second['connection'],generation='next'))
+    moderate(p,dict(kind='end_room',room='room',operation_id='end'))
+    row=next(r for r in pending({}) if r['payload']['project']==p)
+    assert receipt(dict(id=row['id'],generation='owner'))['delivered'] is False
+    assert any(r['id']==row['id'] for r in pending({}))
+    assert receipt(dict(id=row['id'],generation='owner'))['delivered'] is False
+    assert receipt(dict(id=row['id'],generation='next'))['delivered'] is True
+    assert not any(r['id']==row['id'] for r in pending({}))
