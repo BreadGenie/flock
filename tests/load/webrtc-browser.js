@@ -40,10 +40,13 @@ window.probe=async({n,burst=20,hold=10000})=>{
  }))})));
  try {
   await endpoint('publisher',true);
-  for(let offset=0;offset<n;offset+=burst)await Promise.all(Array.from({length:Math.min(burst,n-offset)},(_,j)=>endpoint('receiver-'+(offset+j))));
+  for(let offset=0;offset<n;offset+=burst){
+   await Promise.all(Array.from({length:Math.min(burst,n-offset)},(_,j)=>endpoint('receiver-'+(offset+j))));
+   const sorted=[...times].sort((a,b)=>a-b);console.log('JOIN_PROGRESS',JSON.stringify({n,joined:times.length,p50:sorted[Math.floor(sorted.length*.5)],p95:sorted[Math.floor(sorted.length*.95)],max:sorted.at(-1)}));
+  }
   await wait(3000);const before=await sample();await wait(hold);const after=await sample();
-  const intervals=after.flatMap(e=>e.paths.map(p=>{const b=before[e.receiver].paths.find(q=>q.producer===p.producer);return {receiver:e.receiver,producer:p.producer,kind:p.kind,ssrc:p.ssrc,received:p.packetsReceived-b.packetsReceived,lost:p.packetsLost-b.packetsLost,energy:p.totalAudioEnergy-b.totalAudioEnergy,frames:p.framesDecoded-b.framesDecoded,fps:p.framesPerSecond,width:p.frameWidth,height:p.frameHeight};}));
-  const invalid=intervals.filter(p=>!(p.received>0)||p.lost>0||(p.receiver<3&&(p.kind==='audio'?!(p.energy>0):!(p.frames>0&&p.width===1280&&p.height===720))));
+  const intervals=after.flatMap(e=>e.paths.map(p=>{const b=before[e.receiver].paths.find(q=>q.producer===p.producer);return {receiver:e.receiver,producer:p.producer,kind:p.kind,ssrc:p.ssrc,startTimestamp:b.timestamp,endTimestamp:p.timestamp,received:p.packetsReceived-b.packetsReceived,lost:p.packetsLost-b.packetsLost,energy:p.totalAudioEnergy-b.totalAudioEnergy,frames:p.framesDecoded-b.framesDecoded,intervalFps:(p.framesDecoded-b.framesDecoded)/((p.timestamp-b.timestamp)/1000),fps:p.framesPerSecond,width:p.frameWidth,height:p.frameHeight};}));
+  const invalid=intervals.filter(p=>!(p.received>0)||p.lost>0||(p.receiver<3&&(p.kind==='audio'?!(p.energy>0):!(p.intervalFps>=27&&p.width===1280&&p.height===720))));
   times.sort((a,b)=>a-b);
   return {n,burst,publishers:1,publishedSources:2,holdMs:hold,joinIncludesGrantAndMediaMs:{p50:times[Math.floor(n*.5)],p95:times[Math.floor(n*.95)],max:times.at(-1)},intervals,invalid,pass:invalid.length===0};
  }finally{

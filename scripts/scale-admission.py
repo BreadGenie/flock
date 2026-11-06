@@ -6,6 +6,22 @@ from pathlib import Path
 def pressure():
     return {k: float(Path('/proc/pressure/'+k).read_text().split('avg10=')[1].split()[0]) for k in ('memory','cpu')}
 
+def processes(root):
+    rows = {}
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit(): continue
+        try:
+            stat = (entry/'stat').read_text().split(') ',1)[1].split()
+            status = (entry/'status').read_text()
+            rows[int(entry.name)] = dict(pid=int(entry.name), parent=int(stat[1]), cpuTicks=int(stat[11])+int(stat[12]), rssKiB=int(status.split('VmRSS:')[1].split()[0]), comm=(entry/'comm').read_text().strip())
+        except (FileNotFoundError,ProcessLookupError,PermissionError,IndexError): pass
+    owned = {root}
+    while True:
+        found = {pid for pid,row in rows.items() if row['parent'] in owned}
+        if found <= owned: break
+        owned |= found
+    return [row for pid,row in rows.items() if pid in owned]
+
 baseline = pressure()
 child = subprocess.Popen(sys.argv[1:] or ['node_modules/.bin/tsx','tests/load/admission.ts'], start_new_session=True)
 started = time.monotonic()
@@ -16,7 +32,7 @@ try:
             rss = int(Path(f'/proc/{child.pid}/status').read_text().split('VmRSS:')[1].split()[0])
         except (FileNotFoundError,IndexError):
             rss = None
-        print(json.dumps({'probeSupervisorPid': child.pid, 'pressure': sample, 'launcherRssKiB': rss}), flush=True)
+        print(json.dumps({'probeSupervisorPid': child.pid, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid)}), flush=True)
         if sample['memory'] > baseline['memory']+.1 or sample['cpu'] > 50 or time.monotonic()-started > float(os.environ.get('PROBE_DEADLINE_SECONDS','120')):
             raise RuntimeError('Admission probe exceeded pressure/deadline budget')
         time.sleep(1)

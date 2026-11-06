@@ -55,3 +55,15 @@ test('concurrent admissions reserve room capacity and leave other rooms usable',
   assert.ok((await join('independent-'+randomUUID(),'other')).result);
  }finally{for(const s of sockets)s.terminate();await app.close();}
 });
+
+test('signaling flood closes the connection with the defined slow-consumer policy',{timeout:3000},async()=>{
+ const app=await start({port:7897,rtcPort:50107});
+ const ws=new WebSocket('ws://127.0.0.1:7897/signal');
+ try{
+  await new Promise(r=>ws.once('open',r));
+  const closed=new Promise<any>(r=>ws.once('close',(code,reason)=>r({code,reason:String(reason)})));
+  // A single websocket frame can carry many messages in one event-loop turn.
+  for(let i=0;i<256;i++)ws.send(JSON.stringify({id:i,method:'unknown'}));
+  assert.deepEqual(await closed,{code:4008,reason:'slow_consumer'});
+ }finally{ws.terminate();await app.close();}
+});

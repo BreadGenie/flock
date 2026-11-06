@@ -118,7 +118,7 @@ export async function start(
       }
       const rows = await store.call<any[]>("pending", {});
       for (const row of rows) {
-        if (enforced.has(row.id)) { await store.call("receipt",{id:row.id,generation:enforced.get(row.id)}); continue; }
+        if (enforced.has(row.id)) { await store.call("receipt",{id:row.id,generation:enforced.get(row.id)}); enforced.delete(row.id); continue; }
         const room = rooms.get(roomKey(row.payload.project,row.payload.room));
         // No room is not evidence that an unknown/crashed worker stopped.
         if (!room) continue;
@@ -131,6 +131,7 @@ export async function start(
         await worker.dump();
         enforced.set(row.id,room.generation);
         await store.call("receipt", {id: row.id, generation:room.generation});
+        enforced.delete(row.id);
       }
       await store.call("reconcile", {});
     } catch (e) { console.error("Authority delivery pending", (e as Error).message); }
@@ -234,8 +235,10 @@ export async function start(
               const reserved=reservations.get(admissionKey)??0;
               if(reserved>=participantLimit)throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
+              let consumed:Grant|undefined;
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
                 const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() });
+                consumed=g;
                 const key = roomKey(g.project, g.room);
                 room = rooms.get(key);
                 if (!room) {
@@ -332,7 +335,10 @@ export async function start(
                 if(admissions.get(admissionKey)===settled)admissions.delete(admissionKey);
               });
               admissions.set(admissionKey,settled);
-              await join;
+              try {await join;} catch(e) {
+                if(consumed&&!peer) await store.call("release-connection",{project:consumed.project,connection:consumed.connection}).catch(err=>console.error("Connection release pending",err.code));
+                throw e;
+              }
             } else {
               if (!peer || !room || !room.peers.has(peer))
                 throw new AuthError("not_joined", "Join first");
