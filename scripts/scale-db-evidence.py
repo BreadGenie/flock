@@ -1,7 +1,8 @@
-import json
+import json, os
 from pathlib import Path
 import frappe
 root=Path.cwd()
+os.chdir(root/".dev/control-bench/sites")
 frappe.init(site='control.localhost',sites_path=str(root/'.dev/control-bench/sites'))
 frappe.connect()
 try:
