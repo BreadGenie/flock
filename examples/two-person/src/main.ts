@@ -1,6 +1,17 @@
 import { Call } from "@jetbridge/sdk-core";
 const params = new URLSearchParams(location.search);
-const call = new Call({ iceTransportPolicy: params.get("ice") === "relay" ? "relay" : "all", turnTransport: (params.get("turn") ?? undefined) as "udp" | "tcp" | "tls" | undefined });
+const call = new Call({
+  recovery: params.has("recovery") ? {
+    recapture: true,
+    freshGrant: async () => {
+      const response = await fetch("/join-token", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
+        room: (document.getElementById("room") as HTMLInputElement).value,
+        subject: (document.getElementById("subject") as HTMLInputElement).value,
+      })});
+      if (!response.ok) throw new Error("Fresh authority unavailable");
+      return response.json();
+    },
+  } : undefined, iceTransportPolicy: params.get("ice") === "relay" ? "relay" : "all", turnTransport: (params.get("turn") ?? undefined) as "udp" | "tcp" | "tls" | undefined });
 const $ = (id: string) => document.getElementById(id)!;
 const status = (s: string) => {
   $("status").textContent = s;

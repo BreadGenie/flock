@@ -39,7 +39,17 @@ export class Call {
   constructor(private readonly options: {
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
+    recovery?: {
+      freshGrant: (reason: "reconnect" | "renew") => Promise<{token:string;project:string;room:string}>;
+      /** Explicit consent to reacquire mic/camera after signaling loss. Screen is never recaptured. */
+      recapture?: boolean;
+    };
   } = {}) {}
+  onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
+  private recoveryEpoch = 0;
+  private recovering = false;
+  private signalingUrl?: string;
+  private desired = new Set<Source>();
   state: State = "idle";
   onParticipants?: (participants: import("./session.js").Participant[]) => void;
   onTrack?: (track: MediaStreamTrack, producerId: string, connection?: string) => void;
@@ -77,6 +87,7 @@ export class Call {
         "invalid_state",
         "Leave before connecting again",
       );
+    this.signalingUrl = url;
     const generation = ++this.generation;
     const socket = new WebSocket(url);
     this.socket = socket;
@@ -110,8 +121,12 @@ export class Call {
     };
     socket.onclose = (e) => {
       if (this.socket !== socket) return;
+      const sources = [...this.desired].filter(s => s !== "screen");
+      const recover = !!this.options.recovery && !this.recovering &&
+        (e.code !== 4003 || e.reason === "replacement_unavailable");
       this.dispose();
-      if (e.code === 4003)
+      if (recover) void this.recover(sources, e.reason === "replacement_unavailable");
+      if (e.code === 4003 && !recover)
         this.onError?.(
           new AuthorizationError(
             closureCodes[e.reason] ?? 'authority_closed',
@@ -227,18 +242,20 @@ export class Call {
       this.buffered = [];
       await this.subscriptions;
     } catch (e) {
-      if (generation === this.generation) await this.leave();
+      if (generation === this.generation) { this.socket?.close(); this.dispose(); }
       throw e;
     }
   }
   /** Refresh ICE credentials on established transports without a new connection. */
   async restartIce() {
     if (this.state !== 'joined') throw new JetbridgeError('invalid_state','Join before restarting ICE');
-    for (const transport of [this.send,this.recv]) {
-      if (!transport || transport.closed) continue;
+    const results = await Promise.allSettled([this.send, this.recv].map(async transport => {
+      if (!transport || transport.closed) return;
       const iceParameters = await this.request('restartIce',{transportId:transport.id});
       await transport.restartIce({iceParameters});
-    }
+    }));
+    const failure = results.find(r => r.status === "rejected");
+    if (failure?.status === "rejected") throw failure.reason;
   }
   async selectedCandidates() {
     const result = [];
@@ -297,6 +314,7 @@ export class Call {
   publish(source: Source, deviceId?: string): Promise<MediaStreamTrack> {
     const pending = this.publishing.get(source);
     if (pending) return pending;
+    this.desired.add(source);
     const intent = Symbol(source);
     this.sourceIntents.set(source, intent);
     const work = this.capture(source, intent, deviceId);
@@ -354,6 +372,7 @@ export class Call {
     return this.publish("screen");
   }
   async unpublish(source: Source) {
+    this.desired.delete(source);
     this.sourceIntents.delete(source);
     this.publishing.delete(source);
     const p = this.publications.get(source);
@@ -376,7 +395,41 @@ export class Call {
         })),
     );
   }
+  private async recover(sources: Source[], takeover: boolean) {
+    const epoch = this.recoveryEpoch, config = this.options.recovery!;
+    this.recovering = true;
+    this.onRecoveryChange?.("recovering");
+    let delays = takeover ? [1000,2000,4000,8000,16000,32000] : [250,500,1000,2000];
+    try {
+      for (let attempt = 0; attempt < delays.length; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+        if (epoch !== this.recoveryEpoch) return;
+        try {
+          const grant = await config.freshGrant("reconnect");
+          if (epoch !== this.recoveryEpoch) return;
+          await this.connect(this.signalingUrl!);
+          await this.join(grant);
+          if (epoch !== this.recoveryEpoch) return;
+          if (config.recapture) for (const source of sources) await this.publish(source);
+          this.onRecoveryChange?.("media_pending");
+          return;
+        } catch (error) {
+          this.socket?.close(); this.dispose();
+          if (epoch !== this.recoveryEpoch) return;
+          if (error instanceof AuthorizationError && error.code !== "replacement_unavailable") {
+            this.onRecoveryChange?.("authority_required"); this.onError?.(error); return;
+          }
+          if (error instanceof AuthorizationError && error.code === "replacement_unavailable" && !takeover) {
+            takeover = true; delays = [1000,2000,4000,8000,16000,32000]; attempt = -1;
+          }
+          if (attempt === delays.length - 1) {this.onRecoveryChange?.("exhausted"); this.onError?.(error as Error);}
+        }
+      }
+    } finally { this.recovering = false; }
+  }
   async leave() {
+    ++this.recoveryEpoch;
+    this.desired.clear();
     try {
       if (this.state === "joined") await this.request("leave");
     } finally {
