@@ -250,3 +250,15 @@ Read-only references: Suite worktree `1c667e8f4`,
 `origin/develop: suite/meet/sfu-server/src/mediasoup/CameraLayerDemand.ts` (#1107,
 5848cf749), `suite/meet/docs/adr/0011-project-the-recorded-shared-stage.md`
 (#1080 5ec282752, #1082 25c74348f). No Suite files were modified.
+
+## Workload decisions (user, 2026-11-06)
+
+Confirmed by the user; these replace the corresponding assumptions above.
+
+- **Microphones:** anyone may unmute; the SFU forwards only the **3 loudest** active speakers to each receiver, with switching hysteresis.
+- **Cameras:** up to **49 cameras on** at once; each receiver sees up to **25**, plus pins and the recorder.
+- **Camera quality:** match Meet: capture **720p at 30 fps** on desktop (640×360 at 24 fps on mobile), three simulcast layers at about 120 kbps (¼ scale), 500 kbps (½ scale) and 1.8 Mbps (full). Meet reference: `origin/develop` `frontend/src/apps/meet/composables/useMediaControls.ts` `getCameraVideoConstraints`, `utils/media/encodings.ts`. The user's 1080p rule ("1080p if Meet does it, otherwise 720p") resolves to 720p because Meet's cameras are 720p.
+- **Screenshares:** **multiple concurrent screenshares** are allowed. Each is an additional video source of its participant, handled like a camera by receiver demand (visible/pinned), as in Meet. Screens use Meet's settings: up to **1080p at 10–20 fps**, about 4 Mbps, one high-detail layer.
+- **Latency:** join under 3 s, active-speaker switch under 1 s, media recovery under 10 s.
+- **Browsers:** current Chromium, Firefox and Safari, desktop first.
+- **Deployment:** one region, one 1000-participant room at a time to start.
