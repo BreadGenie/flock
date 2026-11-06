@@ -9,7 +9,7 @@ test('TURN REST credentials bind verified grant expiry and identity', () => {
   const dir=mkdtempSync(`${tmpdir()}/jetbridge-turn-`);
   const previous={secret:process.env.TURN_SECRET_FILE,urls:process.env.TURN_URLS};
   try {
-    const grant: Grant = {v:1, iss:'jetbridge-local', aud:'jetbridge-participant', project:'alpha', room:'room', subject:'alice', jti:'test-grant', exp:Math.floor(Date.now()/1000)+60};
+    const grant: Grant = {v:1, iss:'jetbridge-local', aud:'jetbridge-participant', project:'alpha', room:'room', subject:'alice', jti:'test-grant', connection:'test-connection', session:'test-session', endpoint:'alice', actions:['join','publish','subscribe'], incarnation:1, exp:Math.floor(Date.now()/1000)+60};
     delete process.env.TURN_SECRET_FILE;
     assert.deepEqual(turnCredentials(grant),[]);
     writeFileSync(`${dir}/secret`,'test-secret',{mode:0o600});

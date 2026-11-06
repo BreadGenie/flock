@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHmac } from "node:crypto";
 import type { Grant } from "./auth.js";
-// Called only after join admission. Expiry is the already verified grant expiry.
+// Called only after join admission. Expiry is the control-authorized grant expiry.
 export function turnCredentials(grant: Grant) {
   if (!process.env.TURN_SECRET_FILE) return [];
   const secret = readFileSync(process.env.TURN_SECRET_FILE, "utf8").trim();

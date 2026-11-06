@@ -13,11 +13,11 @@ export interface Grant {
   project: string;
   room: string;
   subject: string;
-  connection?: string;
-  session?: string;
-  endpoint?: string;
-  actions?: string[];
-  incarnation?: number;
+  connection: string;
+  session: string;
+  endpoint: string;
+  actions: string[];
+  incarnation: number;
   jti: string;
   exp: number;
 }

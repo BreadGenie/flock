@@ -25,6 +25,8 @@ Reproduction and honest reachability limits: [TURN/public evidence](docs/turn-pu
 
 First slice of Phase A. Independent Node/mediasoup gateway, core browser SDK, and a demo with its own admission backend. No Suite, Central, Atlas, Docker or sudo required. This is a local development call, not the full Phase A release or a production service.
 
+Initialize the control bench once with `./scripts/control-bench.sh init` (uv, Python 3.14, MariaDB 11.8 and Redis required). `dev.sh start` also initializes it when absent. Run migrations with `./scripts/control-bench.sh migrate` and Python tests with `./scripts/control-bench.sh test`. The independent MariaDB datadir/socket and Frappe site stay in `.dev/control-bench/`. Configuration: `CONTROL_PORT=8020`, `CONTROL_DB_PORT=3320`, `CONTROL_REDIS_PORT=13320`, `CONTROL_MARIADB_HOME` (binary distribution path), `CONTROL_REDIS_LIBS` (optional shared-library path), `CONTROL_URL` (gateway target). Stop before changing ports; rerun init to update Redis config, and update the private site config if changing an existing database port. No other bench state is reused.
+
 From this directory, using Node **24.21.0** and Yarn **1.22.22**:
 
 ```bash
@@ -43,7 +45,7 @@ PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn test:browser
 
 `yarn test` uses HTTP 7888 and UDP 50099 (override `TEST_SERVER_PORT` / `TEST_RTC_PORT`) and checks grant verification/scope, a real worker/gateway's cross-project join/read/signaling and expiry behavior, and **installed packed SDK** SSR inertness. `yarn test:browser` requires the stack running. It uses Chromium fake devices, verifies increasing inbound audio/video RTP bytes on both clients, screen-track delivery/removal, leave/rejoin and typed authorization errors. On this Ubuntu 26.04 host, Playwright 1.58.2 does not recognize the platform. Install its pinned browser with `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn playwright install chromium` and use the same override for the test command above. This exercises the Ubuntu 24.04 browser artifact locally; it is not broad Ubuntu 26.04 qualification. On a natively supported host, omit the override. Report missing OS dependencies instead of using sudo.
 
-Logs and PIDs are `.dev/{server,demo}.{log,pid}`. SQLite and generated local credentials are in `.dev/data/`; preserve them across restarts. Do not commit or serve credentials. The local demo admission policy grants alpha membership to any local visitor: replace this with application user authentication before using real users.
+Logs and PIDs are `.dev/{server,demo}.{log,pid}`. Durable state lives in the standalone Frappe/MariaDB control bench under `.dev/control-bench/`; generated local credentials are in `.dev/data/`. Preserve both across restarts. Do not commit or serve credentials. The local demo admission policy grants alpha membership to any local visitor: replace this with application user authentication before using real users.
 
 Configuration is inherited by `scripts/dev.sh`:
 
@@ -64,10 +66,12 @@ The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-cor
 
 On this host, kernel 7 has no upstream 3.19.19 worker prebuild, and system Python lacks pip. `scripts/install.sh` uses available `uv` to seed a private `.dev/python` environment for mediasoup's source-build fallback. A C/C++ build toolchain is required; missing system dependencies must be reported, not installed with sudo. Native build logs remain in package manager output. No Suite binary is reused.
 
-The local HMAC grant wire profile and protocol 1 are bootstrap-only contracts. Backend `POST /v1/grants` derives project from its Bearer credential; `GET /v1/projects/:project/rooms/:room` requires a credential belonging to that project. Browser WebSocket `/signal` accepts a single-use grant in a `join` message, never in the URL. Every signaling resource resolves through the connection's authenticated room and ownership maps.
+The control app issues opaque single-use grants using protocol 1. Backend `POST /v1/grants` derives project from its Bearer credential; `GET /v1/projects/:project/rooms/:room` requires a credential belonging to that project. Browser WebSocket `/signal` accepts a single-use grant in a `join` message, never in the URL. Every signaling resource resolves through the connection's authenticated room and ownership maps.
 
 See [the slice decision](docs/decisions/0001-phase-a-slice-1.md) for deviations and remaining architectural work, and [the manifest](artifacts/manifest.json) for exact pins/digests. Existing architecture documents remain the source of the full service requirements.
 
 Architecture references: [spec](docs/spec.md), [implementation plan](docs/implementation-plan.md), [release gates](docs/handoff-gates.md), [environment survey](docs/research/runway-dev-recon.md), [local Atlas/Central baseline](docs/dev/fc-baseline.md) (`scripts/fc-baseline.sh start|stop|status`).
 
 Repository boundary: never modify the existing Runway/Atlas/Central checkouts or their configuration (`~/projects/exp/fc-bench`, `~/projects/exp/runway`), or Suite. Integrate through adapters in their owning repositories when separately authorized.
+
+Control API, fixed shared identities and parallel Phase B/C ownership: [decision 0003](docs/decisions/0003-control-app-foundation.md). The Node test suite requires the control bench running.

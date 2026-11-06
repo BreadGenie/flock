@@ -6,15 +6,16 @@ const sha = (file) =>
 const files = [];
 function walk(path) {
   for (const e of readdirSync(path, { withFileTypes: true })) {
-    if (["node_modules", "dist"].includes(e.name)) continue;
+    if (["node_modules", "dist", "__pycache__", ".pytest_cache"].includes(e.name)) continue;
     const p = `${path}/${e.name}`;
     if (e.isDirectory()) walk(p);
     else files.push(p);
   }
 }
-for (const dir of ["packages", "examples", "tests"]) walk(dir);
+for (const dir of ["packages", "examples", "tests", "apps"]) walk(dir);
 files.push(
-  "scripts/dev.sh",
+  "scripts/dev.sh", "scripts/control-bench.sh", "scripts/control-requirements.lock",
+  "docs/decisions/0003-control-app-foundation.md",
   "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/probe-turn.py",
   "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
   "scripts/install.sh",
@@ -45,7 +46,7 @@ const vite = JSON.parse(
 );
 dependencies.vite = { version: vite.version, license: vite.license };
 const manifest = {
-  release: "0.1.0-turn-public",
+  release: "0.1.0-control-foundation",
   productionReady: false,
   suiteReference: {
     revision: "39940b786092554e9632c1391d1e0636c0ef77d8",
@@ -55,6 +56,7 @@ const manifest = {
     encoding: "utf8",
   }).trim(),
   sourceSnapshot: Object.fromEntries(files.sort().map((f) => [f, sha(f)])),
+  control: { frappe: "17.0.0-dev", revision: "1bb71e74436a8837b861082cd1b0a6e2901b496d", mariadb: "11.8.6", protocol: 1, schema: 1 },
   runtime: {
     node: process.version,
     yarn: "1.22.22",

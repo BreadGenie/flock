@@ -15,6 +15,8 @@ def application(environ, start_response):
             raise ControlError('invalid_fleet_credentials')
         if environ.get('HTTP_X_JETBRIDGE_PROTOCOL') != '1':
             raise ControlError('unsupported_protocol')
+        if environ.get('REQUEST_METHOD') != 'POST':
+            raise ControlError('invalid_request')
         length = int(environ.get('CONTENT_LENGTH') or 0)
         if length > 16384:
             raise ControlError('invalid_request')

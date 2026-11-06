@@ -65,6 +65,9 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
         headers: { authorization: `Bearer ${secret}` },
       });
     assert.equal((await read(alpha.secret, "alpha")).status, 200);
+    assert.equal((await fetch(`${base}/v1/projects/alpha/rooms/never-created`, {
+      headers: {authorization: `Bearer ${alpha.secret}`},
+    })).status, 404);
     assert.equal((await read(beta.secret, "alpha")).status, 403);
     assert.equal(
       (

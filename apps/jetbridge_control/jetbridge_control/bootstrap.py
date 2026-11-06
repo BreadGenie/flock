@@ -27,5 +27,6 @@ def run():
     path.chmod(0o600)
     fleet = directory / 'fleet-secret'
     if not fleet.exists():
-        fleet.write_text(secrets.token_hex(32)); fleet.chmod(0o600)
+        fleet.write_text(secrets.token_hex(32))
+    fleet.chmod(0o600)
     frappe.db.commit()
