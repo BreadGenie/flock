@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const library = dirname(require.resolve('mediasoup'));
+const { SetDeadlinesRequest } = require(resolve(library,'fbs/transport/set-deadlines-request.js'));
 const fbs = require(resolve(library,'fbs/request.js'));
 // Linux CLOCK_BOOTTIME, same host as the child worker. Subtract one /proc tick
 // plus conservative scheduling/rounding margin. No absolute UTC in the worker.
@@ -16,9 +17,6 @@ export function verifyNative() {
 }
 export async function deadlines(transport: any, authority: number, lease: number) {
   const builder = transport.channel.bufferBuilder;
-  builder.startObject(3);
-  builder.addFieldInt64(1, BigInt(Math.floor(authority)), 0n);
-  builder.addFieldInt64(2, BigInt(Math.floor(lease)), 0n);
-  const offset = builder.endObject();
-  await transport.channel.request(fbs.Method.TRANSPORT_SET_MAX_INCOMING_BITRATE, fbs.Body.Transport_SetMaxIncomingBitrateRequest, offset, transport.id);
+  const offset = SetDeadlinesRequest.createSetDeadlinesRequest(builder, BigInt(Math.floor(authority)), BigInt(Math.floor(lease)));
+  await transport.channel.request(fbs.Method.TRANSPORT_SET_DEADLINES, fbs.Body.Transport_SetDeadlinesRequest, offset, transport.id);
 }

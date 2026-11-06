@@ -116,3 +116,17 @@ and a public renewal helper in that SDK is a follow-up integration change. Actio
 changes at renewal close existing transports before acknowledging the new grant;
 raw clients receive `authorityChanged` and must recreate transports. This avoids
 retaining publications/subscriptions under reduced permissions.
+
+## Hardening amendments (2026-11-06)
+
+Decision 0007 supersedes the blanket post-expiry replacement refusal for the
+qualified local profile. Hardening batch 1 also replaces the bitrate overload
+with appended `TRANSPORT_SET_DEADLINES` / `Transport_SetDeadlinesRequest` schema
+entries. Both C++ and JavaScript bindings are generated with the pinned flatc by
+`build-mediasoup.sh`; existing enum/union identities remain stable. The adapter
+uses the generated table constructor. Bitrate requests carry no deadline fields.
+Fail-closed packet gates and terminal expiry semantics are unchanged.
+
+The packed SDK now exposes `removed`, `banned`, `room_ended`,
+`authority_expired`, `attachment_replaced`, and `replacement_unavailable` through
+`AuthorizationError.code` on closure; unknown 4003 reasons use `authority_closed`.

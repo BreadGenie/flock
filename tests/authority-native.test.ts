@@ -24,3 +24,19 @@ test('native verification and gateway startup are independent of cwd',async()=>{
   });
  } finally {if(child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
 });
+test('dedicated deadline request is independent of bitrate configuration',async()=>{
+ const {createRequire}=await import('node:module');const require=createRequire(import.meta.url);
+ const {dirname,resolve}=await import('node:path');const lib=dirname(require.resolve('mediasoup'));
+ const fbs=require(resolve(lib,'fbs/request.js'));
+ const {SetDeadlinesRequest}=require(resolve(lib,'fbs/transport/set-deadlines-request.js'));
+ const worker=await mediasoup.createWorker();
+ try {
+  const router=await worker.createRouter();
+  const t:any=await router.createWebRtcTransport({listenInfos:[{protocol:'udp',ip:'127.0.0.1'}]});
+  const b=t.channel.bufferBuilder;
+  const offset=SetDeadlinesRequest.createSetDeadlinesRequest(b,BigInt(bootMs()+1000),BigInt(bootMs()+1000));
+  await t.channel.request(fbs.Method.TRANSPORT_SET_DEADLINES,fbs.Body.Transport_SetDeadlinesRequest,offset,t.id);
+  await t.setMaxIncomingBitrate(100000);
+  await assert.rejects(deadlines(t,bootMs()-1,bootMs()+1000),/jetbridge_deadline_expired/);
+ } finally {worker.close();}
+});

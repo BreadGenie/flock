@@ -10,4 +10,5 @@ for patchfile in native/mediasoup/*.patch; do
   fi
 done
 (cd node_modules/mediasoup; PYTHON="$OLDPWD/.dev/python/bin/python" MEDIASOUP_MAX_CORES="${BUILD_JOBS:-4}" node npm-scripts.mjs worker:build)
+node scripts/build-mediasoup-bindings.mjs
 sha256sum node_modules/mediasoup/worker/out/Release/mediasoup-worker > .dev/native-worker.sha256
