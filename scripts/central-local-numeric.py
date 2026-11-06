@@ -31,11 +31,13 @@ for unit in ('GB','Minutes'):
             try:
                 receipt=adapter.request('POST',PREFIX+'report_usage',adapter.headers,payload)
                 http='recorded' if receipt.get('recorded') else 'unrecorded'
-            except Exception as e: http=type(e).__name__
+                status=200
+            except Exception as e:
+                http=type(e).__name__;status=getattr(e,'code',None)
             frappe.init(site='central.jetbridge.localhost');frappe.connect()
             try:
                 rows=frappe.db.sql('select cast(quantity as char) as quantity, sequence from `tabUsage Rollup` where resource_id=%s and period_start=%s',(enrolled['service_subject'],'2026-10-01'),as_dict=True)
-                outcomes.append(dict(quantity=quantity,sequence=sequence,http=http,sql=[dict(r) for r in rows]))
+                outcomes.append(dict(quantity=quantity,sequence=sequence,http=http,http_status=status,sql=[dict(r) for r in rows]))
             finally: frappe.destroy()
         results[unit+' '+label]=outcomes
 # Independently worked decimal storage examples; do not reproduce float conversion.
@@ -46,6 +48,7 @@ for unit in ('GB','Minutes'):
     assert results[unit+' accumulated_overflow'][1]['sql']==[dict(quantity='999999999999.000000000',sequence=1)]
     for invalid in ('nonfinite','infinity','invalid'):
         assert results[unit+' '+invalid][0]['http']=='HTTPError'
+        assert results[unit+' '+invalid][0]['http_status']==(417 if invalid=='invalid' else 500)
         assert results[unit+' '+invalid][0]['sql']==[]
     assert results[unit+' sequence_limit'][1]['sql']==[dict(quantity='1.000000000',sequence=2147483647)]
 path=ROOT/'.dev/data/batch2-central-numeric.json'
