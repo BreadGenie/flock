@@ -50,6 +50,8 @@ export class Call {
   private device?: Device;
   private send?: types.Transport;
   private recv?: types.Transport;
+  private generation = 0;
+  private tombstones = new Set<string>();
   private sequence = 0;
   private pending = new Map<
     number,
@@ -73,9 +75,11 @@ export class Call {
         "invalid_state",
         "Leave before connecting again",
       );
+    const generation = ++this.generation;
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onmessage = (e) => {
+      if (this.socket !== socket || generation !== this.generation) return;
       const m = JSON.parse(e.data);
       if (m.id !== undefined) {
         const p = this.pending.get(m.id);
@@ -95,6 +99,8 @@ export class Call {
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
       } else if (m.event === "producerClosed") {
+        this.tombstones.add(m.data.id);
+        this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
         this.consumers.delete(m.data.id);
         this.onTrackClosed?.(m.data.id);
@@ -137,10 +143,11 @@ export class Call {
           once: true,
         });
       });
+      if (this.socket !== socket || generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Connection superseded");
       this.change("connected");
     } catch (e) {
       socket.close();
-      this.dispose();
+      if (this.socket === socket) this.dispose();
       throw e;
     }
   }
@@ -162,11 +169,18 @@ export class Call {
   async join(options: { token: string; project: string; room: string }) {
     if (this.state !== "connected")
       throw new JetbridgeError("invalid_state", "Connect before joining");
+    const generation = this.generation;
+    const check = () => {
+      if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Join superseded");
+    };
     try {
       const joined = await this.request("join", { ...options, protocol: 1 });
+      check();
       const { Device } = await import("mediasoup-client");
+      check();
       this.device = new Device();
       await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
+      check();
       const iceServers = (joined.iceServers ?? [])
         .map((server: RTCIceServer) => ({
           ...server,
@@ -181,22 +195,25 @@ export class Call {
         }))
         .filter((server: RTCIceServer) => server.urls.length);
       const ice = { iceServers, iceTransportPolicy: this.options.iceTransportPolicy };
-      this.send = this.device.createSendTransport(
-        { ...(await this.request("createTransport", { direction: "send" })), ...ice },
-      );
-      this.recv = this.device.createRecvTransport(
-        { ...(await this.request("createTransport", { direction: "recv" })), ...ice },
-      );
+      const sendOptions = await this.request("createTransport", {direction:"send"});
+      check();
+      this.send = this.device.createSendTransport({...sendOptions, ...ice});
+      const recvOptions = await this.request("createTransport", {direction:"recv"});
+      check();
+      this.recv = this.device.createRecvTransport({...recvOptions, ...ice});
       for (const t of [this.send, this.recv])
         t.on("connect", ({ dtlsParameters }, ok, fail) => {
+          if (generation !== this.generation) return fail(new Error("Obsolete transport"));
           this.request("connectTransport", {
             transportId: t.id,
             dtlsParameters,
           }).then(() => ok(), fail);
         });
-      this.send.on("produce", ({ kind, rtpParameters }, ok, fail) => {
+      const send = this.send;
+      send.on("produce", ({ kind, rtpParameters }, ok, fail) => {
+        if (generation !== this.generation) return fail(new Error("Obsolete transport"));
         this.request("produce", {
-          transportId: this.send!.id,
+          transportId: send.id,
           kind,
           rtpParameters,
         }).then(ok, fail);
@@ -208,7 +225,7 @@ export class Call {
       this.buffered = [];
       await this.subscriptions;
     } catch (e) {
-      await this.leave();
+      if (generation === this.generation) await this.leave();
       throw e;
     }
   }
@@ -235,20 +252,28 @@ export class Call {
     return result;
   }
   private subscribe(id: string, connection?: string) {
-    this.subscriptions = this.subscriptions
-      .then(async () => {
-        if (this.consumers.has(id) || this.state !== "joined") return;
+    const generation = this.generation, recv = this.recv, device = this.device;
+    const current = () => generation === this.generation && this.recv === recv &&
+      this.state === "joined" && !this.tombstones.has(id);
+    this.subscriptions = this.subscriptions.then(async () => {
+      if (!current() || this.consumers.has(id) || !recv || !device) return;
+      let consumer: types.Consumer | undefined;
+      try {
         const options = await this.request("consume", {
-          transportId: this.recv!.id,
-          producerId: id,
-          rtpCapabilities: this.device!.rtpCapabilities,
+          transportId: recv.id, producerId: id, rtpCapabilities: device.rtpCapabilities,
         });
-        const consumer = await this.recv!.consume(options);
+        if (!current()) return;
+        consumer = await recv.consume(options);
+        if (!current()) { consumer.close(); return; }
+        await this.request("resume", {consumerId: consumer.id});
+        if (!current()) { consumer.close(); return; }
         this.consumers.set(id, consumer);
         this.onTrack?.(consumer.track, id, connection);
-        await this.request("resume", { consumerId: consumer.id });
-      })
-      .catch((e) => this.onError?.(e));
+      } catch (e) {
+        consumer?.close();
+        if (current()) this.onError?.(e as Error);
+      }
+    });
   }
   async publish(source: Source, deviceId?: string): Promise<MediaStreamTrack> {
     if (this.state !== "joined")
@@ -318,6 +343,9 @@ export class Call {
     }
   }
   private dispose() {
+    ++this.generation;
+    this.tombstones.clear();
+    this.subscriptions = Promise.resolve();
     this.socket = undefined;
     for (const p of this.publications.values()) p.close();
     for (const c of this.consumers.values()) c.close();

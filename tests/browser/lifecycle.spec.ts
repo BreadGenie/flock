@@ -1,0 +1,50 @@
+import {test, expect, type Page} from '@playwright/test';
+const demo='http://127.0.0.1:7881';
+async function join(page: Page, room: string, subject: string) {
+  await page.goto(demo);
+  await page.locator('#room').fill(room);
+  await page.locator('#subject').fill(subject);
+  await page.locator('#join').click();
+  await expect(page.locator('#status')).toHaveText('joined');
+}
+async function flowing(page: Page) {
+  const sample=()=>page.evaluate(async()=> (window as any).jetbridge.inboundStats());
+  await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0).length).toBe(2);
+  const before=await sample();
+  await expect.poll(async()=> {
+    const after=await sample();
+    return before.every((s:any)=>after.some((v:any)=>v.kind===s.kind && v.bytesReceived>s.bytesReceived));
+  }).toBe(true);
+}
+test('replacement during subscription cannot resurrect closed media; both directions flow',async({browser})=>{
+  const context=await browser.newContext({permissions:['camera','microphone']});
+  const a=await context.newPage(), b=await context.newPage();
+  let release:()=>void=()=>{};
+  let held=false;
+  await b.routeWebSocket('**/signal',socket=>{
+    const server=socket.connectToServer();
+    const consumes=new Set<number>();
+    socket.onMessage(raw=>{const m=JSON.parse(String(raw)); if(m.method==='consume') consumes.add(m.id); server.send(raw);});
+    server.onMessage(raw=>{
+      const m=JSON.parse(String(raw));
+      if(consumes.has(m.id) && !held) {held=true; release=()=>socket.send(raw);}
+      else socket.send(raw);
+    });
+  });
+  try {
+    const room='lifecycle-'+Date.now();
+    await join(a,room,'a'); await join(b,room,'b');
+    await a.locator('#mic').click();
+    await expect.poll(()=>held).toBe(true);
+    await a.locator('#leave').click();
+    await a.locator('#join').click();
+    await expect(a.locator('#status')).toHaveText('joined');
+    await a.locator('#mic').click(); await a.locator('#camera').click();
+    release();
+    await b.locator('#mic').click(); await b.locator('#camera').click();
+    await flowing(a); await flowing(b);
+    await expect(b.locator('#status')).toHaveText('joined');
+    await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBe(2);
+  } finally {await context.close();}
+});
+
