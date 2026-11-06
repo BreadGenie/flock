@@ -1,47 +1,78 @@
 import {test,expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
-for(const path of ['direct','relay']) test(`synthetic ledger reconciles two-person ${path} traffic`,async({browser})=>{
- const room='meter-'+randomUUID();
- const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
+
+for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-person ${path} traffic`,async({browser})=>{
+ test.setTimeout(60000);
  const fleet=readFileSync('.dev/data/fleet-secret','utf8').trim();
- const evidence=async()=>{
-  const r=await fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
-  expect(r.ok).toBe(true);return await r.json();
- };
- const context=await browser.newContext({permissions:['camera','microphone']});
- try {
- const pages=[await context.newPage(),await context.newPage()];
- for(let i=0;i<pages.length;i++){
-  const page=pages[i];await page.goto('http://127.0.0.1:7881'+(path==='relay'?'?ice=relay&turn=udp':''));
-  await page.locator('#room').fill(room);await page.locator('#subject').fill('meter-'+i);
-  await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
-  await page.locator('#camera').click();await page.locator('#mic').click();
- }
- const received=async()=>{
-  let total=0;
-  for(const page of pages) total+=await page.evaluate(async()=>{
-   const call=(window as any).jetbridge;let n=0;
-   for(const t of [call.send,call.recv]){
-    const stats=await t.getStats();
-    for(const s of stats.values()) if(s.type==='candidate-pair'&&s.nominated&&s.state==='succeeded')n+=s.bytesReceived??0;
-   }
-   return n;
+ const turnConfig=readFileSync('.dev/turnserver.conf','utf8');
+ const min=Number(turnConfig.match(/^min-port=(\d+)/m)![1]);
+ const max=Number(turnConfig.match(/^max-port=(\d+)/m)![1]);
+ // ADR 0005 deliberately omits ambiguous direct sockets in the reserved relay
+ // range. Qualify the declared direct profile; never raise the tolerance or
+ // reinterpret the production billing policy to make the gate pass.
+ for(let attempt=0;attempt<3;attempt++){
+  const room='meter-'+randomUUID();
+  const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
+  const evidence=async()=>{
+   const response=await fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
+   expect(response.ok).toBe(true);return response.json();
+  };
+  const context=await browser.newContext({permissions:['camera','microphone']});
+  await context.addInitScript(()=>{
+   const Native=window.RTCPeerConnection;(window as any).meterPeerConnections=[];
+   window.RTCPeerConnection=class extends Native{
+    constructor(config?:RTCConfiguration){super(config);(window as any).meterPeerConnections.push(this);}
+   };
   });
-  return total;
- };
- await expect.poll(received).toBeGreaterThan(10000);
- await expect.poll(async()=>{const e=await evidence();return Number(e[path==='relay'?'turn':'direct']);}).toBeGreaterThan(1000);
- const first=await evidence(),start=await received();
- await new Promise(r=>setTimeout(r,8000));
- const last=await evidence(),end=await received();
- const direct=Number(last.direct)-Number(first.direct),turn=Number(last.turn)-Number(first.turn);
- const measured=end-start,ledger=direct+turn,relative=Math.abs(ledger-measured)/measured;
- console.log('METER_RECONCILIATION',JSON.stringify({path,measured,ledger,direct,turn,relative,tolerance:0.20}));
- expect(measured).toBeGreaterThan(50000);expect(relative).toBeLessThan(0.20);
- if(path==='relay')expect(direct).toBe(0);else expect(turn).toBe(0);
- for(const p of pages)await p.locator('#leave').click();
- } finally {await context.close();}
+  try{
+   const pages=[await context.newPage(),await context.newPage()];
+   for(const [index,page] of pages.entries()){
+    await page.goto('http://127.0.0.1:7881'+(path==='relay'?'?ice=relay&turn=udp':''));
+    await page.locator('#room').fill(room);await page.locator('#subject').fill('meter-'+index);
+    await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
+    await page.locator('#camera').click();await page.locator('#mic').click();
+   }
+   const selected=async()=> (await Promise.all(pages.map(page=>page.evaluate(async()=>
+    (await (window as any).jetbridge.selectedCandidates()).map((p:any)=>({kind:p.local.candidateType,port:p.local.port})),
+   )))).flat();
+   await expect.poll(async()=> (await selected()).map(p=>p.kind)).toEqual(Array(4).fill(path==='relay'?'relay':'host'));
+   if(path==='direct'&&(await selected()).some(p=>p.port>=min&&p.port<=max)){
+    console.log('METER_PROFILE_RETRY',JSON.stringify({attempt:attempt+1,reason:'host_port_in_reserved_turn_range'}));
+    continue;
+   }
+   const received=async()=>{
+    const snapshots=await Promise.all(pages.map(page=>page.evaluate(async()=>{
+     let bytes=0;const identities:string[]=[];
+     for(const [index,pc] of (window as any).meterPeerConnections.entries()){
+      if(pc.connectionState==='closed')continue;
+      const stats=await pc.getStats();
+      for(const row of stats.values())if(row.type==='transport'){
+       if(typeof row.bytesReceived!=='number')throw Error('Transport byte evidence unavailable');
+       bytes+=row.bytesReceived;identities.push(index+':'+row.id);
+      }
+     }
+     return {bytes,identities};
+    })));
+    return {bytes:snapshots.reduce((sum,s)=>sum+s.bytes,0),identities:snapshots.map(s=>s.identities)};
+   };
+   await expect.poll(async()=> (await received()).bytes).toBeGreaterThan(10000);
+   await expect.poll(async()=> Number((await evidence())[path==='relay'?'turn':'direct'])).toBeGreaterThan(1000);
+   const first=await evidence(),start=await received();
+   await new Promise(resolve=>setTimeout(resolve,8000));
+   const last=await evidence(),end=await received();
+   expect(start.identities.map(ids=>ids.length)).toEqual([2,2]);
+   expect(end.identities).toEqual(start.identities);
+   const direct=Number(last.direct)-Number(first.direct),turn=Number(last.turn)-Number(first.turn);
+   const measured=end.bytes-start.bytes,ledger=direct+turn,relative=Math.abs(ledger-measured)/measured;
+   console.log('METER_RECONCILIATION',JSON.stringify({path,measured,ledger,direct,turn,relative,tolerance:0.20}));
+   expect(measured).toBeGreaterThan(50000);expect(relative).toBeLessThan(0.20);
+   if(path==='relay')expect(direct).toBe(0);else expect(turn).toBe(0);
+   for(const page of pages)await page.locator('#leave').click();
+   return;
+  }finally{await context.close();}
+ }
+ throw Error('Could not establish the qualified metering path in three attempts');
 });
 for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches direct relay direct':'restarts ICE'} in-call and preserves eligible connection duration`,async({browser})=>{
  test.skip(forceSwitch && process.env.RUN_PATH_CHURN!=='1','Open qualification: phase-c-followups/07; RUN_PATH_CHURN=1 reproduces host-pair retention');
