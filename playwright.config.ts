@@ -3,6 +3,7 @@ export default defineConfig({
   testDir: "tests/browser",
   timeout: 60000,
   workers: 1,
+  reporter: [["list"], ["./tests/browser/stack-reporter.ts"]],
   webServer: [
     {
       command: "node backend.mjs",

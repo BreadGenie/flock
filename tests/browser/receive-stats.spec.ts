@@ -25,6 +25,12 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
   }
   await expect.poll(async()=> (await sampleInbound(b)).filter((r:any)=>r.bytesReceived>0).length).toBe(2);
   const before=(await sampleInbound(b)).find((r:any)=>r.kind==='audio');
+  expect(before.observation.subject).toBe('b');
+  expect(before.observation.peer).toBeTruthy();
+  expect(before.observation.wall).toBeGreaterThan(0);
+  expect(before.observation.monotonic).toBeGreaterThan(0);
+  expect(before.observation.native.timestamp).toBeGreaterThan(0);
+  expect(before.observation.native.bytesReceived).toBe(before.bytesReceived);
   await b.evaluate(()=>{(window as any).holdAnswer=true;});
   await a.evaluate(()=>(window as any).jetbridge.unpublish('camera'));
   await expect.poll(()=>b.evaluate(()=>(window as any).answerHeld),{intervals:[20]}).toBe(true);

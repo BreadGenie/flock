@@ -21,6 +21,22 @@ export async function observeReceiveEpochs(context:BrowserContext) {
   await context.addInitScript(()=>{
     const w=window as any;
     w.receiveNegotiations=new Set<RTCPeerConnection>();
+    w.progressPeer=crypto.randomUUID();w.nativeProgressReports=new Map();
+    const remember=(report:RTCStatsReport)=>{
+      for(const row of report.values())if(row.type==='inbound-rtp'){
+        const history=w.nativeProgressReports.get(row.id)??[];
+        history.push({timestamp:row.timestamp,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived});
+        w.nativeProgressReports.set(row.id,history.slice(-8));
+        if(w.nativeProgressReports.size>64)w.nativeProgressReports.delete(w.nativeProgressReports.keys().next().value);
+      }
+      return report;
+    };
+    const stats=RTCPeerConnection.prototype.getStats;
+    RTCPeerConnection.prototype.getStats=async function(...args){return remember(await stats.apply(this,args));};
+    // Chromium's mediasoup handler reads the receiver directly; Firefox reads
+    // the PeerConnection. Capture both public native interfaces.
+    const receiverStats=RTCRtpReceiver.prototype.getStats;
+    RTCRtpReceiver.prototype.getStats=async function(){return remember(await receiverStats.call(this));};
     const remote=RTCPeerConnection.prototype.setRemoteDescription;
     RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
       if(args[0]?.type==='offer')w.receiveNegotiations.add(this);
@@ -41,8 +57,9 @@ export async function observeReceiveEpochs(context:BrowserContext) {
 /** Finish a native stats read in one settled receive SDP epoch. This only waits
  * for observability, never retries a progression assertion or substitutes counters.
  * The 1500ms read budget matches the SDK's bounded native stats reads. */
+const latestWindows=new Map<string,any>();
 export async function sampleInbound(page:import('@playwright/test').Page) {
-  return page.evaluate(async()=>{
+  const result=await page.evaluate(async()=>{
     const w=window as any,deadline=Date.now()+1500;
     do {
       const epoch=w.receiveEpoch??0;
@@ -51,15 +68,24 @@ export async function sampleInbound(page:import('@playwright/test').Page) {
       if(!pending() && epoch===(w.receiveEpoch??0)){
         // Firefox can publish the answer before the first audio RTP report.
         const warming=Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);
-        if(!warming)return rows.map((r:any)=>({...r,receiveEpoch:epoch}));
+        if(!warming){
+          const observation={wall:Date.now(),monotonic:performance.now(),peer:w.progressPeer,
+            subject:(document.querySelector('#subject') as HTMLInputElement)?.value};
+          return {observation,rows:rows.map((r:any)=>({...r,receiveEpoch:epoch,
+            observation:{...observation,native:w.nativeProgressReports?.get(r.statsId)?.findLast((n:any)=>n.bytesReceived===r.bytesReceived&&n.packetsReceived===r.packetsReceived)}}))};
+        }
       }
       await new Promise(r=>setTimeout(r,20));
     } while(Date.now()<deadline);
     throw Error('Native receive stats did not settle within 1500ms');
   });
+  latestWindows.set(result.observation.peer,{...result,rows:result.rows.slice(0,8)});
+  if(latestWindows.size>8)latestWindows.delete(latestWindows.keys().next().value!);
+  return result.rows;
 }
 
 export function expectMediaProgress(before:any, after:any) {
+ try {
   expect(after,`exact Producer ${before.producerId}`).toBeTruthy();
   expect(after.producerId).toBe(before.producerId);
   expect(after.consumerId).toBe(before.consumerId);
@@ -75,5 +101,11 @@ export function expectMediaProgress(before:any, after:any) {
   }else{
     expect(after.bytesReceived).toBeGreaterThan(before.bytesReceived);
     if(before.kind==='video')expect(after.framesDecoded).toBeGreaterThan(before.framesDecoded);
+  }
+ }catch(error){
+    // Exactly the two endpoints of the failing exact-media window; never log
+    // passing samples or retain an unbounded browser trace.
+    console.error('MEDIA_PROGRESS_WINDOW',JSON.stringify({before,after:after??null,...(!after?{afterWindow:latestWindows.get(before.observation?.peer)}:{})}));
+    throw error;
   }
 }

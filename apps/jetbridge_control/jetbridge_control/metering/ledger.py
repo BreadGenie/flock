@@ -104,5 +104,10 @@ def dispatch(method,b):
 def evidence(b):
     """Private fleet diagnostic export; no backend or participant exposure."""
     if frappe.db.get_value('Session',b['session'],'project')!=b['project']: raise ControlError('scope_mismatch')
-    rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),fields=['leg_type','quantity','disposition'])
-    return dict(connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
+    rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),fields=['leg_type','quantity','disposition','usage_generation','sequence','cumulative','window_end'])
+    latest={}
+    for row in rows:
+        key=row.usage_generation
+        if key not in latest or int(row.sequence)>int(latest[key].sequence): latest[key]=row
+    watermarks=[dict(generation=k,leg_type=r.leg_type,sequence=r.sequence,cumulative=r.cumulative,window_end=str(r.window_end)) for k,r in latest.items()]
+    return dict(watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))

@@ -17,7 +17,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  spool.recover();
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
- const boot=randomUUID(); let flight:Promise<void>|undefined; let offset=0,inode=0,partial='';
+ const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined; let offset=0,inode=0,partial='';
  const log=resolve(repoRoot,'.dev/turn.log');
  const config=readFileSync(resolve(repoRoot,'.dev/turnserver.conf'),'utf8');
  const minPort=Number(config.match(/^min-port=(\d+)/m)?.[1]??50200);
@@ -88,11 +88,19 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
     r.c.observe(path,String(stats.bytesSent),epoch===r.epoch?epoch:-1);
     spool.append({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'direct',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
    }
-   await spool.flush(b=>store.call('usage-checkpoint',b));
+
   } catch(e) {console.error('Metering pending:',(e as Error).message);}
 
  }
- const timer=setInterval(()=>void tick(),500);
+ function deliver() {
+  if(delivery)return delivery;
+  delivery=spool.flush(b=>store.call('usage-checkpoint',b))
+   .catch(e=>{console.error('Metering delivery pending:',(e as Error).message);})
+   .finally(()=>{delivery=undefined;});
+  return delivery;
+ }
+ // Upload latency must never hold the native observation cadence hostage.
+ const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
@@ -100,6 +108,6 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
    t.on('iceselectedtuplechange',()=>row.epoch++);
   },
   renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
-  async close(){clearInterval(timer);await tick();for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flush(b=>store.call('usage-checkpoint',b)).catch(()=>{});spool.close();},
+  async close(){clearInterval(timer);await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flush(b=>store.call('usage-checkpoint',b)).catch(()=>{});spool.close();},
  };
 }

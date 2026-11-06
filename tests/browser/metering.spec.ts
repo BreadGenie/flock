@@ -58,9 +58,33 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    };
    await expect.poll(async()=> (await received()).bytes).toBeGreaterThan(10000);
    await expect.poll(async()=> Number((await evidence())[path==='relay'?'turn':'direct'])).toBeGreaterThan(1000);
-   const first=await evidence(),start=await received();
-   await new Promise(resolve=>setTimeout(resolve,8000));
-   const last=await evidence(),end=await received();
+   const sending=async(active:boolean)=>{
+    for(const page of pages)await page.evaluate(async active=>{
+     for(const pc of (window as any).meterPeerConnections)for(const sender of pc.getSenders()){
+      const params=sender.getParameters();if(!params.encodings?.length)continue;
+      params.encodings.forEach((e:RTCRtpEncodingParameters)=>e.active=active);await sender.setParameters(params);
+     }
+    },active);
+   };
+   // Quiesce real native encoders at BOTH boundaries. Wait for accepted event
+   // watermarks, rather than treating HTTP response time as observation time.
+   const boundary=async()=>{
+    await sending(false);await new Promise(r=>setTimeout(r,1000));
+    const target=Date.now()-1000;let view:any;
+    await expect.poll(async()=>{
+     view=await evidence();
+     // Direct checkpoints are emitted for every transport, including zero
+     // internal-TURN legs. FIFO acceptance proves preceding TURN log rows
+     // were delivered even when an idle allocation has no new datagram.
+     const marks=view.watermarks.filter((m:any)=>m.leg_type==='direct');
+     return marks.length===4 && marks.every((m:any)=>Date.parse(m.window_end.replace(' ','T')+'Z')>=target);
+    },{timeout:5000}).toBe(true);
+    return {view,native:await received()};
+   };
+   const {view:first,native:start}=await boundary();
+   await sending(true);await new Promise(resolve=>setTimeout(resolve,8000));
+   const {view:last,native:end}=await boundary();
+   console.log('METER_WINDOWS',JSON.stringify({path,first:first.watermarks,last:last.watermarks}));
    expect(start.identities.map(ids=>ids.length)).toEqual([2,2]);
    expect(end.identities).toEqual(start.identities);
    const direct=Number(last.direct)-Number(first.direct),turn=Number(last.turn)-Number(first.turn);

@@ -4,8 +4,25 @@ async function join(page: Page, room: string, subject: string) {
   await page.goto(demo);
   await page.locator('#room').fill(room);
   await page.locator('#subject').fill(subject);
-  await page.locator('#join').click();
-  await expect(page.locator('#status')).toHaveText('joined');
+  const start=Date.now();let grantAt=0,joined=false;
+  await page.evaluate(()=>{
+    const w=window as any;w.joinStages=[];
+    w.joinObserver=new MutationObserver(()=>{
+      w.joinStages.push({wall:Date.now(),monotonic:performance.now(),status:document.querySelector('#status')?.textContent?.slice(0,160)});
+      if(w.joinStages.length>20)w.joinStages.shift();
+    });
+    w.joinObserver.observe(document.querySelector('#status'),{childList:true,subtree:true,characterData:true});
+  });
+  const grant=(response:import('@playwright/test').Response)=>{if(response.url().endsWith('/join-token'))grantAt=Date.now()-start;};
+  page.on('response',grant);
+  try{
+    await page.locator('#join').click();
+    await expect(page.locator('#status')).toHaveText('joined');joined=true;
+  }finally{
+    page.off('response',grant);
+    const stages=await page.evaluate(()=>{const w=window as any;w.joinObserver.disconnect();return w.joinStages;}).catch(()=>[]);
+    if(!joined)console.error('JOIN_TIMING',JSON.stringify({grantMs:grantAt,totalMs:Date.now()-start,stages}));
+  }
 }
 async function flowing(page: Page) {
   const sample=()=>page.evaluate(async()=> (window as any).jetbridge.inboundStats());
