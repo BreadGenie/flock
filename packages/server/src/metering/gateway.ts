@@ -7,7 +7,7 @@ import { Spool } from './spool.js';
 import { PathCounter } from './counters.js';
 
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
-type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;epoch:number;start:string;period:string};
+type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,19);
 // Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
@@ -63,15 +63,25 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
     r.dirty=false;
    }
    for(const [id,r] of tracked) {
-    if(r.t.closed){spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
+    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
     if(r.period!==end.slice(0,7)){
-     spool.finish(id+'-'+r.period);r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
+     spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);r.connectedAt=undefined;r.milliseconds=0n;r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
     }
     const epoch=r.epoch;
     const stats=(await r.t.getStats())[0];
     if(!Number.isSafeInteger(stats.bytesSent)){spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
-    if(r.t.dtlsState!=='connected'||!r.t.iceSelectedTuple)continue;
-    const tuple=r.t.iceSelectedTuple;
+    const now=Date.now();
+    const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
+    const previous=r.connectedAt;r.connectedAt=connected?now:undefined;
+    if(!connected)continue;
+    // Require consecutive native connectivity observations. A stalled sampler
+    // cannot turn an unobserved gap into duration; ICE consent bounds liveness.
+    if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
+     const stop=Math.min(now,r.b.exp*1000);
+     r.milliseconds+=BigInt(stop-previous);
+     spool.append({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:new Date(previous).toISOString().replace('T',' ').slice(0,-1),window_end:new Date(stop).toISOString().replace('T',' ').slice(0,-1)});
+    }
+    const tuple=r.t.iceSelectedTuple!;
     // Dedicated local relay ports are excluded from SFU billing even before
     // the first allocation log arrives. Unknown paths are never double charged.
     const path=tuple.remotePort===undefined || (tuple.remotePort>=minPort&&tuple.remotePort<=maxPort)?'turn':'direct';
@@ -86,9 +96,10 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  return {
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
-   const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7)};tracked.set(t.id,row);
+   const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
    t.on('iceselectedtuplechange',()=>row.epoch++);
   },
-  async close(){clearInterval(timer);await tick();for(const [id,r] of tracked)spool.finish(id+'-'+r.period);for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flush(b=>store.call('usage-checkpoint',b)).catch(()=>{});spool.close();},
+  renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
+  async close(){clearInterval(timer);await tick();for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flush(b=>store.call('usage-checkpoint',b)).catch(()=>{});spool.close();},
  };
 }

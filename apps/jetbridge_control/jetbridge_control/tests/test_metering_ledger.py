@@ -47,3 +47,36 @@ def test_crash_rollback_waiver_seal_and_immutable_revision():
     doc=frappe.get_doc('Usage Revision',frappe.get_all('Usage Revision',filters={'project':b['project']},pluck='name')[0])
     doc.payload='{}'
     with pytest.raises(frappe.ValidationError): doc.save(ignore_permissions=True)
+
+def test_duration_unions_transport_and_reconnect_intervals_without_mixing_octets():
+    b=sample()
+    base=datetime.now().replace(microsecond=0)
+    from datetime import timedelta
+    def interval(source, start, end):
+        return {**b,'source_id':source,'leg_type':'duration','cumulative':str(end-start),
+                'window_start':str(base+timedelta(milliseconds=start)),
+                'window_end':str(base+timedelta(milliseconds=end))}
+    assert ledger.accept(interval('send',0,500))['quantity']=='500'
+    assert ledger.accept(interval('recv',200,700))['quantity']=='200'
+    assert ledger.accept(interval('reconnect',600,1000))['quantity']=='300'
+    ledger.accept(b)
+    view=ledger.revision(dict(project=b['project'],period=base.strftime('%Y-%m'),operation_id='duration'))
+    assert view['quantity']=='100'
+    assert view['connected_milliseconds']=='1000'
+    assert view['commercial_units']=={'outbound_gb':'0.0000001','connection_minutes':'0.01666666666666666666666666667'}
+    with pytest.raises(ControlError,match='unbounded_liveness'):
+        ledger.accept(interval('gap',0,10001))
+
+def test_duration_excludes_failed_setup_and_windows_beyond_authority():
+    from datetime import timedelta
+    from jetbridge_control.authority.grants import issue, consume
+    b=sample()
+    b.update(leg_type='duration',cumulative='500')
+    start=datetime.now().replace(microsecond=0)+timedelta(seconds=301)
+    with pytest.raises(ControlError,match='outside_authority'):
+        ledger.accept({**b,'window_start':str(start),'window_end':str(start+timedelta(milliseconds=500))})
+    grant=issue(b['project'],dict(room='room',subject='failed-setup'))
+    claims=consume(dict(token=grant['token'],project=b['project'],room='room',protocol=1))
+    with pytest.raises(ControlError) as error:
+        ledger.accept({**b,'connection':claims['connection']})
+    assert error.value.code=='scope_mismatch'

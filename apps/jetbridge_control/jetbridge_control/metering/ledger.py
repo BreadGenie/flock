@@ -1,8 +1,8 @@
 """Trusted cumulative checkpoints, serialized with authority operations.
-No commit or external I/O in callbacks. All quantities are integer octets.
+No commit or external I/O in callbacks. Quantities retain exact integer octets or eligible connected milliseconds.
 """
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 import frappe
@@ -31,10 +31,12 @@ def accept(b):
     # Operation identity is source + boot + leg + sequence, scoped to project.
     gid=digest([project,b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
     seq=uint(b['sequence']); total=uint(b['cumulative'])
-    if seq==0 or b['leg_type'] not in ('direct','turn'): raise ControlError('invalid_counter')
+    if seq==0 or b['leg_type'] not in ('direct','turn','duration'): raise ControlError('invalid_counter')
     start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
     if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
     period=end.strftime('%Y-%m')
+    duration=b['leg_type']=='duration'
+    if duration and (end-start).total_seconds()>1: raise ControlError('unbounded_liveness')
     def apply():
         connection=frappe.get_doc('Connection Intent',b['connection'])
         session=frappe.get_doc('Session',connection.session)
@@ -56,12 +58,22 @@ def accept(b):
             else:
                 quantity=total-int(previous.cumulative)
                 if end<get_datetime(previous.window_end): raise ControlError('reversed_window')
+        if duration:
+            # Serialized by Project: union all established transport/reconnect
+            # intervals for this logical Participant Connection, across sources.
+            intervals=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,connection=connection.name,leg_type='duration',disposition='measured',window_start=['<',end],window_end=['>',start]),fields=['window_start','window_end'])
+            covered=sorted((max(start,get_datetime(r.window_start)),min(end,get_datetime(r.window_end))) for r in intervals if get_datetime(r.window_start)<end and get_datetime(r.window_end)>start)
+            cursor=start; quantity=0
+            for lo,hi in covered:
+                if lo>cursor: quantity+=(lo-cursor)//timedelta(milliseconds=1)
+                cursor=max(cursor,hi)
+            quantity+=max(0,(end-cursor)//timedelta(milliseconds=1))
         waived=b.get('waived',False) or bool(_seals(project,period))
         reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
         if waived: quantity=0
         identity=digest([gid,b['sequence']])
         insert('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
-        insert('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
+        insert('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='connected_milliseconds' if duration else 'inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
         return dict(accepted=True,entry=identity,quantity=str(quantity),disposition='waived' if waived else 'measured')
     return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply)
 
@@ -71,9 +83,12 @@ def revision(b, seal=False):
     def apply():
         seals=_seals(project,period)
         if seals: return json.loads(seals[0].payload)
-        rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition'])
-        quantity=sum(int(r.quantity) for r in rows)
+        rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition','unit'])
+        quantity=sum(int(r.quantity) for r in rows if r.unit=='inner_transport_octets')
+        milliseconds=sum(int(r.quantity) for r in rows if r.unit=='connected_milliseconds')
         result=dict(project=project,period=period,quantity=str(quantity),waived_records=sum(r.disposition=='waived' for r in rows),sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=sorted(r.name for r in rows))
+        result['connected_milliseconds']=str(milliseconds)
+        result['commercial_units']=dict(outbound_gb=format(Decimal(quantity)/Decimal(10**9),'f'),connection_minutes=format(Decimal(milliseconds)/Decimal(60000),'f'))
         result['revision']=digest(result)
         insert('Usage Revision',digest([project,period,b['operation_id']]),project=project,period=period,sealed=int(seal),payload=canonical(result))
         return result
@@ -90,4 +105,4 @@ def evidence(b):
     """Private fleet diagnostic export; no backend or participant exposure."""
     if frappe.db.get_value('Session',b['session'],'project')!=b['project']: raise ControlError('scope_mismatch')
     rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),fields=['leg_type','quantity','disposition'])
-    return dict(direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
+    return dict(connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))

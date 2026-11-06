@@ -55,3 +55,29 @@ Full Central publication custody, customer-to-Team enrollment, and invoice corre
 - `artifacts/manifest.json`: regenerated local source and binary provenance.
 
 Usage DocTypes and new tests/modules/native patch are metering-owned. No edits to authority modules, Phase B native patches, schema.py, hooks.py, patches.txt, package scripts, Central or unrelated benches. Evidence and remaining qualification gates are in `docs/phase-c-evidence.md` and `.scratch/phase-c-followups/issues/`.
+
+## Batch 2 additive duration leg
+
+The approved duration semantics in spec.md and billing issue 09 supersede this
+ADR's octets-only first slice. A `duration` Usage Generation records
+`connected_milliseconds`; the legacy revision `quantity` remains octets.
+Revisions add `connected_milliseconds` and `commercial_units` (decimal GB and
+connection minutes). These units never share a summed quantity. Price remains
+synthetic; Central owns tariffs and corrections.
+
+The gateway samples native DTLS connected plus ICE connected/completed state and
+selected tuple, including muted established transports. First establishment is a
+baseline; only consecutive samples at most 1000ms apart contribute. A delayed
+sampler waives its gap, and authority expiry clamps the endpoint. Native ICE
+consent has mediasoup's finite 30-second default; the observation cadence adds
+at most one sampling interval to detecting that native disconnect. This is
+bounded liveness evidence, not proof of continuous packet reception. Closed,
+failed-setup and disconnected transports contribute no new intervals. Renewal
+updates the saved deadline after control and native acceptance.
+
+The ledger serializes interval union by Project and Participant Connection across
+transport/source generations, excluding already measured overlaps, authority
+violations and sealed-period evidence. Milliseconds are exact integers; conversion
+occurs only after period aggregation. The UTC month-transition gap and unknown
+crash tails remain waived. Operational capacity, tariff-boundary qualification
+and correction custody remain tracked work, not paid-launch approval.

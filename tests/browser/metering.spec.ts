@@ -43,3 +43,49 @@ for(const path of ['direct','relay']) test(`synthetic ledger reconciles two-pers
  for(const p of pages)await p.locator('#leave').click();
  } finally {await context.close();}
 });
+for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches direct relay direct':'restarts ICE'} in-call and preserves eligible connection duration`,async({browser})=>{
+ test.skip(forceSwitch && process.env.RUN_PATH_CHURN!=='1','Open qualification: phase-c-followups/07; RUN_PATH_CHURN=1 reproduces host-pair retention');
+ const context=await browser.newContext({permissions:['camera','microphone']});
+ // Browser fault fixture: use WebRTC's public configuration interface to force
+ // a path switch; no SDK handler or gateway metering internals are inspected.
+ await context.addInitScript(()=>{
+  const Native=window.RTCPeerConnection;
+  (window as any).testPeerConnections=[];
+  window.RTCPeerConnection=class extends Native {
+   constructor(config?:RTCConfiguration){super(config);(window as any).testPeerConnections.push(this);}
+  };
+ });
+ try {
+  const pages=[await context.newPage(),await context.newPage()];
+  const room='restart-'+randomUUID();
+  for(let i=0;i<2;i++){
+   await pages[i].goto('http://127.0.0.1:7881');
+   await pages[i].locator('#room').fill(room);await pages[i].locator('#subject').fill('restart-'+i);
+   await pages[i].locator('#join').click();await expect(pages[i].locator('#status')).toHaveText('joined');
+   await pages[i].locator('#mic').click();
+  }
+  await expect.poll(()=>pages[0].evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBeGreaterThan(0);
+  if(forceSwitch){
+  const selected=()=>pages[0].evaluate(async()=> (await (window as any).jetbridge.selectedCandidates()).map((p:any)=>p.local.candidateType));
+  await expect.poll(selected).toEqual(['host','host']);
+  await pages[0].evaluate(async()=>{
+   for(const pc of (window as any).testPeerConnections) if(pc.signalingState!=='closed')pc.setConfiguration({...pc.getConfiguration(),iceTransportPolicy:'relay'});
+   await (window as any).jetbridge.restartIce();
+  });
+  await expect.poll(selected,{timeout:10000}).toEqual(['relay','relay']);
+  await pages[0].evaluate(async()=>{
+   for(const pc of (window as any).testPeerConnections) if(pc.signalingState!=='closed')pc.setConfiguration({...pc.getConfiguration(),iceTransportPolicy:'all'});
+   await (window as any).jetbridge.restartIce();
+  });
+  await expect.poll(selected,{timeout:20000}).toEqual(['host','host']);
+  }else await pages[0].evaluate(async()=>{await (window as any).jetbridge.restartIce();});
+  await expect.poll(()=>pages[0].evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBeGreaterThan(0);
+  const fleet=readFileSync('.dev/data/fleet-secret','utf8').trim();
+  const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
+  await expect.poll(async()=>{
+   const r=await fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
+   return Number((await r.json()).connected_milliseconds);
+  }).toBeGreaterThan(1000);
+  for(const page of pages)await page.locator('#leave').click();
+ }finally{await context.close();}
+});

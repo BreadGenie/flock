@@ -325,6 +325,7 @@ export async function start(
                   const next = before + (g.exp*1000-Date.now()) - 100;
                   for (const {transport} of peer.transports.values()) await deadlines(transport,next,room.lease);
                   peer.grant = g; peer.authority = next;
+                  meter.renew(g.connection,g.exp);
                   clearTimeout(peer.timer);
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp};
@@ -359,6 +360,9 @@ export async function start(
                   };
                   break;
                 }
+                case "restartIce":
+                  result = await ownTransport().transport.restartIce();
+                  break;
                 case "connectTransport":
                   await ownTransport().transport.connect({
                     dtlsParameters: b.dtlsParameters,
