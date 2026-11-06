@@ -15,14 +15,47 @@ export async function progressUntil(
 
 import {expect, type BrowserContext} from '@playwright/test';
 
-/** Firefox restarts counters, retaining stats IDs, when its receive SDP changes. */
+/** Native receive stats can disappear/reset between an offer and its answer.
+ * An epoch ends at the completed answer, rather than halfway through negotiation. */
 export async function observeReceiveEpochs(context:BrowserContext) {
   await context.addInitScript(()=>{
+    const w=window as any;
+    w.receiveNegotiations=new Set<RTCPeerConnection>();
     const remote=RTCPeerConnection.prototype.setRemoteDescription;
     RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
+      if(args[0]?.type==='offer')w.receiveNegotiations.add(this);
       await remote.apply(this,args);
-      if(args[0]?.type==='offer')(window as any).receiveEpoch=((window as any).receiveEpoch??0)+1;
     };
+    const local=RTCPeerConnection.prototype.setLocalDescription;
+    RTCPeerConnection.prototype.setLocalDescription=async function(...args){
+      await local.apply(this,args);
+      if(this.localDescription?.type==='answer'){
+        w.receiveEpoch=(w.receiveEpoch??0)+1;
+        w.receiveAnsweredAt=Date.now();
+        w.receiveNegotiations.delete(this);
+      }
+    };
+  });
+}
+
+/** Finish a native stats read in one settled receive SDP epoch. This only waits
+ * for observability, never retries a progression assertion or substitutes counters.
+ * The 1500ms read budget matches the SDK's bounded native stats reads. */
+export async function sampleInbound(page:import('@playwright/test').Page) {
+  return page.evaluate(async()=>{
+    const w=window as any,deadline=Date.now()+1500;
+    do {
+      const epoch=w.receiveEpoch??0;
+      const pending=()=>[...(w.receiveNegotiations??[])].some((pc:any)=>pc.signalingState!=='closed');
+      const rows=await w.jetbridge.inboundStats();
+      if(!pending() && epoch===(w.receiveEpoch??0)){
+        // Firefox can publish the answer before the first audio RTP report.
+        const warming=Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);
+        if(!warming)return rows.map((r:any)=>({...r,receiveEpoch:epoch}));
+      }
+      await new Promise(r=>setTimeout(r,20));
+    } while(Date.now()<deadline);
+    throw Error('Native receive stats did not settle within 1500ms');
   });
 }
 

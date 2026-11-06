@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {progressUntil,observeReceiveEpochs,expectMediaProgress} from './progress';
+import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
 import {readFileSync} from 'node:fs';
 
 for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repair and exact unaffected progression`,async({browser})=>{
@@ -36,7 +36,7 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   }
   const room='sender-health-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7881'+(p===a?'?recovery=1':''));await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
-  const sample=(p:typeof a)=>p.evaluate(async()=> (window as any).jetbridge.inboundStats().then((rows:any[])=>rows.map(r=>({...r,receiveEpoch:(window as any).receiveEpoch??0}))));
+  const sample=sampleInbound;
   if(mode!=='never')await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
@@ -68,6 +68,10 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   await a.evaluate(()=>{(window as any).releaseRepair();});
   const current=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());
   await expect.poll(async()=>{const rows=await sample(b);return current.producers.every((p:any)=>rows.some((r:any)=>r.producerId===p.id&&r.bytesReceived>0&&(r.kind!=='video'||r.framesDecoded>0)));},{timeout:10000}).toBe(true);
+  // Renewal reconstructs both directions. The renewed peer's receive side can
+  // become ready after its new publications are already flowing to the other peer.
+  const remote=await b.evaluate(async()=> (window as any).jetbridge.mediaInventory());
+  await expect.poll(async()=>{const rows=await sample(a);return remote.producers.every((p:any)=>rows.some((r:any)=>r.producerId===p.id&&r.bytesReceived>0&&(r.kind!=='video'||r.framesDecoded>0)));},{timeout:10000}).toBe(true);
   for(let i=0;i<3;i++){
     const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);
     for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(2);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expectMediaProgress(r,v);}}

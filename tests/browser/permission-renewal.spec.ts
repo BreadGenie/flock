@@ -3,9 +3,11 @@ import {readFileSync} from 'node:fs';
 test('reduced renewal permissions stop denied video while allowed audio resumes',async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const pages=[await context.newPage(),await context.newPage()];const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  try{
+  // Only the first peer needs one short grant to trigger permission renewal.
+  // Repeated 12s grants rebuild identities again during the progress proof.
   const room='reduced-'+Date.now();
   for(const [i,p] of pages.entries()){
-   let issued=0;await p.route('**/join-token',async route=>{const data=route.request().postDataJSON();issued++;const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:12,...(i===0&&issued>1?{actions:['publish_audio','subscribe']}: {})})});await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
+   let issued=0;await p.route('**/join-token',async route=>{const data=route.request().postDataJSON();issued++;const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:i===0&&issued===1?12:300,...(i===0&&issued>1?{actions:['publish_audio','subscribe']}: {})})});await route.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
    await p.goto('http://127.0.0.1:7881?recovery=1');await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
   }
   await expect.poll(()=>pages[0].evaluate(async()=> (await (window as any).jetbridge.mediaInventory()).producers.map((p:any)=>p.kind)),{timeout:15000}).toEqual(['audio']);
