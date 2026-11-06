@@ -13,11 +13,11 @@ test('SIGSTOP gateway cannot extend native participant forwarding deadline',asyn
   const pid=Number(readFileSync(resolve(repoRoot,'.dev/server.pid'),'utf8'));
   expect(readFileSync(`/proc/${pid}/cmdline`,'utf8')).toContain('packages/server/dist/index.js');
   expect(pid).toBeGreaterThan(1);
-  expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(repoRoot);
+  expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(resolve(repoRoot));
   const started=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19];
   const signal=(kind:NodeJS.Signals)=>{
     expect(readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19]).toBe(started);
-    expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(repoRoot);
+    expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(resolve(repoRoot));
     process.kill(pid,kind);
   };
   const credential=JSON.parse(readFileSync(resolve(process.env.JETBRIDGE_DATA_DIR ?? resolve(repoRoot,'.dev/data'),'backend-alpha.json'),'utf8'));

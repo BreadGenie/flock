@@ -22,15 +22,21 @@ export async function observeReceiveEpochs(context:BrowserContext) {
     const w=window as any;
     w.receiveNegotiations=new Set<RTCPeerConnection>();
     w.progressPeer=crypto.randomUUID();w.nativeProgressReports=new Map();
-    const stats=RTCPeerConnection.prototype.getStats;
-    RTCPeerConnection.prototype.getStats=async function(...args){
-      const report=await stats.apply(this,args);
+    const remember=(report:RTCStatsReport)=>{
       for(const row of report.values())if(row.type==='inbound-rtp'){
-        w.nativeProgressReports.set(row.id,{timestamp:row.timestamp,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived});
+        const history=w.nativeProgressReports.get(row.id)??[];
+        history.push({timestamp:row.timestamp,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived});
+        w.nativeProgressReports.set(row.id,history.slice(-8));
         if(w.nativeProgressReports.size>64)w.nativeProgressReports.delete(w.nativeProgressReports.keys().next().value);
       }
       return report;
     };
+    const stats=RTCPeerConnection.prototype.getStats;
+    RTCPeerConnection.prototype.getStats=async function(...args){return remember(await stats.apply(this,args));};
+    // Chromium's mediasoup handler reads the receiver directly; Firefox reads
+    // the PeerConnection. Capture both public native interfaces.
+    const receiverStats=RTCRtpReceiver.prototype.getStats;
+    RTCRtpReceiver.prototype.getStats=async function(){return remember(await receiverStats.call(this));};
     const remote=RTCPeerConnection.prototype.setRemoteDescription;
     RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
       if(args[0]?.type==='offer')w.receiveNegotiations.add(this);
@@ -66,7 +72,7 @@ export async function sampleInbound(page:import('@playwright/test').Page) {
           const observation={wall:Date.now(),monotonic:performance.now(),peer:w.progressPeer,
             subject:(document.querySelector('#subject') as HTMLInputElement)?.value};
           return {observation,rows:rows.map((r:any)=>({...r,receiveEpoch:epoch,
-            observation:{...observation,native:w.nativeProgressReports?.get(r.statsId)}}))};
+            observation:{...observation,native:w.nativeProgressReports?.get(r.statsId)?.findLast((n:any)=>n.bytesReceived===r.bytesReceived&&n.packetsReceived===r.packetsReceived)}}))};
         }
       }
       await new Promise(r=>setTimeout(r,20));
