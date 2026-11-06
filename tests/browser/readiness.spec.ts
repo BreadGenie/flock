@@ -1,0 +1,77 @@
+import {test, expect, type Page} from '@playwright/test';
+const demo='http://127.0.0.1:7881';
+async function join(page: Page, room: string, subject: string) {
+  await page.goto(demo);
+  await page.locator('#room').fill(room);
+  await page.locator('#subject').fill(subject);
+  await page.locator('#join').click();
+  await expect(page.locator('#status')).toHaveText('joined');
+}
+async function flowing(page: Page) {
+  const sample=()=>page.evaluate(async()=> (window as any).jetbridge.inboundStats());
+  await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
+  const before=await sample();
+  await expect.poll(async()=> {
+    const after=await sample();
+    return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId && v.bytesReceived>s.bytesReceived && (v.kind!=="video" || v.framesDecoded>s.framesDecoded) && (typeof s.totalAudioEnergy!=="number" || v.totalAudioEnergy>s.totalAudioEnergy)));
+  }).toBe(true);
+}
+test('failed readiness rolls back and retries before announcing flowing media',async({browser})=>{
+  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
+  const a=await context.newPage(), b=await context.newPage();
+  let rejected=false;
+  await b.routeWebSocket('**/signal',socket=>{
+    const server=socket.connectToServer(); const resumes=new Set<number>();
+    socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='resume')resumes.add(m.id);server.send(raw);});
+    server.onMessage(raw=>{
+      const m=JSON.parse(String(raw));
+      if(resumes.has(m.id)&&!rejected){rejected=true;socket.send(JSON.stringify({id:m.id,error:{code:'temporary_failure',message:'Injected lost readiness acknowledgement'}}));}
+      else socket.send(raw);
+    });
+  });
+  try{
+    const room='readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');
+    await a.locator('#mic').click();await a.locator('#camera').click();
+    await expect.poll(()=>rejected).toBe(true);
+    await flowing(b);await expect(b.locator('#status')).toHaveText('joined');
+  }finally{await context.close();}
+});
+
+test('permanent readiness failure reports exhaustion and leaves zero server Consumers',async({browser})=>{
+ const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();
+ let failures=0;
+ await b.routeWebSocket('**/signal',socket=>{
+  const server=socket.connectToServer();const resumes=new Set<number>();
+  socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='resume')resumes.add(m.id);server.send(raw);});
+  server.onMessage(raw=>{const m=JSON.parse(String(raw));if(resumes.has(m.id)){failures++;socket.send(JSON.stringify({id:m.id,error:{code:'temporary_failure',message:'Permanent injected readiness failure'}}));}else socket.send(raw);});
+ });
+ try{
+  const room='permanent-'+Date.now();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();
+  await expect.poll(()=>failures).toBe(3);await expect(b.locator('#status')).toContainText('Permanent injected');
+  await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.mediaInventory()).consumers.length)).toBe(0);
+  expect(await b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBe(0);
+ }finally{await context.close();}
+});
+
+for(const method of ['consume','resume']) test(`lost ${method} reply is cleaned up before retry and real media flows`,async({browser})=>{
+ const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();let dropped=false;
+ await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();const resumes=new Set<number>();socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method===method)resumes.add(m.id);server.send(raw);});server.onMessage(raw=>{const m=JSON.parse(String(raw));if(resumes.has(m.id)&&!dropped){dropped=true;return;}socket.send(raw);});});
+ try{
+  const room='lost-readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();await a.locator('#camera').click();
+  await expect.poll(()=>dropped).toBe(true);
+  await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).filter((s:any)=>s.bytesReceived>0).length),{timeout:20000}).toBe(2);
+  await flowing(b);
+  const inventory=await b.evaluate(async()=> (window as any).jetbridge.mediaInventory());expect(inventory.consumers).toHaveLength(2);expect(inventory.consumers.every((c:any)=>!c.paused)).toBe(true);
+  await expect(b.locator('#status')).toHaveText('joined');
+ }finally{await context.close();}
+});
+
+test('native receiver setup rejection rolls back server allocation before retry',async({browser})=>{
+ const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();
+ try{
+  const room='local-readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');
+  await b.evaluate(()=>{const original=RTCPeerConnection.prototype.setRemoteDescription;let first=true;(window as any).rejected=false;RTCPeerConnection.prototype.setRemoteDescription=async function(description){if(first){first=false;(window as any).rejected=true;throw new Error('Injected native setup failure');}return original.call(this,description);};});
+  await a.locator('#mic').click();await a.locator('#camera').click();await expect.poll(()=>b.evaluate(()=>(window as any).rejected)).toBe(true);
+  await flowing(b);expect((await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers).toHaveLength(2);await expect(b.locator('#status')).toHaveText('joined');
+ }finally{await context.close();}
+});

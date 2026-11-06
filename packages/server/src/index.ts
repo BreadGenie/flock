@@ -286,6 +286,9 @@ export async function start(
                           connection: p.grant.connection,
                         })),
                   ),
+                  expires_at: g.exp,
+                  actions: g.actions,
+                  connection: g.connection,
                   protocol: 1,
                 };
               });
@@ -334,7 +337,11 @@ export async function start(
                   meter.renew(g.connection,g.exp);
                   clearTimeout(peer.timer);
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
-                  result = {renewed:true,expires_at:g.exp};
+                  result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
+                    iceServers:turnCredentials(g),rtpCapabilities:room.router.rtpCapabilities,
+                    participants:participants(room).map(item=>({...item,local:item.connection===g.connection})),
+                    producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].map(producer=>({id:producer.id,connection:p.grant.connection}))),
+                  };
                   break;
                 }
                 case "createTransport": {
@@ -364,6 +371,23 @@ export async function start(
                     iceCandidates: t.iceCandidates,
                     dtlsParameters: t.dtlsParameters,
                   };
+                  break;
+                }
+                case "closeTransport": {
+                  const owned = peer.transports.get(b.transportId);
+                  if (!owned) {
+                    if ([...room.peers].some(p=>p!==peer && p.transports.has(b.transportId)))
+                      throw new AuthError("scope_mismatch", "Transport not owned by connection");
+                    break;
+                  }
+                  owned.transport.close();
+                  await worker.dump();
+                  peer.transports.delete(b.transportId);
+                  for (const [id,p] of peer.producers) if(p.closed) {
+                    peer.producers.delete(id);
+                    for(const other of room.peers) if(other!==peer) send(other.ws,{event:"producerClosed",data:{id}});
+                  }
+                  for(const [id,c] of peer.consumers) if(c.closed) peer.consumers.delete(id);
                   break;
                 }
                 case "restartIce":
@@ -441,12 +465,28 @@ export async function start(
                   };
                   break;
                 }
+                case "mediaInventory":
+                  result = {
+                    transports:[...peer.transports].map(([id,t])=>({id,direction:t.direction})),
+                    producers:[...peer.producers.values()].map(p=>({id:p.id,kind:p.kind})),
+                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused})),
+                  };
+                  break;
+                case "closeConsumer": {
+                  const targets = b.consumerId ? [peer.consumers.get(b.consumerId)].filter(Boolean) :
+                    [...peer.consumers.values()].filter(c=>c.producerId === b.producerId);
+                  if (b.consumerId && !targets.length && [...room.peers].some(p=>p!==peer && p.consumers.has(b.consumerId)))
+                    throw new AuthError("scope_mismatch", "Consumer not owned by connection");
+                  for (const c of targets) { c!.close(); peer.consumers.delete(c!.id); }
+                  break;
+                }
                 case "resume": {
                   requireAction("subscribe");
                   const c = peer.consumers.get(b.consumerId);
                   if (!c)
                     throw new AuthError("scope_mismatch", "Unknown consumer");
                   await c.resume();
+                  if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
                   break;
                 }
                 case "closeProducer": {
