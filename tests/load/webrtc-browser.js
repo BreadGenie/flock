@@ -13,7 +13,8 @@ window.probe=async({n,burst=20,hold=10000})=>{
   const joined=await request('join',{...grant,protocol:1});
   const device=new Device();await device.load({routerRtpCapabilities:joined.rtpCapabilities});
   const direction=publish?'send':'recv',params=await request('createTransport',{direction});
-  const transport=publish?device.createSendTransport(params):device.createRecvTransport(params);
+  const sampled=!publish&&Number(subject.split('-')[1])<3;
+  const transport=publish?device.createSendTransport(params):device.createRecvTransport({...params,additionalSettings:sampled?{}:{encodedInsertableStreams:true}});
   transport.on('connect',({dtlsParameters},ok,fail)=>{request('connectTransport',{transportId:transport.id,dtlsParameters}).then(ok,fail);});
   const endpoint={ws,transport,request,device,consumers:[],elements:[]};endpoints.push(endpoint);
   if(publish){
@@ -27,7 +28,9 @@ window.probe=async({n,burst=20,hold=10000})=>{
   }else{
    for(const source of endpoints[0].sources){
     const params=await request('consume',{transportId:transport.id,producerId:source.id,rtpCapabilities:device.rtpCapabilities});
-    const consumer=await transport.consume(params);endpoint.consumers.push(consumer);await request('resume',{consumerId:consumer.id});
+    const consumer=await transport.consume(params);endpoint.consumers.push(consumer);
+    if(!sampled){const {readable}=consumer.rtpReceiver.createEncodedStreams();void readable.pipeTo(new WritableStream({write(){}})).catch(()=>{});}
+    await request('resume',{consumerId:consumer.id});
     if(Number(subject.split('-')[1])<3){const element=document.createElement(consumer.kind==='video'?'video':'audio');element.autoplay=true;element.srcObject=new MediaStream([consumer.track]);document.body.append(element);await element.play();endpoint.elements.push(element);}
    }
    times.push(performance.now()-started);

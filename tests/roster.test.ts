@@ -41,11 +41,11 @@ test('roster pages are bounded and cursor deltas recover missed joins and leaves
 });
 
 test('concurrent admissions reserve room capacity and leave other rooms usable',async()=>{
- const app=await start({port:7897,rtcPort:50107});const sockets:WebSocket[]=[];
+ const app=await start({port:7868,rtcPort:50117});const sockets:WebSocket[]=[];
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  async function join(room:string,subject:string){
-  const g=await(await fetch('http://127.0.0.1:7897/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
-  const ws=new WebSocket('ws://127.0.0.1:7897/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
+  const g=await(await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
+  const ws=new WebSocket('ws://127.0.0.1:7868/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
   return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
  }
  try {
@@ -57,8 +57,8 @@ test('concurrent admissions reserve room capacity and leave other rooms usable',
 });
 
 test('signaling flood closes the connection with the defined slow-consumer policy',{timeout:3000},async()=>{
- const app=await start({port:7897,rtcPort:50107});
- const ws=new WebSocket('ws://127.0.0.1:7897/signal');
+ const app=await start({port:7868,rtcPort:50117});
+ const ws=new WebSocket('ws://127.0.0.1:7868/signal');
  try{
   await new Promise(r=>ws.once('open',r));
   const closed=new Promise<any>(r=>ws.once('close',(code,reason)=>r({code,reason:String(reason)})));
