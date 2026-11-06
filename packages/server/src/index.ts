@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,9 +7,6 @@ import * as mediasoup from "mediasoup";
 import { openStore } from "./store.js";
 import {
   AuthError,
-  assertName,
-  mint,
-  verify,
   scope,
   type Grant,
 } from "./auth.js";
@@ -24,11 +22,9 @@ type Peer = {
 };
 type Room = { router: mediasoup.types.Router; peers: Set<Peer> };
 export async function start(
-  options: { port?: number; rtcPort?: number; dataDir?: string } = {},
+  options: { port?: number; rtcPort?: number } = {},
 ) {
-  const store = openStore(
-    options.dataDir ?? process.env.JETBRIDGE_DATA_DIR ?? ".dev/data",
-  );
+  const store = openStore();
   const worker = await mediasoup.createWorker({
     rtcMinPort: Number(process.env.RTC_MIN_PORT ?? 50001),
     rtcMaxPort: Number(process.env.RTC_MAX_PORT ?? 50100),
@@ -46,13 +42,13 @@ export async function start(
     ],
   });
   const rooms = new Map<string, Room>();
-  const used = new Map<string, number>();
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const send = (ws: WebSocket, message: unknown) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
   };
   function cleanup(peer: Peer, room: Room) {
     if (!room.peers.delete(peer)) return;
+    void store.call("release-connection", { project: peer.grant.project, connection: peer.grant.connection }).catch((e) => console.error("Connection release pending", e.code));
     clearTimeout(peer.timer);
     for (const p of peer.producers.values()) {
       for (const other of room.peers)
@@ -71,7 +67,7 @@ export async function start(
         res.end(JSON.stringify({ status: "ok", protocol: 1 }));
         return;
       }
-      const project = store.authenticate(req.headers.authorization);
+
       const url = new URL(req.url!, "http://localhost");
       if (req.method === "POST" && url.pathname === "/v1/grants") {
         let body = "";
@@ -81,39 +77,16 @@ export async function start(
             throw new AuthError("invalid_request", "Body too large");
         }
         const b = JSON.parse(body);
-        assertName(b.room);
-        assertName(b.subject);
-        if (b.project !== undefined && b.project !== project)
-          throw new AuthError(
-            "scope_mismatch",
-            "Backend credential belongs to another project",
-          );
-        const token = mint(
-          store.secrets.issuerKey,
-          project,
-          b.room,
-          b.subject,
-          b.ttl ?? 300,
-        );
-        store.db
-          .prepare("INSERT OR IGNORE INTO rooms VALUES (?,?)")
-          .run(project, b.room);
-        res.end(JSON.stringify({ token, project, room: b.room, protocol: 1 }));
+        const result = await store.call("issue-grant", { backend_authorization: req.headers.authorization, request: b });
+        res.end(JSON.stringify(result));
         return;
       }
       const match = url.pathname.match(
         /^\/v1\/projects\/([^/]+)\/rooms\/([^/]+)$/,
       );
       if (req.method === "GET" && match) {
-        scope({ project, room: match[2] }, match[1], match[2]);
-        const row = store.db
-          .prepare("SELECT project,id FROM rooms WHERE project=? AND id=?")
-          .get(project, match[2]);
-        if (!row) {
-          res.statusCode = 404;
-          res.end(JSON.stringify({ code: "not_found" }));
-          return;
-        }
+        const row = await store.call("room", { backend_authorization: req.headers.authorization, project: match[1], room: match[2] });
+        const project = row.project;
         res.end(
           JSON.stringify({
             ...row,
@@ -160,21 +133,14 @@ export async function start(
             let result: unknown = {};
             if (m.method === "join") {
               if (peer) throw new AuthError("invalid_state", "Already joined");
-              const g = verify(store.secrets.issuerKey, b.token);
-              scope(g, b.project, b.room);
+
               if (b.protocol !== 1)
                 throw new AuthError(
                   "unsupported_protocol",
                   "Only protocol 1 is supported",
                 );
               const join = admission.then(async () => {
-                for (const [jti, exp] of used)
-                  if (exp <= Date.now() / 1000) used.delete(jti);
-                if (used.has(g.jti))
-                  throw new AuthError(
-                    "grant_replayed",
-                    "Join grant already consumed",
-                  );
+                const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() });
                 const key = roomKey(g.project, g.room);
                 room = rooms.get(key);
                 if (!room) {
@@ -214,7 +180,7 @@ export async function start(
                   }
                   throw new Error("Socket closed");
                 }
-                used.set(g.jti, g.exp);
+
                 peer = {
                   ws,
                   grant: g,
@@ -431,7 +397,7 @@ export async function start(
         for (const p of room.peers) clearTimeout(p.timer);
       worker.close();
       await new Promise<void>((r) => server.close(() => r()));
-      store.db.close();
+
     },
   };
 }

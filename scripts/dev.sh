@@ -12,6 +12,7 @@ if [[ "$JETBRIDGE_PROFILE" == public ]]; then
 fi
 export SERVER_PORT="${SERVER_PORT:-7880}" DEMO_PORT="${DEMO_PORT:-7881}" RTC_PORT="${RTC_PORT:-50000}"
 export JETBRIDGE_DATA_DIR="${JETBRIDGE_DATA_DIR:-$ROOT/.dev/data}"
+export CONTROL_URL="${CONTROL_URL:-http://127.0.0.1:${CONTROL_PORT:-8020}}"
 export JETBRIDGE_CREDENTIALS="${JETBRIDGE_CREDENTIALS:-$JETBRIDGE_DATA_DIR/backend-alpha.json}"
 running() {
   local name="$1" pid expected_cwd cmdline
@@ -47,6 +48,8 @@ case "${1:-status}" in
     export CHECK_TURN=0
     [[ ! -x .dev/turn/bin/turnserver ]] || export CHECK_TURN=1
     node scripts/check-ports.mjs
+    ./scripts/control-bench.sh start
+    for i in {1..100}; do [[ -f "$JETBRIDGE_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
     trap 'stop' ERR
     if [[ -x .dev/turn/bin/turnserver ]]; then
       export TURN_SECRET_FILE="$JETBRIDGE_DATA_DIR/turn-secret"
@@ -89,7 +92,7 @@ case "${1:-status}" in
     [[ ! -f .dev/public-url ]] || cat .dev/public-url
     echo "Jetbridge ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"
     ;;
-  stop) stop ;;
-  status) for name in server demo turn tunnel; do if running "$name"; then echo "$name running PID $(cat ".dev/$name.pid")"; else echo "$name stopped"; fi; done ;;
+  stop) stop; ./scripts/control-bench.sh stop ;;
+  status) ./scripts/control-bench.sh status; for name in server demo turn tunnel; do if running "$name"; then echo "$name running PID $(cat ".dev/$name.pid")"; else echo "$name stopped"; fi; done ;;
   *) echo 'Usage: scripts/dev.sh start [--public]|stop|status'; exit 2 ;;
 esac

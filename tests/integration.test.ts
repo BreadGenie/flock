@@ -1,8 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { WebSocket } from "ws";
 import { start } from "../packages/server/src/index.js";
 function client(url: string) {
@@ -34,17 +32,15 @@ function client(url: string) {
   };
 }
 test("real gateway rejects cross-project/room join, read and signaling; expires/replays grants", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "jetbridge-"));
   const app = await start({
     port: Number(process.env.TEST_SERVER_PORT ?? 7888),
     rtcPort: Number(process.env.TEST_RTC_PORT ?? 50099),
-    dataDir: dir,
   });
   const address = app.server.address() as { port: number };
   const base = `http://127.0.0.1:${address.port}`;
   const sockets: WebSocket[] = [];
   try {
-    const [alpha, beta] = app.store.secrets.projects;
+    const [alpha, beta] = JSON.parse(readFileSync(".dev/data/credentials.json", "utf8")).projects;
     const mint = async (
       secret: string,
       room: string,
@@ -185,6 +181,5 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
   } finally {
     for (const s of sockets) s.terminate();
     await app.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });

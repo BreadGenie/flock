@@ -1,34 +1,31 @@
-import { test } from "node:test";
-import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { openStore } from "../packages/server/src/store.js";
-test("bootstrap persists identities and secrets; application credential files contain only one project", () => {
-  const dir = mkdtempSync(join(tmpdir(), "jetbridge-store-"));
-  try {
-    const first = openStore(dir);
-    const initial = first.secrets;
-    for (const project of initial.projects) {
-      const file = join(dir, `backend-${project.id}.json`);
-      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), project);
-      assert.equal(statSync(file).mode & 0o777, 0o600);
-      first.db
-        .prepare("INSERT INTO rooms VALUES (?,?)")
-        .run(project.id, "shared-name");
-    }
-    first.db.close();
-    const second = openStore(dir);
-    assert.deepEqual(second.secrets, initial);
-    assert.equal(
-      second.db.prepare("SELECT COUNT(*) AS n FROM rooms").get()!.n,
-      2,
-    );
-    for (const project of initial.projects)
-      assert.equal(second.authenticate(`Bearer ${project.secret}`), project.id);
-    assert.throws(() => second.authenticate("Bearer invalid"));
-    second.db.close();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, statSync } from 'node:fs';
+import { openStore } from '../packages/server/src/store.js';
+test('control API requires fleet protocol; bootstrap backend files are private', async () => {
+  const store = openStore();
+  assert.equal((await store.call('health', {})).protocol, 1);
+  const data = JSON.parse(readFileSync('.dev/data/credentials.json', 'utf8'));
+  for (const project of data.projects) {
+    const file = `.dev/data/backend-${project.id}.json`;
+    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),project);
+    assert.equal(statSync(file).mode & 0o777,0o600);
+    const response = await fetch(`${process.env.CONTROL_URL ?? 'http://127.0.0.1:8020'}/internal/v1/health`, {method:'POST',headers:{authorization:`Bearer ${project.secret}`,'x-jetbridge-protocol':'1'}});
+    assert.equal(response.status,403);
   }
+});
+test('two control requests cannot consume the same grant', async () => {
+  const control = openStore();
+  const credential = JSON.parse(readFileSync('.dev/data/backend-alpha.json', 'utf8'));
+  const issued = await control.call('issue-grant', {
+    backend_authorization: `Bearer ${credential.secret}`,
+    request: {room: 'concurrent', subject: 'concurrent'},
+  });
+  const body = {token: issued.token, project: 'alpha', room: 'concurrent', protocol: 1};
+  const outcomes = await Promise.allSettled([
+    control.call('consume-grant', body), openStore().call('consume-grant', body),
+  ]);
+  assert.equal(outcomes.filter(x => x.status === 'fulfilled').length, 1);
+  const rejected = outcomes.find(x => x.status === 'rejected') as PromiseRejectedResult;
+  assert.equal(rejected.reason.code, 'grant_replayed');
 });
