@@ -56,15 +56,15 @@
  			{
  				const auto* body = request->data->body_as<FBS::Transport::SetMaxIncomingBitrateRequest>();
  
-+				if (body->authority_deadline() || body->lease_deadline())
++				if (body->authorityDeadline() || body->leaseDeadline())
 +				{
 +					const auto now = DeadlineNow();
 +					if ((this->deadlineArmed && !AuthorityLive()) ||
-+					    body->authority_deadline() <= now || body->authority_deadline() > now + 300000 ||
-+					    body->lease_deadline() <= now || body->lease_deadline() > now + 60000)
++					    body->authorityDeadline() <= now || body->authorityDeadline() > now + 300000 ||
++					    body->leaseDeadline() <= now || body->leaseDeadline() > now + 60000)
 +						MS_THROW_ERROR("jetbridge_deadline_expired");
-+					this->authorityDeadline = body->authority_deadline();
-+					this->leaseDeadline = body->lease_deadline();
++					this->authorityDeadline = body->authorityDeadline();
++					this->leaseDeadline = body->leaseDeadline();
 +					this->deadlineArmed = true;
 +					request->Accept();
 +					break;

@@ -39,7 +39,7 @@
      return -1;
    }
  
-+  if (!jetbridge_lifetime(1, ss->username)) {
++  if (is_allocation_valid(&ss->alloc) && !jetbridge_lifetime(1, ss->username)) {
 +    ioa_network_buffer_delete(server->e, nbh);
 +    return -1;
 +  }

@@ -49,6 +49,8 @@ def application(environ, start_response):
             if not row:
                 raise ControlError('not_found')
             result = dict(status=row.status, result=json.loads(row.result), enforcement=frappe.db.get_value('Outbox', digest([project,b.get('operation_id')]), ['delivered_at','enforcement_receipt'], as_dict=True))
+            if result['enforcement'] and result['enforcement'].delivered_at:
+                result['enforcement'].delivered_at = result['enforcement'].delivered_at.isoformat() + 'Z'
         elif path == '/internal/v1/health':
             frappe.db.sql('select 1')
             result = dict(status='ok',protocol=1)

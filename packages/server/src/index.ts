@@ -302,6 +302,14 @@ export async function start(
                   const before = bootMs();
                   const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
                   if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
+                  if (JSON.stringify([...g.actions].sort()) !== JSON.stringify([...peer.grant.actions].sort())) {
+                    for (const p of peer.producers.values()) for (const other of room.peers)
+                      if (other !== peer) send(other.ws,{event:"producerClosed",data:{id:p.id}});
+                    for (const {transport} of peer.transports.values()) transport.close();
+                    await worker.dump();
+                    peer.transports.clear(); peer.producers.clear(); peer.consumers.clear();
+                    send(ws,{event:"authorityChanged",data:{recreateTransports:true}});
+                  }
                   const next = before + (g.exp*1000-Date.now()) - 100;
                   for (const {transport} of peer.transports.values()) await deadlines(transport,next,room.lease);
                   peer.grant = g; peer.authority = next;
@@ -311,6 +319,8 @@ export async function start(
                   break;
                 }
                 case "createTransport": {
+                  if (b.direction === "recv") requireAction("subscribe");
+                  if (b.direction === "send" && !peer.grant.actions.some(a=>a.startsWith("publish_"))) throw new AuthError("action_denied","publish");
                   if (
                     !["send", "recv"].includes(b.direction) ||
                     [...peer.transports.values()].some(
