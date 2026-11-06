@@ -80,6 +80,7 @@ export class Call {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+  private sourceTails = new Map<Source, Promise<void>>();
   private publications = new Map<Source, types.Producer>();
   private sourceIntents = new Map<Source, symbol>();
   private publishing = new Map<Source, Promise<MediaStreamTrack>>();
@@ -133,7 +134,7 @@ export class Call {
       const sources = [...this.desired].filter(s => s !== "screen");
       const recover = !!this.options.recovery && !this.recovering &&
         (e.code !== 4003 || e.reason === "replacement_unavailable");
-      this.dispose();
+      this.dispose(e.code === 4003 ? new AuthorizationError(closureCodes[e.reason] ?? "authority_closed", e.reason) : undefined);
       if (recover) void this.recover(sources, e.reason === "replacement_unavailable");
       if (e.code === 4003 && !recover)
         this.onError?.(
@@ -316,9 +317,10 @@ export class Call {
     this.consumers.clear(); this.subscriptions = Promise.resolve(); this.tombstones.clear();
     const old = [this.send,this.recv];
     this.send = undefined; this.recv = undefined;
-    for (const t of old) if (t) {t.close(); await this.request("closeTransport", {transportId:t.id});}
     const next = this.generation;
     try {
+      for (const t of old) if (t) {t.close(); await this.request("closeTransport", {transportId:t.id});}
+      if (next !== this.generation) return;
       await this.prepareMedia(renewed, next);
       for (const [source,track] of this.retained) {
         const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
@@ -376,16 +378,19 @@ export class Call {
           return;
         } catch (e) {
           if (!current()) return;
-          // Authority and unavailable-producer errors are terminal. Never replay
-          // an uncertain create: a timeout requires attachment replacement.
-          const terminal = e instanceof AuthorizationError ||
-            (e instanceof JetbridgeError && e.code === "request_timeout" && !serverId);
+          const terminal = e instanceof AuthorizationError;
           if (terminal || attempt === 2) { this.onError?.(e as Error); return; }
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
-            if (serverId && generation === this.generation) {
-              await this.request("closeConsumer", {consumerId:serverId}).catch(() => {});
+            if (generation === this.generation) {
+              try {
+                await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
+              } catch (error) {
+                if (generation === this.generation) {
+                  this.socket?.close(); this.dispose(); this.onError?.(error as Error);
+                }
+              }
             }
           }
         }
@@ -411,7 +416,8 @@ export class Call {
       throw new JetbridgeError("invalid_state", "Join before publishing");
     if (this.publications.has(source))
       return this.publications.get(source)!.track!;
-    const generation = this.generation, send = this.send!;
+    if (!this.send) throw new AuthorizationError("action_denied", "Publication is not authorized");
+    const generation = this.generation, send = this.send;
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.send === send;
     const retained = this.retained.get(source);
@@ -428,7 +434,13 @@ export class Call {
       stream.getTracks().forEach((t) => t.stop());
       throw new JetbridgeError("invalid_state", "Call left during capture");
     }
+    const previous = this.sourceTails.get(source) ?? Promise.resolve();
+    let release!: () => void;
+    const tail = new Promise<void>(resolve => { release = resolve; });
+    this.sourceTails.set(source, tail);
+    await previous;
     try {
+      if (!current()) throw new JetbridgeError("obsolete_capture", "Publication superseded");
       const producer = await send.produce({ track, stopTracks:false });
       if (!current()) {
         producer.close();
@@ -444,6 +456,9 @@ export class Call {
     } catch (e) {
       stream.getTracks().forEach((t) => t.stop());
       throw e;
+    } finally {
+      release();
+      if (this.sourceTails.get(source) === tail) this.sourceTails.delete(source);
     }
   }
   publishCamera() {
@@ -467,6 +482,12 @@ export class Call {
     p.track?.dispatchEvent(new Event("ended"));
     await this.request("closeProducer", { producerId: p.id });
   }
+  /** Authoritative inventories owned by this Participant Connection. */
+  mediaInventory(): Promise<{
+    producers: {id:string;kind:string}[];
+    consumers: {id:string;producerId:string;paused:boolean}[];
+    transports: {id:string;direction:string}[];
+  }> { return this.request("mediaInventory"); }
   async inboundStats() {
     const entries = [...this.consumers.entries()];
     const reports = await Promise.all(
@@ -521,16 +542,19 @@ export class Call {
   async leave() {
     ++this.recoveryEpoch;
     this.desired.clear();
+    const joined = this.state === "joined";
+    ++this.generation;
     try {
-      if (this.state === "joined") await this.request("leave");
+      if (joined) await this.request("leave");
     } finally {
       this.socket?.close();
       this.dispose();
     }
   }
-  private dispose() {
+  private dispose(reason?: Error) {
     ++this.generation;
     this.sourceIntents.clear();
+    this.sourceTails.clear();
     this.publishing.clear();
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
@@ -550,7 +574,7 @@ export class Call {
     this.buffered = [];
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
-      p.reject(new JetbridgeError("connection_closed", "Connection closed"));
+      p.reject(reason ?? new JetbridgeError("connection_closed", "Connection closed"));
     }
     this.pending.clear();
     this.change("closed");

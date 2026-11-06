@@ -9,15 +9,15 @@ async function join(page: Page, room: string, subject: string) {
 }
 async function flowing(page: Page) {
   const sample=()=>page.evaluate(async()=> (window as any).jetbridge.inboundStats());
-  await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0).length).toBe(2);
+  await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
   const before=await sample();
   await expect.poll(async()=> {
     const after=await sample();
-    return before.every((s:any)=>after.some((v:any)=>v.kind===s.kind && v.bytesReceived>s.bytesReceived));
+    return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId && v.bytesReceived>s.bytesReceived && (v.kind!=="video" || v.framesDecoded>s.framesDecoded) && (typeof s.totalAudioEnergy!=="number" || v.totalAudioEnergy>s.totalAudioEnergy)));
   }).toBe(true);
 }
 test('replacement during subscription cannot resurrect closed media; both directions flow',async({browser})=>{
-  const context=await browser.newContext({permissions:['camera','microphone']});
+  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
   const a=await context.newPage(), b=await context.newPage();
   let release:()=>void=()=>{};
   let held=false;

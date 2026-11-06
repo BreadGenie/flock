@@ -465,12 +465,19 @@ export async function start(
                   };
                   break;
                 }
+                case "mediaInventory":
+                  result = {
+                    transports:[...peer.transports].map(([id,t])=>({id,direction:t.direction})),
+                    producers:[...peer.producers.values()].map(p=>({id:p.id,kind:p.kind})),
+                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused})),
+                  };
+                  break;
                 case "closeConsumer": {
-                  const c = peer.consumers.get(b.consumerId);
-                  if (!c && [...room.peers].some(p => p !== peer && p.consumers.has(b.consumerId)))
+                  const targets = b.consumerId ? [peer.consumers.get(b.consumerId)].filter(Boolean) :
+                    [...peer.consumers.values()].filter(c=>c.producerId === b.producerId);
+                  if (b.consumerId && !targets.length && [...room.peers].some(p=>p!==peer && p.consumers.has(b.consumerId)))
                     throw new AuthError("scope_mismatch", "Consumer not owned by connection");
-                  c?.close();
-                  peer.consumers.delete(b.consumerId);
+                  for (const c of targets) { c!.close(); peer.consumers.delete(c!.id); }
                   break;
                 }
                 case "resume": {
