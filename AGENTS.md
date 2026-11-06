@@ -1,0 +1,38 @@
+# Jetbridge
+
+Realtime media platform service for FCV2 (Atlas, Central): mediasoup SFU, coturn TURN, a Frappe control app on MariaDB, and browser SDKs. See `README.md` for running it.
+
+## Boundaries
+
+- Never modify `~/projects/exp/fc-bench`, `~/projects/exp/runway`, `~/projects/exp/central-runway`, `~/projects/suite`, or the running local Atlas/Central baseline (ports 3308, 8002, 8003, 11002, 13002). Read them for reference only.
+- No sudo, no Docker. Everything runs as native processes from this repo; state lives in gitignored `.dev/`.
+- Stay inside the module ownership map in `docs/decisions/0003-control-app-foundation.md`. Shared schema changes are additive only.
+- Never commit secrets, certificates, credentials or build output.
+
+## Commands
+
+- `./scripts/install.sh`, then `./scripts/dev.sh start|stop|status` (`--public` adds a temporary tunnel; don't leave it running).
+- `./scripts/control-bench.sh init|start|stop|status|migrate|test`: control app bench and Python tests.
+- `yarn build`, `yarn test` (Node; needs the control service running), `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn test:browser`.
+
+Run the relevant tests before claiming work is done, and report actual results.
+
+## Git
+
+Local repo, no remote. Work on a branch, commit in logical steps, don't push. End commit messages with:
+
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+## Agent skills
+
+### Issue tracker
+
+Issues are local markdown files under `.scratch/<feature>/`. Earlier planning issues live in `docs/issues/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `docs/GLOSSARY.md` plus decision records in `docs/decisions/`. See `docs/agents/domain.md`.
