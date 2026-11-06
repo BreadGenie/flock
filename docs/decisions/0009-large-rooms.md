@@ -3,7 +3,9 @@
 Status: proposed, 2026-11-06. Target: about 1000 Participant Connections in one
 Room. This is a design and measurement slice, not permission to remove the
 production two-peer cap or a capacity qualification. Preserve decisions
-0003–0008. Measurements and their limits are in [the evidence](../scale-baseline-evidence.md).
+0003–0008. This proposes replacing only the smaller qualification envelope and
+single-Worker session placement in docs/spec.md; its production safety, regional
+placement and release gates remain prerequisites. Measurements and their limits are in [the evidence](../scale-baseline-evidence.md).
 
 ## Workload and alternatives
 
@@ -136,7 +138,10 @@ endpoint and recorder demand including remote shards. One source/destination
 pipe reference represents many Consumers and must not multiply publisher demand.
 Immediate upshift, fresh keyframe and 3s downshift hysteresis follow Meet #1107.
 Retain a tiny always-on base layer at the publisher even with zero camera demand;
-no hidden endpoint Consumer is needed for that layer. Version demand by source
+no hidden endpoint Consumer is needed for that layer. Serialize sender updates,
+refresh demand after publish/reconnect, verify actual RTCRtpSender encodings
+rather than trusting cached library state, and restore full quality if optional
+layer control fails. Version demand by source
 activation and reject delayed caps. Unknown preferences bootstrap at the highest
 negotiated layer to avoid self-locking at low quality. Suppression is opt-in for
 qualified simulcast only. VP8 simulcast is the first qualification profile; SVC
