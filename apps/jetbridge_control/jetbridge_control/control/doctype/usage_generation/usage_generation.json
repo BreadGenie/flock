@@ -43,6 +43,12 @@
       "fieldtype": "Select",
       "options": "direct\nturn",
       "reqd": 1
+    },
+    {
+      "fieldname": "connection",
+      "label": "Connection",
+      "fieldtype": "Link",
+      "options": "Connection Intent"
     }
   ],
   "permissions": [],

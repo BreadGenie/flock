@@ -35,6 +35,9 @@ def application(environ, start_response):
             result = enforcement.moderate(grants.backend(b.get('backend_authorization')), b['request'])
         elif path.removeprefix('/internal/v1/') in ('lease','activate','pending','receipt','reconcile','retire'):
             result = getattr(enforcement,path.removeprefix('/internal/v1/'))(b)
+        elif path.removeprefix('/internal/v1/') in ('usage-checkpoint','usage-revision','usage-seal','usage-evidence'):
+            from jetbridge_control.metering.ledger import dispatch
+            result = dispatch(path.removeprefix('/internal/v1/'), b)
         elif path == '/internal/v1/room':
             project = grants.backend(b.get('backend_authorization'))
             if project != b.get('project'):

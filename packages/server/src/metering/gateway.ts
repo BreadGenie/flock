@@ -1,0 +1,93 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { types } from 'mediasoup';
+import { Spool } from './spool.js';
+import { PathCounter } from './counters.js';
+
+type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
+type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;epoch:number;start:string;period:string};
+const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
+const utc=()=>new Date().toISOString().replace('T',' ').slice(0,19);
+// Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
+export function metering(store:{call:(method:string,body:any)=>Promise<any>},instance:string) {
+ const dir=process.env.JETBRIDGE_DATA_DIR??resolve('.dev/data');
+ const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`));
+ spool.recover();
+ const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
+ const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
+ const boot=randomUUID(); let flight:Promise<void>|undefined; let offset=0,inode=0,partial='';
+ const log=resolve('.dev/turn.log');
+ const config=readFileSync(resolve('.dev/turnserver.conf'),'utf8');
+ const minPort=Number(config.match(/^min-port=(\d+)/m)?.[1]??50200);
+ const maxPort=Number(config.match(/^max-port=(\d+)/m)?.[1]??50400);
+ function logs() {
+  try {
+   const stat=statSync(log);
+   if(stat.ino!==inode || stat.size<offset){offset=0;partial='';inode=stat.ino;}
+   const fd=openSync(log,'r');
+   const bytes=Buffer.alloc(Math.min(stat.size-offset,4*1024*1024));
+   try {offset+=readSync(fd,bytes,0,bytes.length,offset);} finally {closeSync(fd);}
+   const lines=(partial+bytes.toString()).split('\n');partial=lines.pop()!;
+   for(const line of lines) {
+    const m=line.match(/JETBRIDGE_METER generation=(\w+) allocation=(\d+) username=(\S+) relay=(\S+) cumulative=(\d+)/);
+    if(!m)continue;
+    const b=bindings.get(m[3].split(':').at(-1)!);
+    if(!b)continue; // credential labels never select project/session scope
+    const key=m[1]+':'+m[2];
+    const old=relay.get(key);
+    const ownsTuple=[...tracked.values()].some(r=>r.b.connection===b.connection && r.t.dtlsState==='connected' && r.t.iceSelectedTuple && `${r.t.iceSelectedTuple.remoteIp}:${r.t.iceSelectedTuple.remotePort}`===m[4]);
+    if(!old && !ownsTuple)continue; // pre-establishment and speculative allocations excluded
+    const raw=BigInt(m[5]);
+    if(old && raw<old.raw)continue; // conflicting/reset native observation is never charged
+    relay.set(key,{b,generation:m[1],raw,total:old?old.total+raw-old.raw:0n,start:old?.start??utc(),period:old?.period??utc().slice(0,7),dirty:true});
+   }
+  } catch(e:any) {if(e.code!=='ENOENT')throw e;}
+ }
+ async function tick() {
+  if(flight)return flight;
+  flight=sample();
+  try {await flight;} finally {flight=undefined;}
+ }
+ async function sample() {
+  try {
+   logs();
+   const end=utc();
+   for(const [id,r] of relay) {
+    if(!r.dirty)continue;
+    if(r.period!==end.slice(0,7)){
+     spool.finish('allocation-'+id+'-'+r.period);r.total=0n;r.start=end;r.period=end.slice(0,7);
+    }
+    spool.append({...r.b,source_id:'allocation-'+id+'-'+r.period,boot_id:r.generation,leg_type:'turn',cumulative:r.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
+    r.dirty=false;
+   }
+   for(const [id,r] of tracked) {
+    if(r.t.closed){spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
+    if(r.period!==end.slice(0,7)){
+     spool.finish(id+'-'+r.period);r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
+    }
+    const epoch=r.epoch;
+    const stats=(await r.t.getStats())[0];
+    if(!Number.isSafeInteger(stats.bytesSent)){spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
+    if(r.t.dtlsState!=='connected'||!r.t.iceSelectedTuple)continue;
+    const tuple=r.t.iceSelectedTuple;
+    // Dedicated local relay ports are excluded from SFU billing even before
+    // the first allocation log arrives. Unknown paths are never double charged.
+    const path=tuple.remotePort===undefined || (tuple.remotePort>=minPort&&tuple.remotePort<=maxPort)?'turn':'direct';
+    r.c.observe(path,String(stats.bytesSent),epoch===r.epoch?epoch:-1);
+    spool.append({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'direct',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
+   }
+   await spool.flush(b=>store.call('usage-checkpoint',b));
+  } catch(e) {console.error('Metering pending:',(e as Error).message);}
+
+ }
+ const timer=setInterval(()=>void tick(),500);
+ return {
+  track(t:types.WebRtcTransport,b:Binding){
+   bindings.set(b.jti,b);
+   const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7)};tracked.set(t.id,row);
+   t.on('iceselectedtuplechange',()=>row.epoch++);
+  },
+  async close(){clearInterval(timer);await tick();for(const [id,r] of tracked)spool.finish(id+'-'+r.period);for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flush(b=>store.call('usage-checkpoint',b)).catch(()=>{});spool.close();},
+ };
+}

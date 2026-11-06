@@ -15,7 +15,7 @@ function walk(path) {
 for (const dir of ["packages", "examples", "tests", "apps", "native"]) walk(dir);
 files.push(
   "scripts/dev.sh", "scripts/control-bench.sh", "scripts/control-requirements.lock",
-  "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md",
+  "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md", "docs/decisions/0005-phase-c-metering.md", "docs/phase-c-evidence.md",
   "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/probe-turn.py",
   "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
   "scripts/install.sh", "scripts/build-mediasoup.sh",
@@ -46,7 +46,7 @@ const vite = JSON.parse(
 );
 dependencies.vite = { version: vite.version, license: vite.license };
 const manifest = {
-  release: "0.1.0-phase-b-authority",
+  release: "0.1.0-phase-c-metering",
   productionReady: false,
   suiteReference: {
     revision: "39940b786092554e9632c1391d1e0636c0ef77d8",
@@ -87,7 +87,7 @@ const manifest = {
   dependencies,
   nativeSources: JSON.parse(readFileSync("scripts/turn-sources.json")),
   artifacts: {
-    ...(existsSync(".dev/turn/bin/turnserver") ? { coturn: { version: "4.18.0", sha256: sha(".dev/turn/bin/turnserver"), patches: ["native/coturn/0001-rest-allocation-expiry.patch"] } } : {}),
+    ...(existsSync(".dev/turn/bin/turnserver") ? { coturn: { version: "4.18.0", sha256: sha(".dev/turn/bin/turnserver"), patches: ["native/coturn/0001-rest-allocation-expiry.patch", "native/coturn/0002-metering-observations.patch"] } } : {}),
     sdk: {
       path: "artifacts/jetbridge-sdk-core-0.1.0.tgz",
       sha256: sha("artifacts/jetbridge-sdk-core-0.1.0.tgz"),

@@ -12,6 +12,7 @@ import {
 } from "./auth.js";
 import { turnCredentials } from "./turn.js";
 import { bootMs, deadlines, verifyNative } from "./authority/native.js";
+import { metering } from "./metering/gateway.js";
 type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
   ws: WebSocket;
@@ -29,6 +30,7 @@ export async function start(
   verifyNative();
   const generation = randomUUID();
   const store = openStore();
+  const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const worker = await mediasoup.createWorker({
     rtcMinPort: Number(process.env.RTC_MIN_PORT ?? 50001),
     rtcMaxPort: Number(process.env.RTC_MAX_PORT ?? 50100),
@@ -334,6 +336,7 @@ export async function start(
                     enableTcp: false,
                   });
                   await deadlines(t,peer.authority,room.lease);
+                  meter.track(t, {project:peer.grant.project,connection:peer.grant.connection,execution_generation:room.generation,jti:peer.grant.jti,exp:peer.grant.exp});
                   peer.transports.set(t.id, {
                     transport: t,
                     direction: b.direction,
@@ -484,6 +487,7 @@ export async function start(
     store,
     async close() {
       clearInterval(delivery);
+      await meter.close();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       for (const room of rooms.values())
