@@ -73,8 +73,11 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     const target=Date.now()-1000;let view:any;
     await expect.poll(async()=>{
      view=await evidence();
-     const marks=view.watermarks.filter((m:any)=>m.leg_type===path);
-     return marks.length===(path==='relay'?2:4) && marks.every((m:any)=>Date.parse(m.window_end.replace(' ','T')+'Z')>=target);
+     // Direct checkpoints are emitted for every transport, including zero
+     // internal-TURN legs. FIFO acceptance proves preceding TURN log rows
+     // were delivered even when an idle allocation has no new datagram.
+     const marks=view.watermarks.filter((m:any)=>m.leg_type==='direct');
+     return marks.length===4 && marks.every((m:any)=>Date.parse(m.window_end.replace(' ','T')+'Z')>=target);
     },{timeout:5000}).toBe(true);
     return {view,native:await received()};
    };

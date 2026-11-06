@@ -12,7 +12,8 @@ function identity(file:string){
 export default class StackReporter implements Reporter {
  private saved=new Map<string,string>();private failure='';private timer?:ReturnType<typeof setInterval>;
  onBegin(){
-  for(const file of files)this.saved.set(file,identity(file));
+  try{for(const file of files)this.saved.set(file,identity(file));}
+  catch(error){this.failure=`DEV STACK UNAVAILABLE AT GATE START: ${String(error)}`;console.error(this.failure);}
   this.timer=setInterval(()=>this.check(),250);
  }
  private check(){
