@@ -257,21 +257,38 @@ export class Call {
       this.state === "joined" && !this.tombstones.has(id);
     this.subscriptions = this.subscriptions.then(async () => {
       if (!current() || this.consumers.has(id) || !recv || !device) return;
-      let consumer: types.Consumer | undefined;
-      try {
-        const options = await this.request("consume", {
-          transportId: recv.id, producerId: id, rtpCapabilities: device.rtpCapabilities,
-        });
-        if (!current()) return;
-        consumer = await recv.consume(options);
-        if (!current()) { consumer.close(); return; }
-        await this.request("resume", {consumerId: consumer.id});
-        if (!current()) { consumer.close(); return; }
-        this.consumers.set(id, consumer);
-        this.onTrack?.(consumer.track, id, connection);
-      } catch (e) {
-        consumer?.close();
-        if (current()) this.onError?.(e as Error);
+      for (let attempt = 0; attempt < 3 && current(); attempt++) {
+        let consumer: types.Consumer | undefined;
+        let serverId: string | undefined;
+        try {
+          const options = await this.request("consume", {
+            transportId: recv.id, producerId: id, rtpCapabilities: device.rtpCapabilities,
+          });
+          serverId = options.id;
+          if (!current()) return;
+          consumer = await recv.consume(options);
+          if (!current()) return;
+          await this.request("resume", {consumerId: consumer.id});
+          if (!current()) return;
+          this.consumers.set(id, consumer);
+          this.onTrack?.(consumer.track, id, connection);
+          return;
+        } catch (e) {
+          if (!current()) return;
+          // Authority and unavailable-producer errors are terminal. Never replay
+          // an uncertain create: a timeout requires attachment replacement.
+          const terminal = e instanceof AuthorizationError ||
+            (e instanceof JetbridgeError && e.code === "request_timeout" && !serverId);
+          if (terminal || attempt === 2) { this.onError?.(e as Error); return; }
+        } finally {
+          if (!consumer || this.consumers.get(id) !== consumer) {
+            consumer?.close();
+            if (serverId && generation === this.generation) {
+              await this.request("closeConsumer", {consumerId:serverId}).catch(() => {});
+            }
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
       }
     });
   }

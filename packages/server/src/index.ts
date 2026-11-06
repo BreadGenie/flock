@@ -441,12 +441,21 @@ export async function start(
                   };
                   break;
                 }
+                case "closeConsumer": {
+                  const c = peer.consumers.get(b.consumerId);
+                  if (!c && [...room.peers].some(p => p !== peer && p.consumers.has(b.consumerId)))
+                    throw new AuthError("scope_mismatch", "Consumer not owned by connection");
+                  c?.close();
+                  peer.consumers.delete(b.consumerId);
+                  break;
+                }
                 case "resume": {
                   requireAction("subscribe");
                   const c = peer.consumers.get(b.consumerId);
                   if (!c)
                     throw new AuthError("scope_mismatch", "Unknown consumer");
                   await c.resume();
+                  if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
                   break;
                 }
                 case "closeProducer": {
