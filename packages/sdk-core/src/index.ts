@@ -34,6 +34,11 @@ const authCodes = new Set([
   "grant_replayed",
   "not_joined",
   "identity_in_use",
+  "action_denied",
+  "authority_expired",
+  "replacement_unavailable",
+  "subject_banned",
+  "room_ended",
 ]);
 export class Call {
   constructor(private readonly options: {
@@ -49,6 +54,10 @@ export class Call {
   private recoveryEpoch = 0;
   private recovering = false;
   private signalingUrl?: string;
+  private renewalTimer?: ReturnType<typeof setTimeout>;
+  private renewing?: Promise<void>;
+  private retained = new Map<Source, MediaStreamTrack>();
+  private actions = new Set<string>();
   private desired = new Set<Source>();
   state: State = "idle";
   onParticipants?: (participants: import("./session.js").Participant[]) => void;
@@ -92,7 +101,7 @@ export class Call {
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onmessage = (e) => {
-      if (this.socket !== socket || generation !== this.generation) return;
+      if (this.socket !== socket) return;
       const m = JSON.parse(e.data);
       if (m.id !== undefined) {
         const p = this.pending.get(m.id);
@@ -193,6 +202,19 @@ export class Call {
     try {
       const joined = await this.request("join", { ...options, protocol: 1 });
       check();
+      await this.prepareMedia(joined, generation);
+      this.scheduleRenewal(joined.expires_at);
+
+    } catch (e) {
+      if (generation === this.generation) { this.socket?.close(); this.dispose(); }
+      throw e;
+    }
+  }
+  private async prepareMedia(joined: any, generation: number) {
+    const check = () => {
+      if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Media setup superseded");
+    };
+    this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
       const { Device } = await import("mediasoup-client");
       check();
       this.device = new Device();
@@ -212,14 +234,18 @@ export class Call {
         }))
         .filter((server: RTCIceServer) => server.urls.length);
       const ice = { iceServers, iceTransportPolicy: this.options.iceTransportPolicy };
-      const sendOptions = await this.request("createTransport", {direction:"send"});
-      check();
-      this.send = this.device.createSendTransport({...sendOptions, ...ice});
-      const recvOptions = await this.request("createTransport", {direction:"recv"});
-      check();
-      this.recv = this.device.createRecvTransport({...recvOptions, ...ice});
+      if ([...this.actions].some(a => a.startsWith("publish_"))) {
+        const sendOptions = await this.request("createTransport", {direction:"send"});
+        check();
+        this.send = this.device.createSendTransport({...sendOptions, ...ice});
+      }
+      if (this.actions.has("subscribe")) {
+        const recvOptions = await this.request("createTransport", {direction:"recv"});
+        check();
+        this.recv = this.device.createRecvTransport({...recvOptions, ...ice});
+      }
       for (const t of [this.send, this.recv])
-        t.on("connect", ({ dtlsParameters }, ok, fail) => {
+        t?.on("connect", ({ dtlsParameters }, ok, fail) => {
           if (generation !== this.generation) return fail(new Error("Obsolete transport"));
           this.request("connectTransport", {
             transportId: t.id,
@@ -227,7 +253,7 @@ export class Call {
           }).then(() => ok(), fail);
         });
       const send = this.send;
-      send.on("produce", ({ kind, rtpParameters }, ok, fail) => {
+      send?.on("produce", ({ kind, rtpParameters }, ok, fail) => {
         if (generation !== this.generation) return fail(new Error("Obsolete transport"));
         this.request("produce", {
           transportId: send.id,
@@ -241,10 +267,66 @@ export class Call {
         this.subscribe(p.id,p.connection);
       this.buffered = [];
       await this.subscriptions;
-    } catch (e) {
-      if (generation === this.generation) { this.socket?.close(); this.dispose(); }
-      throw e;
+  }
+  private scheduleRenewal(expires: number) {
+    clearTimeout(this.renewalTimer);
+    if (!this.options.recovery || !expires) return;
+    const remaining = expires * 1000 - Date.now();
+    this.renewalTimer = setTimeout(() => {
+      void this.renew().catch(error => {
+        this.onRecoveryChange?.("authority_required"); this.onError?.(error);
+      });
+    }, Math.max(1, remaining - Math.min(30000, remaining / 2)));
+  }
+  /** Consume fresh authority, then replace ICE allocations with fresh TURN credentials. */
+  renew(): Promise<void> {
+    if (this.renewing) return this.renewing;
+    const work = this.renewAuthority();
+    this.renewing = work;
+    void work.finally(() => { if (this.renewing === work) this.renewing = undefined; }).catch(() => {});
+    return work;
+  }
+  private async renewAuthority() {
+    if (this.state !== "joined" || !this.options.recovery)
+      throw new JetbridgeError("invalid_state", "Joined call and fresh-grant callback required");
+    const generation = this.generation;
+    let renewed: any;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const grant = await this.options.recovery.freshGrant("renew");
+        if (generation !== this.generation) return;
+        renewed = await this.request("renew", {token:grant.token});
+        break;
+      } catch (error) {
+        if (generation !== this.generation) return;
+        if (error instanceof AuthorizationError || attempt === 1) throw error;
+      }
     }
+    if (generation !== this.generation) return;
+    clearTimeout(this.renewalTimer);
+    // Invalidate all old callbacks on the same authenticated socket.
+    // Socket ownership is fenced by identity; media work has a separate generation.
+    ++this.generation;
+    for (const [source,p] of this.publications) {
+      if (p.track && p.track.readyState === "live") this.retained.set(source,p.track);
+      p.close();
+    }
+    this.publications.clear(); this.publishing.clear(); this.sourceIntents.clear();
+    for (const [id,c] of this.consumers) {c.close();this.onTrackClosed?.(id);}
+    this.consumers.clear(); this.subscriptions = Promise.resolve(); this.tombstones.clear();
+    const old = [this.send,this.recv];
+    this.send = undefined; this.recv = undefined;
+    for (const t of old) if (t) {t.close(); await this.request("closeTransport", {transportId:t.id});}
+    const next = this.generation;
+    try {
+      await this.prepareMedia(renewed, next);
+      for (const [source,track] of this.retained) {
+        const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
+        if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) await this.publish(source);
+        else {track.stop();this.retained.delete(source);this.desired.delete(source);}
+      }
+      this.scheduleRenewal(renewed.expires_at);
+    } catch (error) {if(next === this.generation){this.socket?.close();this.dispose();}throw error;}
   }
   /** Refresh ICE credentials on established transports without a new connection. */
   async restartIce() {
@@ -332,7 +414,9 @@ export class Call {
     const generation = this.generation, send = this.send!;
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.send === send;
-    const stream =
+    const retained = this.retained.get(source);
+    this.retained.delete(source);
+    const stream = retained ? new MediaStream([retained]) :
       source === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: true })
         : await navigator.mediaDevices.getUserMedia({
@@ -345,7 +429,7 @@ export class Call {
       throw new JetbridgeError("invalid_state", "Call left during capture");
     }
     try {
-      const producer = await send.produce({ track });
+      const producer = await send.produce({ track, stopTracks:false });
       if (!current()) {
         producer.close();
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
@@ -379,18 +463,25 @@ export class Call {
     if (!p) return;
     this.publications.delete(source);
     p.close();
+    p.track?.stop();
     p.track?.dispatchEvent(new Event("ended"));
     await this.request("closeProducer", { producerId: p.id });
   }
   async inboundStats() {
+    const entries = [...this.consumers.entries()];
     const reports = await Promise.all(
-      [...this.consumers.values()].map((c) => c.getStats()),
+      entries.map(([,c]) => c.getStats()),
     );
-    return reports.flatMap((r) =>
+    return reports.flatMap((r, index) =>
       [...r.values()]
         .filter((v) => v.type === "inbound-rtp")
         .map((v) => ({
+          producerId: entries[index][0],
+          consumerId: entries[index][1].id,
           kind: v.kind,
+          packetsReceived: v.packetsReceived as number,
+          framesDecoded: v.framesDecoded as number | undefined,
+          totalAudioEnergy: v.totalAudioEnergy as number | undefined,
           bytesReceived: v.bytesReceived as number,
         })),
     );
@@ -414,8 +505,8 @@ export class Call {
           this.onRecoveryChange?.("media_pending");
           return;
         } catch (error) {
-          this.socket?.close(); this.dispose();
           if (epoch !== this.recoveryEpoch) return;
+          this.socket?.close(); this.dispose();
           if (error instanceof AuthorizationError && error.code !== "replacement_unavailable") {
             this.onRecoveryChange?.("authority_required"); this.onError?.(error); return;
           }
@@ -444,7 +535,10 @@ export class Call {
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
     this.socket = undefined;
-    for (const p of this.publications.values()) p.close();
+    clearTimeout(this.renewalTimer);
+    for (const track of this.retained.values()) track.stop();
+    this.retained.clear();
+    for (const p of this.publications.values()) {p.close();p.track?.stop();}
     for (const c of this.consumers.values()) c.close();
     this.publications.clear();
     this.consumers.clear();
