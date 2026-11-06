@@ -1,0 +1,23 @@
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { dirname, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const library = dirname(require.resolve('mediasoup'));
+const fbs = require(resolve(library,'fbs/request.js'));
+// Linux CLOCK_BOOTTIME, same host as the child worker. Subtract one /proc tick
+// plus conservative scheduling/rounding margin. No absolute UTC in the worker.
+export const bootMs = () => Math.floor(Number(readFileSync('/proc/uptime','utf8').split(' ')[0])*1000);
+export function verifyNative() {
+  const path = resolve(library,'../../worker/out/Release/mediasoup-worker');
+  const expected = readFileSync('.dev/native-worker.sha256','utf8').split(' ')[0];
+  if (createHash('sha256').update(readFileSync(path)).digest('hex') !== expected) throw new Error('Build pinned native deadlines with scripts/build-mediasoup.sh');
+}
+export async function deadlines(transport: any, authority: number, lease: number) {
+  const builder = transport.channel.bufferBuilder;
+  builder.startObject(3);
+  builder.addFieldInt64(1, BigInt(Math.floor(authority)), 0n);
+  builder.addFieldInt64(2, BigInt(Math.floor(lease)), 0n);
+  const offset = builder.endObject();
+  await transport.channel.request(fbs.Method.TRANSPORT_SET_MAX_INCOMING_BITRATE, fbs.Body.Transport_SetMaxIncomingBitrateRequest, offset, transport.id);
+}

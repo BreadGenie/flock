@@ -1,0 +1,48 @@
+--- a/src/server/ns_turn_server.c
++++ b/src/server/ns_turn_server.c
+@@ -206,6 +206,17 @@
+ 
+ /////////////////// quota //////////////////////
+ 
++/* Jetbridge local REST-only profile. Never permit an allocation timer past
++ * the timestamp authenticated in the username, including cached-key refresh. */
++static turn_time_t jetbridge_lifetime(turn_time_t requested, const uint8_t *username) {
++  char *end = NULL;
++  unsigned long long expiry = strtoull((const char *)username, &end, 10);
++  time_t now = time(NULL);
++  if (!end || *end != ':' || expiry <= (unsigned long long)now) return 0;
++  unsigned long long left = expiry - (unsigned long long)now;
++  return left < requested ? (turn_time_t)left : requested;
++}
++
+ static int inc_quota(ts_ur_super_session *ss, uint8_t *username) {
+   if (ss && !(ss->quota_used) && ss->server && ((turn_turnserver *)ss->server)->chquotacb && username) {
+ 
+@@ -1403,6 +1414,8 @@
+       }
+ 
+       lifetime = stun_adjust_allocate_lifetime(lifetime, *(server->max_allocate_lifetime), ss->max_session_time_auth);
++      lifetime = jetbridge_lifetime(lifetime, username);
++      if (!lifetime) { *err_code = 401; return -1; }
+       uint64_t out_reservation_token = 0;
+ 
+       if (inc_quota(ss, username) < 0) {
+@@ -2106,6 +2119,7 @@
+         af6 = af6c;
+       }
+ 
++      lifetime = jetbridge_lifetime(lifetime, ss->username);
+       if (af4 && refresh_relay_connection(server, ss, lifetime, 0, 0, 0, err_code, AF_INET) < 0) {
+ 
+         if (!(*err_code)) {
+@@ -4786,6 +4800,10 @@
+     return -1;
+   }
+ 
++  if (is_allocation_valid(&ss->alloc) && !jetbridge_lifetime(1, ss->username)) {
++    ioa_network_buffer_delete(server->e, nbh);
++    return -1;
++  }
+   if (!(ss->client_socket)) {
+     ioa_network_buffer_delete(server->e, nbh);
+     FUNCEND;

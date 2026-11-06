@@ -1,0 +1,46 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {WebSocket} from 'ws';
+import {start} from '../packages/server/src/index.js';
+function client(url:string) {
+ const ws=new WebSocket(url); let id=0;
+ const waits=new Map<number,(v:any)=>void>();
+ ws.on('message',raw=>{const m=JSON.parse(raw.toString()); waits.get(m.id)?.(m);waits.delete(m.id);});
+ return {ws,ready:new Promise<void>(r=>ws.once('open',r)),request:(method:string,data:any)=>new Promise<any>((r,j)=>{const n=++id;const timer=setTimeout(()=>j(new Error('timeout')),5000);waits.set(n,m=>{clearTimeout(timer);r(m);});ws.send(JSON.stringify({id:n,method,data}));})};
+}
+test('action grants, fresh reconnect, live renewal and typed moderation receipts',async()=>{
+ const app=await start({port:7889,rtcPort:50098});const sockets:WebSocket[]=[];
+ const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const base='http://127.0.0.1:7889';
+ const post=async(path:string,body:any)=>{const r=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify(body)});return {status:r.status,...await r.json()};};
+ try {
+  for (const kind of ['remove_participant','ban_subject','end_room']) {
+   const room='authority-'+randomUUID();
+   const mint=(extra={})=>post('/v1/grants',{room,subject:'alice',...extra});
+   const grant=await mint({actions:[]});const c=client(base.replace('http:','ws:')+'/signal');sockets.push(c.ws);await c.ready;
+   assert.ok((await c.request('join',{...grant,protocol:1})).result);
+   assert.equal((await c.request('produce',{kind:'audio'})).error.code,'action_denied');
+   assert.equal((await c.request('consume',{})).error.code,'action_denied');
+   const fresh=await mint({actions:[]});assert.equal((await c.request('renew',fresh)).result.renewed,true);
+   assert.equal((await c.request('renew',fresh)).error.code,'grant_replayed');
+   // Fresh grant replaces the old attachment, including its transports.
+   const next=await mint(); const d=client(base.replace('http:','ws:')+'/signal');sockets.push(d.ws);await d.ready;
+   const replaced=new Promise<string>(r=>c.ws.once('close',(_,reason)=>r(reason.toString())));
+   assert.ok((await d.request('join',{...next,protocol:1})).result);
+   assert.equal(await replaced,'attachment_replaced');
+   const closed=new Promise<string>(r=>d.ws.once('close',(_,reason)=>r(reason.toString())));
+   const operation_id=randomUUID(); const command={kind,room,subject:'alice',operation_id};
+   assert.equal((await post('/v1/moderation',command)).accepted,true);
+   assert.equal((await post('/v1/moderation',command)).accepted,true);
+   assert.equal((await post('/v1/moderation',{...command,subject:'other'})).code,'operation_conflict');
+   assert.equal(await closed,kind);
+   let result:any;
+   for(let i=0;i<30;i++) { result=await (await fetch(base+'/v1/operations/'+operation_id,{headers:{authorization:`Bearer ${secret}`}})).json();if(result.enforcement.delivered_at)break;await new Promise(r=>setTimeout(r,100)); }
+   assert.equal(result.status,'accepted');assert.ok(result.enforcement.enforcement_receipt);
+   if(kind==='ban_subject')assert.equal((await mint()).code,'subject_banned');
+   if(kind==='end_room')assert.equal((await mint()).code,'room_ended');
+  }
+ }finally {for(const ws of sockets)ws.terminate();await app.close();}
+});

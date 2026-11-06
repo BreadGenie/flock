@@ -35,7 +35,7 @@ From this directory, using Node **24.21.0** and Yarn **1.22.22**:
 ./scripts/dev.sh status
 ```
 
-Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and different identities, click Join in each, then Camera and Mic. Remote tracks play automatically when browser policy allows; interact with the page to enable audio if necessary. Share screen / Stop sharing and Leave are explicit controls. Rejoin requests a fresh grant. Grants expire after five minutes and close media; renewal is deferred.
+Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and different identities, click Join in each, then Camera and Mic. Remote tracks play automatically when browser policy allows; interact with the page to enable audio if necessary. Share screen / Stop sharing and Leave are explicit controls. Rejoin requests a fresh grant. Grants expire after at most five minutes. Raw signaling `renew` consumes a fresh backend-issued grant while old authority is still live; the demo does not automatically renew. Native packet gates also enforce sixty-second owner leases independently of Node. See [Phase B decision](docs/decisions/0004-phase-b-authority.md) for qualification limits.
 
 ```bash
 yarn test

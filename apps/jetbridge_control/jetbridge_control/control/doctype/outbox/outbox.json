@@ -35,6 +35,11 @@
       "fieldname": "delivered_at",
       "label": "Delivered At",
       "fieldtype": "Datetime"
+    },
+    {
+      "fieldname": "enforcement_receipt",
+      "label": "Enforcement Receipt",
+      "fieldtype": "JSON"
     }
   ],
   "permissions": [],

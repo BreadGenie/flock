@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import frappe
-from jetbridge_control.authority import grants
+from jetbridge_control.authority import grants, enforcement
 from jetbridge_control.authority.operations import ControlError, digest
 
 def application(environ, start_response):
@@ -31,6 +31,10 @@ def application(environ, start_response):
             result = grants.consume(b)
         elif path == '/internal/v1/release-connection':
             result = grants.release(b)
+        elif path == '/internal/v1/moderate':
+            result = enforcement.moderate(grants.backend(b.get('backend_authorization')), b['request'])
+        elif path.removeprefix('/internal/v1/') in ('lease','activate','pending','receipt','reconcile','retire'):
+            result = getattr(enforcement,path.removeprefix('/internal/v1/'))(b)
         elif path == '/internal/v1/room':
             project = grants.backend(b.get('backend_authorization'))
             if project != b.get('project'):
@@ -44,7 +48,9 @@ def application(environ, start_response):
             row = frappe.db.get_value('Operation', digest([project, b.get('operation_id')]), ['status', 'result'], as_dict=True)
             if not row:
                 raise ControlError('not_found')
-            result = dict(status=row.status, result=json.loads(row.result))
+            result = dict(status=row.status, result=json.loads(row.result), enforcement=frappe.db.get_value('Outbox', digest([project,b.get('operation_id')]), ['delivered_at','enforcement_receipt'], as_dict=True))
+            if result['enforcement'] and result['enforcement'].delivered_at:
+                result['enforcement'].delivered_at = result['enforcement'].delivered_at.isoformat() + 'Z'
         elif path == '/internal/v1/health':
             frappe.db.sql('select 1')
             result = dict(status='ok',protocol=1)

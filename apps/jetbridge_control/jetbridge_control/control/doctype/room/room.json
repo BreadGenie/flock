@@ -29,6 +29,11 @@
       "label": "Status",
       "fieldtype": "Data",
       "reqd": 1
+    },
+    {
+      "fieldname": "banned_subjects",
+      "label": "Banned Subjects",
+      "fieldtype": "JSON"
     }
   ],
   "permissions": [],

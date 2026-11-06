@@ -1,0 +1,128 @@
+--- a/worker/fbs/transport.fbs
++++ b/worker/fbs/transport.fbs
+@@ -185,6 +185,8 @@
+ 
+ table SetMaxIncomingBitrateRequest {
+     max_incoming_bitrate: uint32;
++    authority_deadline: uint64;
++    lease_deadline: uint64;
+ }
+ 
+ table SetMaxOutgoingBitrateRequest {
+--- a/worker/include/RTC/Transport.hpp
++++ b/worker/include/RTC/Transport.hpp
+@@ -59,6 +59,11 @@
+ 	                  public TimerHandle::Listener
+ 	{
+ 	protected:
++		uint64_t authorityDeadline{0};
++		uint64_t leaseDeadline{0};
++		bool deadlineArmed{false};
++		static uint64_t DeadlineNow();
++		bool AuthorityLive() const;
+ 		using onSendCallback   = const std::function<void(bool sent)>;
+ 		using onQueuedCallback = const std::function<void(bool queued, bool sctpSendBufferFull)>;
+ 
+--- a/worker/src/RTC/Transport.cpp
++++ b/worker/src/RTC/Transport.cpp
+@@ -3,6 +3,7 @@
+ // #define MS_LOG_DEV_LEVEL 3
+ 
+ #include "RTC/Transport.hpp"
++#include <time.h>
+ #ifdef MS_LIBURING_SUPPORTED
+ #include "DepLibUring.hpp"
+ #endif
+@@ -40,6 +41,18 @@
+ 	static const size_t MaxSctpSendBufferSize{ 268435456 };  // 2^28.
+ 
+ 	/* Instance methods. */
++
++	uint64_t Transport::DeadlineNow()
++	{
++		struct timespec ts;
++		if (clock_gettime(CLOCK_BOOTTIME, &ts) != 0) std::abort();
++		return uint64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
++	}
++	bool Transport::AuthorityLive() const
++	{
++		const auto now = DeadlineNow();
++		return this->deadlineArmed && now < this->authorityDeadline && now < this->leaseDeadline;
++	}
+ 
+ 	Transport::Transport(
+ 	  RTC::Shared* shared,
+@@ -612,6 +625,19 @@
+ 			{
+ 				const auto* body = request->data->body_as<FBS::Transport::SetMaxIncomingBitrateRequest>();
+ 
++				if (body->authorityDeadline() || body->leaseDeadline())
++				{
++					const auto now = DeadlineNow();
++					if ((this->deadlineArmed && !AuthorityLive()) ||
++					    body->authorityDeadline() <= now || body->authorityDeadline() > now + 300000 ||
++					    body->leaseDeadline() <= now || body->leaseDeadline() > now + 60000)
++						MS_THROW_ERROR("jetbridge_deadline_expired");
++					this->authorityDeadline = body->authorityDeadline();
++					this->leaseDeadline = body->leaseDeadline();
++					this->deadlineArmed = true;
++					request->Accept();
++					break;
++				}
+ 				this->maxIncomingBitrate = body->maxIncomingBitrate();
+ 
+ 				MS_DEBUG_TAG(bwe, "maximum incoming bitrate set to %" PRIu32, this->maxIncomingBitrate);
+--- a/worker/src/RTC/WebRtcTransport.cpp
++++ b/worker/src/RTC/WebRtcTransport.cpp
+@@ -742,7 +742,7 @@
+ 	{
+ 		MS_TRACE();
+ 
+-		if (!IsConnected())
++		if (!AuthorityLive() || !IsConnected())
+ 		{
+ 			if (cb)
+ 			{
+@@ -791,7 +791,7 @@
+ 	{
+ 		MS_TRACE();
+ 
+-		if (!IsConnected())
++		if (!AuthorityLive() || !IsConnected())
+ 		{
+ 			return;
+ 		}
+@@ -822,7 +822,7 @@
+ 	{
+ 		MS_TRACE();
+ 
+-		if (!IsConnected())
++		if (!AuthorityLive() || !IsConnected())
+ 		{
+ 			return;
+ 		}
+@@ -867,7 +867,7 @@
+ 	{
+ 		MS_TRACE();
+ 
+-		if (!IsConnected())
++		if (!AuthorityLive() || !IsConnected())
+ 		{
+ 			MS_WARN_TAG(sctp, "DTLS not connected, cannot send SCTP data");
+ 
+@@ -987,6 +987,7 @@
+ 	inline void WebRtcTransport::OnRtpDataReceived(
+ 	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len, size_t bufferLen)
+ 	{
++		if (!AuthorityLive()) return;
+ 		MS_TRACE();
+ 
+ 		// Ensure DTLS is connected.
+@@ -1056,6 +1057,7 @@
+ 	inline void WebRtcTransport::OnRtcpDataReceived(
+ 	  RTC::TransportTuple* tuple, const uint8_t* data, size_t len)
+ 	{
++		if (!AuthorityLive()) return;
+ 		MS_TRACE();
+ 
+ 		// Ensure DTLS is connected.

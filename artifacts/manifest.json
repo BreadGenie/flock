@@ -1,18 +1,19 @@
 {
-  "release": "0.1.0-control-foundation",
+  "release": "0.1.0-phase-b-authority",
   "productionReady": false,
   "suiteReference": {
     "revision": "39940b786092554e9632c1391d1e0636c0ef77d8",
     "access": "read-only"
   },
-  "sourceBase": "54e1a71f6356d53d11cfd377ebd101993c509d0e",
+  "sourceBase": "eb7f02d66c4d453202b282c5faf5b56b2bff310d",
   "sourceSnapshot": {
     ".node-version": "73fb1b615e2043a933be1c0895cde4358036acc28d785692509b822aa53c761f",
-    "README.md": "d8388e5c9c9cc2aaef517311727e24ca1519575d3e72b21c51a02d77b8906f42",
+    "README.md": "909b7c1a02e9f81385d34f00ff08a22a4f1325f647ed1507af9044b30b3c64dd",
     "apps/jetbridge_control/jetbridge_control/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "apps/jetbridge_control/jetbridge_control/api.py": "c43cec4bb9ba6844181973d70dcbf69ffcd829407e5946e82aa92cad10bb1c0f",
+    "apps/jetbridge_control/jetbridge_control/api.py": "dbb73cf863f85ba4f25863b66c5bff879257945f661c804336a69285e3d11658",
     "apps/jetbridge_control/jetbridge_control/authority/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "apps/jetbridge_control/jetbridge_control/authority/grants.py": "5d63675f585386daeb5a74f2904ac27bd39c5e894271bf4843feaa8098e475a7",
+    "apps/jetbridge_control/jetbridge_control/authority/enforcement.py": "12e418d4745751e39bfe2889be2486d4e08ca3e15491429bb74918e6b0075b7b",
+    "apps/jetbridge_control/jetbridge_control/authority/grants.py": "78a0ddbabc27ab9dea8ad2a6c8590eb790f7de9861b159d159bef05e8df64018",
     "apps/jetbridge_control/jetbridge_control/authority/operations.py": "81c0d780fdaa739cea61750f5652227d8d11bc00c9f07a775111f5271e7c6fa9",
     "apps/jetbridge_control/jetbridge_control/bootstrap.py": "8da87c06b3997cbc3e7ca4a7c4032638602f284e8c5e27ba6467e458e7b4d5b8",
     "apps/jetbridge_control/jetbridge_control/control/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -21,7 +22,7 @@
     "apps/jetbridge_control/jetbridge_control/control/doctype/backend_credential/backend_credential.json": "f4b93bcf26cf90c98cd3ebaee4d0c1c9d99f0b76ea734037cd244dd4b5dc58e7",
     "apps/jetbridge_control/jetbridge_control/control/doctype/backend_credential/backend_credential.py": "01fa43a2425f4bd8f15f3d8fef94b744141a821630c509a60244bad8a97aec80",
     "apps/jetbridge_control/jetbridge_control/control/doctype/connection_intent/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "apps/jetbridge_control/jetbridge_control/control/doctype/connection_intent/connection_intent.json": "d05ae71890f01440d3914b1f51cda93cf65469bf49e777a97e9d6a1e490b9046",
+    "apps/jetbridge_control/jetbridge_control/control/doctype/connection_intent/connection_intent.json": "e7aeba52a2892e104b7875804aba9f7d125abd00c6f7ee397e45bc76f9b16d2e",
     "apps/jetbridge_control/jetbridge_control/control/doctype/connection_intent/connection_intent.py": "4feb141474567499fa53ce4ad44861cdc8c6959d37d4957204d0184ce6c01df7",
     "apps/jetbridge_control/jetbridge_control/control/doctype/execution_assignment/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "apps/jetbridge_control/jetbridge_control/control/doctype/execution_assignment/execution_assignment.json": "105f4e9f9a107b7776a91d9c3cd93f57abba82c1a747c967e442d87e07e61b86",
@@ -33,13 +34,13 @@
     "apps/jetbridge_control/jetbridge_control/control/doctype/operation/operation.json": "1483596e5dec0427b2be3a345484270cd48926f6288c37a7cce2379ec8f2fad5",
     "apps/jetbridge_control/jetbridge_control/control/doctype/operation/operation.py": "15de6b0acd9f4ecc51223c87cc4e0de984fe22a574efd54c22300f633065f636",
     "apps/jetbridge_control/jetbridge_control/control/doctype/outbox/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "apps/jetbridge_control/jetbridge_control/control/doctype/outbox/outbox.json": "5dba430fc08b0b9867bae078d0bd928b8b8a07ecc215e33ae358e70435f8bff3",
+    "apps/jetbridge_control/jetbridge_control/control/doctype/outbox/outbox.json": "a636beecbfdfec95da9dace14c7c527a335ad520990552afc7d08377cc7931b4",
     "apps/jetbridge_control/jetbridge_control/control/doctype/outbox/outbox.py": "60357e92b5961264ccb441dda663b577f48da53727383579605e362a21af73f5",
     "apps/jetbridge_control/jetbridge_control/control/doctype/project/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "apps/jetbridge_control/jetbridge_control/control/doctype/project/project.json": "426a73e4182704765a38d8d36affdffee993106e61873aa51114e8a1b06992cf",
     "apps/jetbridge_control/jetbridge_control/control/doctype/project/project.py": "ddfd3467e47a75c358fee5ffc702542ebb4aa562b7b1d14ba901fdf85e4d2e69",
     "apps/jetbridge_control/jetbridge_control/control/doctype/room/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "apps/jetbridge_control/jetbridge_control/control/doctype/room/room.json": "b0303541ff7bd452fc0cf9c1820ad31b5b66b2cedbab4ec7ae062939092e0f4d",
+    "apps/jetbridge_control/jetbridge_control/control/doctype/room/room.json": "471737ae635666b42797a4a2f3631f9e58a70222d36914636dbdb2650b2e7769",
     "apps/jetbridge_control/jetbridge_control/control/doctype/room/room.py": "4b9093217152ea2278a83d28d0b3eec872d0bf4fb814d440e4760e55d7c182c9",
     "apps/jetbridge_control/jetbridge_control/control/doctype/session/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "apps/jetbridge_control/jetbridge_control/control/doctype/session/session.json": "722193aff2dcf5daca5dce4e6f3f68d50726e5a03e6b6763e1c76bddf6e423f2",
@@ -59,12 +60,15 @@
     "apps/jetbridge_control/jetbridge_control/patches.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "apps/jetbridge_control/jetbridge_control/schema.py": "7aaf5a7a9705f99a0de1a5b2e8c8850b6fa1fbfbe8d7056cf8e7d3570a0e5be9",
     "apps/jetbridge_control/jetbridge_control/tests/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "apps/jetbridge_control/jetbridge_control/tests/test_authority_enforcement.py": "812d7a649c10718bb76a2456d13ae983d0c64df6752ee1e441ec84d54966f9ff",
     "apps/jetbridge_control/jetbridge_control/tests/test_transactions.py": "28d8a016b8e61e397f3ae37cdef5f3a17152b413d91705a8d0c0a43d9e0e7fb6",
     "apps/jetbridge_control/pyproject.toml": "e3068015ca63ad15c0b579170a7af72d003084e9572dc0ccf214a921e8a4f887",
     "docs/decisions/0001-phase-a-slice-1.md": "d0dbf483039a1afc9f1d3d33cda585db0fb1f7320492f32a085460d37c2cd294",
     "docs/decisions/0002-turn-public.md": "b3d4c8c31f88f8300ed637c8d972094bfcbf9a966d5cfd0a8f3fd8d76c6d75d1",
     "docs/decisions/0003-control-app-foundation.md": "5e357f8e67df5eeafef3d00b9011262c1855ed8ca1fc88502611f4af77dc6d94",
+    "docs/decisions/0004-phase-b-authority.md": "b75f087be9a4e141c3777923cc6fe4ff489280a5ad2975230c0a15ef9a49882c",
     "docs/direct-call-evidence.md": "ed151858071bdb26c6ce892b7c89eeae29e05fe3be7cf2753f0df6f7e2786737",
+    "docs/phase-b-evidence.md": "89f4b06c221c352f775c92aad1e2eb60d1a96abde7847fce7ff9ff67fc70bf28",
     "docs/turn-public-evidence.md": "ee28aa4eb39af508502aa27abd35a3d1de990f59a899b36786058fa4383b297f",
     "examples/two-person/backend.mjs": "36680674e3fb0c431fa8adb5f808d834589f2aee9b5b1ea8f0e8f7acff0a4594",
     "examples/two-person/index.html": "bd94fd56e4ea8f5ef78321b1bc8b35240ea87c318ef5acad48baae5332c9f8dc",
@@ -72,28 +76,38 @@
     "examples/two-person/package.json": "75be42e619cef376f8750c0461d088eb179afa55ae9248ff6251a27378979637",
     "examples/two-person/src/main.ts": "b2802851836a7149520288bfce41e146f7930b03487bf054b00d1730b4a3488d",
     "examples/two-person/tsconfig.json": "02520238450d098deae06d5891abed55132cd5dd0a226e8dca334cd6ddabbf70",
+    "native/coturn/0001-rest-allocation-expiry.patch": "66069acca6787623c69a10ddda6d1f8d7a53c50a8ab05e5377348b475d941b19",
+    "native/mediasoup/0001-native-deadlines.patch": "a214dafaa17a0e916c90ba171d83ecb70912b5a28d0523a6b81b12501fb8d9ed",
     "package.json": "efa2aa3adf05f0b6ac8127ee154f646b77971338cb84e2e15b4217e922fbcbc3",
     "packages/sdk-core/package.json": "0d2f4f0b3354f8ee35be3871a3b98ac2743fdd240365ab15124c3f7c15979752",
     "packages/sdk-core/src/index.ts": "d655dea29b5307676b925d3f9554f327b800728ee9cbf1c247239fc0c3521d52",
     "packages/sdk-core/tsconfig.json": "7150db1e2d72268fef3525ea5e8d34a8c2c5e230de1e6e711b187258d6128bdb",
     "packages/server/package.json": "4d41c99e0fc84643592aa61f15cc00c10ee70d67afc844ff178cf6feba105ab9",
     "packages/server/src/auth.ts": "00e6a6a09e2b80329aed08a0bcc065ce347af72d0eb9aa48c4558b5bbd5fd411",
-    "packages/server/src/index.ts": "96c5290cf53b6c211a89d361e7be29299eeca7738b876d27a476bab5b6170abd",
+    "packages/server/src/authority/fencing.ts": "2cb396898fc4effe4ee1291f084921e6d734e16225c25035400e1f5096836268",
+    "packages/server/src/authority/native.ts": "e97fb451e527fa084908a7724323b5ca045f1bb67c905a7243325844b63b0ff0",
+    "packages/server/src/index.ts": "506ca87fa5f743d19920d6c2ae64311d0831fecf9f945d2af77beb0f1b5795af",
     "packages/server/src/store.ts": "4d80ee4da54562e867950607d7270cd33c8885afd5aabab6cb035e74f3d6a1a3",
     "packages/server/src/turn.ts": "78173d67f69d3605c4dea53efb87beeb8e69c7dfb00032208359dd9c4559df0f",
     "packages/server/tsconfig.json": "7150db1e2d72268fef3525ea5e8d34a8c2c5e230de1e6e711b187258d6128bdb",
     "playwright.config.ts": "71ceaa34fb1dfd53354175ea454a60c566e97b08457aee837e0d633c69169ffe",
-    "scripts/build-coturn.sh": "46d2e7469b2913c47480d1a204718065d3c1829eb4e72d21302471f23173e9dc",
+    "scripts/build-coturn.sh": "af912542b331b3a00843a90eefa36e21a50d893e6af439c8643e41bdd5a34b19",
+    "scripts/build-mediasoup.sh": "83c683bb3e648d2648bc71a8f6883e5f1006b67ffe0e532bdc72cc7f040e33c4",
     "scripts/check-ports.mjs": "49a789c6b13096e8f7b7129ec1ef6f744a020f94697dfb4a1c149be1a897d979",
     "scripts/configure-turn.mjs": "9672d67b8c2b0bdc72f4ea0f94da7c849dbddd27d976dfac938ff3d8df79d682",
     "scripts/control-bench.sh": "8daa4995cb91a62161ca58c04816de3afd1fed1843b66c234095a59a2ddae136",
     "scripts/control-requirements.lock": "06b93a39bc233038581457e97494d949b46194ba799cb76d91170323dde11c6d",
     "scripts/dev.sh": "a53253a60aac29726c9949412db091f84320a2fba74ffb6124c932c030636890",
-    "scripts/install.sh": "f4bba8eeaa75523ad8afb83e5646097e5b4c9c0ba19f71f25ed050a14c38ea59",
-    "scripts/manifest.mjs": "daa5ec19fa3a7a9529317603a7ea07a129f9e27af515e2a8781c5ad72e5a6032",
+    "scripts/install.sh": "014aa61e658fcaded33e726cb6bbd7fdbe5d76650a82efc73f33e577ca2a4527",
+    "scripts/manifest.mjs": "593f9b25aeb2eeb6361560afc1ac0f461ca50d4dd11318cb018d3f4675e78c9f",
     "scripts/probe-turn.py": "9a9e4a1af6ea62e6fbd94fa6cc1a8e6ba91c85551a92e678125b036302a2ae22",
     "scripts/turn-sources.json": "ccda782bc2efe4da9ad449910bf3baf0dc97fc614b1ad346d0c4712bc9394879",
     "tests/auth.test.ts": "f996a04b24cff9132729b0a319ebb16a38310b0d6e368e98d179c79d764c5839",
+    "tests/authority-fencing.test.ts": "47bb987584a47786cbcc6a55f0e58d657c894913120b376f8c8b166412c8f42a",
+    "tests/authority-native.test.ts": "09ea86281ca9c923edfb68a100db8a43c372829ab58c434607fffe8db726ba92",
+    "tests/authority-turn.py": "b5a1c14052eb4179f42b7e06196d106bfcb13af964fa58523f0e59b5647c7b43",
+    "tests/authority.test.ts": "148cd5cf44a7e8c9b2777f374b0b9cb3a712265559d27b08ac3ca383fb836472",
+    "tests/browser/authority-fault.spec.ts": "9877896568850994aa2d6471bac0008701d6031a781a851010f8834bd36eb4ab",
     "tests/browser/media.spec.ts": "a7157dd78bc5f91a2e7e2539e49d8a303695606a750a87495076de3a246c48b4",
     "tests/external/probe.mjs": "c116903fae3255f74ee5c4af3ce841b85e3533c0969b8f93de81f693024bd4a1",
     "tests/import.test.ts": "c04505677a179209ad50ba76e4faced3abc7bae2ff84fa5e5e115424b7d2cc12",
@@ -205,8 +219,10 @@
   "artifacts": {
     "coturn": {
       "version": "4.18.0",
-      "sha256": "f25edc4abfc61b4099a3bb384cb030465c78ca76e9b1d630fab16157699f1227",
-      "patches": []
+      "sha256": "e983fc78bf5bd9d0601cf66b8d6e852d7ea21185dc3d8bffe8263dbf7d9c5abc",
+      "patches": [
+        "native/coturn/0001-rest-allocation-expiry.patch"
+      ]
     },
     "sdk": {
       "path": "artifacts/jetbridge-sdk-core-0.1.0.tgz",
@@ -214,12 +230,15 @@
     },
     "worker": {
       "version": "3.19.19",
-      "patches": [],
-      "sha256": "84b34fb4bbf417c1132f03ceff6693bceebcc62d726c0744ec4c4ae2818986a2"
+      "license": "ISC",
+      "patches": [
+        "native/mediasoup/0001-native-deadlines.patch"
+      ],
+      "sha256": "3ec057763e6fa2a08718fa95cebabdedbcbe5e44174da208e6d92485d49f8d4c"
     }
   },
   "limits": [
     "development only; real external media qualification pending",
-    "no Datum, native expiry, fencing, E2EE or production qualification"
+    "no Datum, real Atlas fencing, E2EE or production qualification"
   ]
 }

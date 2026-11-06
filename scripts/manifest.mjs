@@ -12,13 +12,13 @@ function walk(path) {
     else files.push(p);
   }
 }
-for (const dir of ["packages", "examples", "tests", "apps"]) walk(dir);
+for (const dir of ["packages", "examples", "tests", "apps", "native"]) walk(dir);
 files.push(
   "scripts/dev.sh", "scripts/control-bench.sh", "scripts/control-requirements.lock",
-  "docs/decisions/0003-control-app-foundation.md",
+  "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md",
   "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/probe-turn.py",
   "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
-  "scripts/install.sh",
+  "scripts/install.sh", "scripts/build-mediasoup.sh",
   "scripts/manifest.mjs",
   ".node-version",
   "README.md",
@@ -46,7 +46,7 @@ const vite = JSON.parse(
 );
 dependencies.vite = { version: vite.version, license: vite.license };
 const manifest = {
-  release: "0.1.0-control-foundation",
+  release: "0.1.0-phase-b-authority",
   productionReady: false,
   suiteReference: {
     revision: "39940b786092554e9632c1391d1e0636c0ef77d8",
@@ -87,20 +87,21 @@ const manifest = {
   dependencies,
   nativeSources: JSON.parse(readFileSync("scripts/turn-sources.json")),
   artifacts: {
-    ...(existsSync(".dev/turn/bin/turnserver") ? { coturn: { version: "4.18.0", sha256: sha(".dev/turn/bin/turnserver"), patches: [] } } : {}),
+    ...(existsSync(".dev/turn/bin/turnserver") ? { coturn: { version: "4.18.0", sha256: sha(".dev/turn/bin/turnserver"), patches: ["native/coturn/0001-rest-allocation-expiry.patch"] } } : {}),
     sdk: {
       path: "artifacts/jetbridge-sdk-core-0.1.0.tgz",
       sha256: sha("artifacts/jetbridge-sdk-core-0.1.0.tgz"),
     },
     worker: {
       version: "3.19.19",
-      patches: [],
+      license: "ISC",
+      patches: ["native/mediasoup/0001-native-deadlines.patch"],
       sha256: sha("node_modules/mediasoup/worker/out/Release/mediasoup-worker"),
     },
   },
   limits: [
     "development only; real external media qualification pending",
-    "no Datum, native expiry, fencing, E2EE or production qualification",
+    "no Datum, real Atlas fencing, E2EE or production qualification",
   ],
 };
 writeFileSync(
