@@ -1,9 +1,10 @@
+import { repoRoot } from './paths.js';
 // Gateway adapter only. Durable policy and identities belong to the control app.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AuthError } from "./auth.js";
 export function openStore() {
-  const dir = process.env.JETBRIDGE_DATA_DIR ?? resolve('.dev/data');
+  const dir = process.env.JETBRIDGE_DATA_DIR ?? resolve(repoRoot,'.dev/data');
   const fleet = readFileSync(resolve(dir, 'fleet-secret'), 'utf8').trim();
   return {
     async call<T = any>(method: string, body: unknown): Promise<T> {

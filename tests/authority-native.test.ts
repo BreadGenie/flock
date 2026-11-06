@@ -12,3 +12,15 @@ test('native deadline cannot be revived by a delayed channel renewal',async()=>{
   await assert.rejects(deadlines(t,bootMs()+1000,bootMs()+1000),/jetbridge_deadline_expired/);
  }finally{worker.close();}
 });
+test('native verification and gateway startup are independent of cwd',async()=>{
+ const {spawn}=await import('node:child_process');
+ const entry=new URL('../packages/server/dist/index.js',import.meta.url);
+ const child=spawn(process.execPath,[entry.pathname],{cwd:'/var/tmp',env:{...process.env,SERVER_PORT:'7894',RTC_PORT:'50096'},stdio:['ignore','pipe','pipe']});
+ try {
+  await new Promise<void>((resolve,reject)=>{
+   let error='';child.stderr.on('data',s=>error+=s);
+   child.stdout.on('data',s=>{if(s.toString().includes('signaling ready'))resolve();});
+   child.once('exit',()=>reject(new Error(error)));
+  });
+ } finally {if(child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill('SIGTERM');await exited;}}
+});

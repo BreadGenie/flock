@@ -1,3 +1,4 @@
+import { repoRoot } from '../paths.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -11,14 +12,14 @@ const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').sl
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,19);
 // Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
 export function metering(store:{call:(method:string,body:any)=>Promise<any>},instance:string) {
- const dir=process.env.JETBRIDGE_DATA_DIR??resolve('.dev/data');
+ const dir=process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data');
  const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`));
  spool.recover();
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
  const boot=randomUUID(); let flight:Promise<void>|undefined; let offset=0,inode=0,partial='';
- const log=resolve('.dev/turn.log');
- const config=readFileSync(resolve('.dev/turnserver.conf'),'utf8');
+ const log=resolve(repoRoot,'.dev/turn.log');
+ const config=readFileSync(resolve(repoRoot,'.dev/turnserver.conf'),'utf8');
  const minPort=Number(config.match(/^min-port=(\d+)/m)?.[1]??50200);
  const maxPort=Number(config.match(/^max-port=(\d+)/m)?.[1]??50400);
  function logs() {

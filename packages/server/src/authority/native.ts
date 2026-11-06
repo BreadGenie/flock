@@ -1,3 +1,4 @@
+import { repoRoot } from '../paths.js';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
@@ -10,7 +11,7 @@ const fbs = require(resolve(library,'fbs/request.js'));
 export const bootMs = () => Math.floor(Number(readFileSync('/proc/uptime','utf8').split(' ')[0])*1000);
 export function verifyNative() {
   const path = resolve(library,'../../worker/out/Release/mediasoup-worker');
-  const expected = readFileSync('.dev/native-worker.sha256','utf8').split(' ')[0];
+  const expected = readFileSync(resolve(repoRoot,'.dev/native-worker.sha256'),'utf8').split(' ')[0];
   if (createHash('sha256').update(readFileSync(path)).digest('hex') !== expected) throw new Error('Build pinned native deadlines with scripts/build-mediasoup.sh');
 }
 export async function deadlines(transport: any, authority: number, lease: number) {
