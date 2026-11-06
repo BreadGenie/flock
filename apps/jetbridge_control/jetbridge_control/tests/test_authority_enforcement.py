@@ -79,3 +79,45 @@ def test_expired_owner_takeover_waits_for_clock_skew_margin(monkeypatch):
     assert frappe.db.get_value('Execution Assignment',identity,'status')=='retired'
     with pytest.raises(ControlError,match='generation_retired'):
         lease({**request,'generation':'owner'})
+
+
+@pytest.mark.parametrize('zone', ['America/Los_Angeles', 'Asia/Kolkata'])
+def test_authority_deadlines_are_utc_on_non_utc_hosts(monkeypatch, zone):
+    from datetime import datetime, timezone
+    from jetbridge_control.authority import enforcement, grants
+    prior = os.environ.get('TZ')
+    clock = [time.time()]
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(clock[0], tz)
+    try:
+        monkeypatch.setenv('TZ', zone)
+        time.tzset()
+        monkeypatch.setattr(enforcement.time, 'time', lambda: clock[0])
+        monkeypatch.setattr(enforcement, 'datetime', Clock)
+        monkeypatch.setattr(grants, 'datetime', Clock)
+        p,c=setup()  # Activation must accept the freshly stored UTC deadlines.
+        owner=dict(project=p,session=c['session'],generation='owner',node_id='node',worker_id='worker')
+        clock[0]+=30
+        assert lease(owner)['expires_at']==clock[0]+60
+        fresh=issue(p,dict(room='room',subject='alice',ttl=60))
+        assert consume(dict(token=fresh['token'],project=p,room='room',protocol=1,
+                            renew_connection=c['connection']))['connection']==c['connection']
+        replacement={**owner,'generation':'replacement','worker_id':'new-worker'}
+        clock[0]+=64.9
+        with pytest.raises(ControlError,match='replacement_unavailable'): lease(replacement)
+        clock[0]+=.2
+        assert lease(replacement)['generation']=='replacement'
+        with pytest.raises(ControlError,match='generation_retired'): lease(owner)
+        renewal=issue(p,dict(room='room',subject='alice'))
+        with pytest.raises(ControlError,match='authority_expired'):
+            consume(dict(token=renewal['token'],project=p,room='room',protocol=1,renew_connection=c['connection']))
+        short=issue(p,dict(room='room',subject='bob',ttl=1))
+        clock[0]+=2
+        with pytest.raises(ControlError,match='grant_expired'):
+            consume(dict(token=short['token'],project=p,room='room',protocol=1))
+    finally:
+        if prior is None: os.environ.pop('TZ', None)
+        else: os.environ['TZ']=prior
+        time.tzset()

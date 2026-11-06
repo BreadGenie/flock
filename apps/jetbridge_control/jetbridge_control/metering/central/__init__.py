@@ -2,7 +2,7 @@
 Transport injection keeps enrollment and publication explicit; never enabled by gateway.
 """
 import json
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 from urllib.request import Request, urlopen
 
 PREFIX='/api/method/central.billing.api.billing_api.'
@@ -28,7 +28,14 @@ class Central:
 
     def report(self,payload):
         if set(payload)!={'service','quantity','cluster','sequence','period'}: raise ValueError('Central report contract')
-        if Decimal(str(payload['quantity']))<0: raise ValueError('negative usage')
+        try: quantity=Decimal(str(payload['quantity']))
+        except InvalidOperation: raise ValueError('invalid quantity')
+        # Central converts through binary64 before decimal(21,9) storage.
+        # Reject values whose float conversion crosses the cumulative ceiling.
+        if not quantity.is_finite() or quantity<0 or quantity>=Decimal('1000000000000') or float(quantity)>=1e12:
+            raise ValueError('quantity outside Central storage')
+        if type(payload['sequence']) is not int or not -2147483648<=payload['sequence']<=2147483647:
+            raise ValueError('sequence outside Central storage')
         try:
             result=self.request('POST',PREFIX+'report_usage',self.headers,payload)
             return dict(state='recorded' if result.get('recorded') else 'unrecorded',receipt=result)

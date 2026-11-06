@@ -6,6 +6,7 @@ import secrets
 import sys
 from pathlib import Path
 from uuid import uuid4
+from decimal import Decimal
 
 import frappe
 from jetbridge_control.metering.central import Central, PREFIX
@@ -30,7 +31,7 @@ try:
         path.chmod(0o600)
         frappe.db.commit()
     elif action == 'quantity':
-        rows = frappe.get_all('Usage Ledger Entry', filters=dict(project=project), pluck='quantity')
+        rows = frappe.get_all('Usage Ledger Entry', filters=dict(project=project,unit='inner_transport_octets'), pluck='quantity')
         print(sum(int(q) for q in rows))
     elif action == 'publish':
         period = frappe.utils.nowdate()[:7]
@@ -43,50 +44,53 @@ try:
         config = json.loads((ROOT / '.dev/data/central-local.json').read_text())
         adapter = Central.http(config['url'], config['token'])
         results = {}
-        for mode in ('Authoritative', 'Incremental'):
-            service = 'Jetbridge ' + mode + ' Octets'
-            payload = dict(service=service, quantity=seal['quantity'], cluster=None, sequence=7, period=period)
+        for family in ('Authoritative GB','Incremental GB','Authoritative Minutes','Incremental Minutes'):
+            mode,unit=family.split()
+            quantity=Decimal(seal['commercial_units']['outbound_gb' if unit=='GB' else 'connection_minutes']).quantize(Decimal('0.000000001'))
+            assert quantity>0
+            service = 'Jetbridge ' + family
+            payload = dict(service=service, quantity=str(quantity), cluster=None, sequence=7, period=period)
             # Dedicated Project's seal is a delta for Incremental. For Authoritative
             # use this local service's running period total across repeated flow runs.
             frappe.init(site='central.jetbridge.localhost'); frappe.connect()
-            subject = config['subscriptions'][mode]['service_subject']
+            subject = config['subscriptions'][family]['service_subject']
             def total():
                 rows = frappe.get_all('Usage Rollup', filters=dict(resource_id=subject, period_start=period+'-01'), fields=['quantity','sequence'])
                 return rows[0] if rows else frappe._dict(quantity=0, sequence=0)
             before = total()
-            baseline = int(before.quantity)
+            baseline = Decimal(str(before.quantity))
             payload['sequence'] = int(before.sequence) + 1
-            if mode == 'Authoritative': payload['quantity'] = str(baseline + int(seal['quantity']))
+            if mode == 'Authoritative': payload['quantity'] = str(baseline + quantity)
             frappe.destroy()
             def used():
-                return int(adapter.request('GET', PREFIX+'check_service_allowance', adapter.headers, dict(service=service))['used'])
-            expected_first = baseline + int(seal['quantity'])
+                return Decimal(str(adapter.request('GET', PREFIX+'check_service_allowance', adapter.headers, dict(service=service))['used']))
+            expected_first = baseline + quantity
             assert adapter.report(payload)['state'] == 'recorded'
-            assert used() == expected_first
+            assert abs(used()-expected_first)<=Decimal('0.000000001')
             assert adapter.report(payload)['state'] == 'recorded'
-            assert used() == expected_first
+            assert abs(used()-expected_first)<=Decimal('0.000000001')
             # Send a NEW report, consume the real committed response, then lose it
             # at the transport boundary. Retry the identical payload.
             lost = {**payload, 'sequence':payload['sequence']+1}
-            if mode == 'Authoritative': lost['quantity'] = str(int(payload['quantity']) + int(seal['quantity']))
+            if mode == 'Authoritative': lost['quantity'] = str(Decimal(payload['quantity']) + quantity)
             def lose_response(*args):
                 adapter.request(*args)
                 raise TimeoutError('simulated loss after successful HTTP response')
             assert Central(lose_response, config['token']).report(lost)['state'] == 'unknown'
-            assert used() == baseline + 2 * int(seal['quantity'])
+            assert abs(used()-(baseline+2*quantity))<=Decimal('0.000000001')
             assert adapter.report(lost)['state'] == 'recorded'
-            assert used() == baseline + 2 * int(seal['quantity'])
+            assert abs(used()-(baseline+2*quantity))<=Decimal('0.000000001')
             frappe.init(site='central.jetbridge.localhost'); frappe.connect()
             after = total()
-            expected = baseline + 2 * int(seal['quantity'])
-            assert int(after.quantity) == expected, (after, expected)
-            results[mode] = dict(baseline=baseline, first=expected_first, duplicate=expected_first, after=int(after.quantity), expected=expected,
+            expected = baseline + 2 * quantity
+            assert Decimal(str(after.quantity)) == expected, (after, expected)
+            results[family] = dict(baseline=baseline, first=expected_first, duplicate=expected_first, after=Decimal(str(after.quantity)), expected=expected,
                                  first_and_duplicate='recorded', lost='unknown', retry='recorded', sequence=after.sequence)
             frappe.destroy()
         evidence = dict(project=project, revision=first, seal=seal, results=results)
         path = ROOT / f'.dev/data/central-flow-{project}.json'
-        path.write_text(json.dumps(evidence, indent=2)+'\n')
-        print(json.dumps(evidence))
+        path.write_text(json.dumps(evidence, indent=2,default=str)+'\n')
+        print(json.dumps(evidence,default=str))
     else:
         raise ValueError(action)
 finally:

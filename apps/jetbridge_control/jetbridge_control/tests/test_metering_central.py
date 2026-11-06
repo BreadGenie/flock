@@ -85,3 +85,15 @@ def test_rollup_uses_central_float_conversion_and_nine_decimal_storage():
     p=dict(service='octets',quantity='0.123456789123',cluster=None,sequence=4,period='2025-02')
     assert c.report(p)['state']=='recorded'
     assert fake.quantity==0.123456789
+
+@pytest.mark.parametrize('quantity',['NaN','Infinity','-Infinity','garbage','-1','1000000000000'])
+def test_adapter_rejects_quantities_outside_finite_central_storage(quantity):
+    c=Central(lambda *args: (_ for _ in ()).throw(AssertionError('invalid input reached Central')),'test-pilot')
+    with pytest.raises(ValueError):
+        c.report(dict(service='GB',quantity=quantity,cluster=None,sequence=1,period='2026-11'))
+
+@pytest.mark.parametrize('sequence',[-2147483649,2147483648,1.5,True])
+def test_adapter_rejects_sequence_outside_central_storage(sequence):
+    c=Central(lambda *args: (_ for _ in ()).throw(AssertionError('invalid sequence reached Central')),'test-pilot')
+    with pytest.raises(ValueError):
+        c.report(dict(service='Minutes',quantity='1',cluster=None,sequence=sequence,period='2026-11'))

@@ -55,7 +55,7 @@ def issue(project, b):
                       subject=subject, endpoint=endpoint, actions=actions, session=sid,
                       incarnation=1, connection=connection, jti=jti, exp=int(time.time())+ttl)
         insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
-               session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp']),
+               session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         return dict(token=token, project=project, room=room, protocol=1)
     return execute(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='issue_grant', payload=b), b.get('expected_resource_version'), apply)

@@ -80,3 +80,14 @@ test('active source capacity permits existing checkpoints and releases a finishe
   spool.finish('one');assert.equal(spool.append({...sample,source_id:'two'}).sequence,'1');
  } finally {spool.close();rmSync(dir,{recursive:true,force:true});}
 });
+test('finished cursor custody is bounded without reopening an old cumulative source',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev','spool-cursor-'));
+ let spool=new Spool(join(dir,'spool.sqlite'),100,{maxCursors:1});
+ const sample={project:'p',source_id:'one',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ try {
+  spool.append(sample);spool.finish('one');await spool.flush(async()=>({accepted:true}));
+  spool.close();spool=new Spool(join(dir,'spool.sqlite'),100,{maxCursors:1});
+  assert.throws(()=>spool.append({...sample,source_id:'two'}),/metering_cursor_full/);
+  assert.equal(spool.append(sample).sequence,'3');
+ } finally {spool.close();rmSync(dir,{recursive:true,force:true});}
+});

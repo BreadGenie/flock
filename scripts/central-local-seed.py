@@ -28,11 +28,19 @@ try:
         if not frappe.db.exists('Plan', plan):
             _make_metered_family('Jetbridge ' + mode, 'Jetbridge ' + mode + ' Octets', plan,
                                  reporting_mode=mode, rate=0.000000003)
+    for unit in ('GB','Minutes'):
+        for mode in ('Authoritative','Incremental'):
+            plan='jetbridge-'+mode.lower()+'-'+unit.lower()
+            if not frappe.db.exists('Plan',plan):
+                _make_metered_family('Jetbridge '+mode+' '+unit,'Jetbridge '+mode+' '+unit,plan,reporting_mode=mode,rate=1)
     token = PilotCredential.mint(team, 'jetbridge-local-service')
     frappe.local.pilot_credential = frappe._dict(team=team)
     subscriptions = {}
     for mode in ('Authoritative', 'Incremental'):
         subscriptions[mode] = inspect.unwrap(billing_api.subscribe_service)(plan='jetbridge-' + mode.lower())
+    for unit in ('GB','Minutes'):
+        for mode in ('Authoritative','Incremental'):
+            subscriptions[mode+' '+unit]=inspect.unwrap(billing_api.subscribe_service)(plan='jetbridge-'+mode.lower()+'-'+unit.lower())
     frappe.db.commit()
     path = ROOT / '.dev/data/central-local.json'
     path.write_text(json.dumps(dict(url='http://central.jetbridge.localhost:8021', host=SITE, token=token,

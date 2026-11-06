@@ -208,6 +208,15 @@ export class Call {
       throw e;
     }
   }
+  /** Refresh ICE credentials on established transports without a new connection. */
+  async restartIce() {
+    if (this.state !== 'joined') throw new JetbridgeError('invalid_state','Join before restarting ICE');
+    for (const transport of [this.send,this.recv]) {
+      if (!transport || transport.closed) continue;
+      const iceParameters = await this.request('restartIce',{transportId:transport.id});
+      await transport.restartIce({iceParameters});
+    }
+  }
   async selectedCandidates() {
     const result = [];
     for (const transport of [this.send, this.recv]) {
