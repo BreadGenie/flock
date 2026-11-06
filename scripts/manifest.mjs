@@ -24,6 +24,8 @@ files.push(
   ".node-version",
   "README.md",
   "docs/direct-call-evidence.md",
+  "docs/decisions/0008-framework-sdks.md", "docs/phase-d-evidence.md", "scripts/framework-examples.mjs",
+  ".scratch/phase-d/issues/01-meet-parity.md", ".scratch/phase-d/issues/02-release-qualification.md",
   "package.json",
   "yarn.lock",
   "tsconfig.json",
@@ -38,6 +40,7 @@ for (const name of [
   "typescript",
   "tsx",
   "@playwright/test",
+  "react", "react-dom", "vue", "@vue/server-renderer",
 ]) {
   const p = JSON.parse(readFileSync(`node_modules/${name}/package.json`));
   dependencies[name] = { version: p.version, license: p.license };
@@ -47,7 +50,7 @@ const vite = JSON.parse(
 );
 dependencies.vite = { version: vite.version, license: vite.license };
 const manifest = {
-  release: "0.1.0-phase-c-metering",
+  release: "0.1.0-phase-d-frameworks",
   productionReady: false,
   suiteReference: {
     revision: "39940b786092554e9632c1391d1e0636c0ef77d8",
@@ -98,6 +101,8 @@ const manifest = {
     requiredCapabilities: ["direct-udp", "audio-opus", "video-vp8", "turn-rest", "forced-relay"],
     predecessor: null,
   },
+  frameworkQualification: { react: "19.3.1", vue: "3.5.45", consumers: ["examples/react-meeting", "examples/vue-meeting"], media: "local direct UDP; synthetic audio/video/screen; Chromium only", ssr: "installed tarballs; production guarded effects plus development rendering", predecessor: null, fullMeetParity: false },
+  clientPackages: Object.fromEntries(["sdk-core","react","vue","react-ui","vue-ui"].map(name=>["@jetbridge/"+name,{version:"0.1.0",path:"artifacts/jetbridge-"+name+"-0.1.0.tgz",sha256:sha("artifacts/jetbridge-"+name+"-0.1.0.tgz")} ])),
   dependencies,
   nativeSources: JSON.parse(readFileSync("scripts/turn-sources.json")),
   artifacts: {

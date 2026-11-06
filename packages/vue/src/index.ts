@@ -1,0 +1,68 @@
+import {
+  inject,
+  provide,
+  shallowRef,
+  onMounted,
+  onUnmounted,
+  onScopeDispose,
+  watch,
+  type InjectionKey,
+  type Plugin,
+  type Ref,
+} from "vue";
+import { MeetingSession, attachTrack } from "@jetbridge/sdk-core";
+export { MeetingSession } from "@jetbridge/sdk-core";
+export type {
+  MeetingSnapshot,
+  Participant,
+  RemoteTrack,
+} from "@jetbridge/sdk-core";
+const key: InjectionKey<MeetingSession> = Symbol("jetbridge");
+/** Install once per app; app.unmount owns leave. No browser work during installation. */
+export function createMeetingPlugin(session = new MeetingSession()): Plugin {
+  return {
+    install(app) {
+      app.provide(key, session);
+      app.onUnmount(() => {
+        void session.leave().catch(session.reportError);
+      });
+    },
+  };
+}
+export function provideMeeting(session = new MeetingSession()) {
+  provide(key, session);
+  onUnmounted(() => {
+    void session.leave().catch(session.reportError);
+  });
+  return session;
+}
+export function useMeeting() {
+  const session = inject(key);
+  if (!session) throw new Error("Meeting plugin or provideMeeting is required");
+  const snapshot = shallowRef(session.getSnapshot());
+  const stop = session.subscribe(
+    () => (snapshot.value = session.getSnapshot()),
+  );
+  onScopeDispose(stop);
+  return { session, snapshot };
+}
+export function useTrack(
+  element: Ref<HTMLMediaElement | null>,
+  track: Ref<MediaStreamTrack | undefined>,
+) {
+  const { session } = useMeeting();
+  let detach: (() => void) | undefined;
+  onMounted(() => {
+    const stop = watch(
+      [element, track],
+      () => {
+        detach?.();
+        if (element.value && track.value)
+          detach = attachTrack(element.value, track.value, session.reportError);
+      },
+      { immediate: true },
+    );
+    onScopeDispose(stop);
+  });
+  onUnmounted(() => detach?.());
+}

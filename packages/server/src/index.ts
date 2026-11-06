@@ -52,8 +52,11 @@ export async function start(
   const send = (ws: WebSocket, message: unknown) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
   };
+  const participants = (room: Room) => [...room.peers].map(p=>({connection:p.grant.connection,subject:p.grant.subject}));
+  const notifyParticipants = (room:Room) => {for(const p of room.peers)send(p.ws,{event:"participants",data:participants(room).map(item=>({...item,local:item.connection===p.grant.connection}))})};
   function cleanup(peer: Peer, room: Room, preserve = false) {
     if (!room.peers.delete(peer)) return;
+    notifyParticipants(room);
     void store.call("release-connection", { project: peer.grant.project, connection: peer.grant.connection }).catch((e) => console.error("Connection release pending", e.code));
     clearTimeout(peer.timer);
     for (const p of peer.producers.values()) {
@@ -261,6 +264,7 @@ export async function start(
                   consumers: new Map(),
                 };
                 room.peers.add(peer);
+                notifyParticipants(room);
                 clearTimeout(authDeadline);
                 peer.timer = setTimeout(
                   () => {
@@ -270,14 +274,16 @@ export async function start(
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
                 result = {
+                  participants: participants(room).map(item=>({...item,local:item.connection===g.connection})),
                   iceServers: turnCredentials(g),
                   rtpCapabilities: room.router.rtpCapabilities,
                   producers: [...room.peers].flatMap((p) =>
                     p === peer
                       ? []
-                      : [...p.producers.values()].map((p) => ({
-                          id: p.id,
-                          kind: p.kind,
+                      : [...p.producers.values()].map((producer) => ({
+                          id: producer.id,
+                          kind: producer.kind,
+                          connection: p.grant.connection,
                         })),
                   ),
                   protocol: 1,
@@ -385,7 +391,7 @@ export async function start(
                     if (other !== peer)
                       send(other.ws, {
                         event: "producer",
-                        data: { id: p.id, kind: p.kind },
+                        data: { id: p.id, kind: p.kind, connection: peer.grant.connection },
                       });
                   result = { id: p.id };
                   break;

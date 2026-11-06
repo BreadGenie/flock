@@ -7,18 +7,26 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc -p packages/server && tsc -p packages/sdk-core",
+    "build": "tsc -p packages/server && tsc -p packages/sdk-core && tsc -p packages/react && tsc -p packages/vue && tsc -p packages/react-ui && tsc -p packages/vue-ui && node scripts/copy-ui-css.mjs",
     "pack:sdk": "npm pack ./packages/sdk-core --pack-destination artifacts",
     "setup": "yarn build && yarn pack:sdk && npm --prefix examples/two-person ci && npm --prefix examples/two-person run build",
     "test": "tsx --test tests/*.test.ts",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "test:packages": "node scripts/framework-examples.mjs && tsx --test tests/session.test.ts tests/framework*.test.ts"
   },
   "devDependencies": {
     "typescript": "5.9.3",
     "tsx": "4.20.6",
     "@types/node": "24.10.0",
     "@types/ws": "8.18.1",
-    "@playwright/test": "1.58.2"
+    "@playwright/test": "1.58.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-test-renderer": "19.3.1",
+    "vue": "3.5.45",
+    "@vue/server-renderer": "3.5.45",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3"
   },
   "type": "module",
   "engines": {

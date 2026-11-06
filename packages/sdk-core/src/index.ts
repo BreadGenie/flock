@@ -41,7 +41,8 @@ export class Call {
     turnTransport?: "udp" | "tcp" | "tls";
   } = {}) {}
   state: State = "idle";
-  onTrack?: (track: MediaStreamTrack, producerId: string) => void;
+  onParticipants?: (participants: import("./session.js").Participant[]) => void;
+  onTrack?: (track: MediaStreamTrack, producerId: string, connection?: string) => void;
   onTrackClosed?: (producerId: string) => void;
   onError?: (error: Error) => void;
   onStateChange?: (state: State) => void;
@@ -61,7 +62,7 @@ export class Call {
   private publications = new Map<Source, types.Producer>();
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
-  private buffered: { id: string }[] = [];
+  private buffered: { id: string; connection?: string }[] = [];
   private change(state: State) {
     this.state = state;
     this.onStateChange?.(state);
@@ -90,7 +91,9 @@ export class Call {
         else p.resolve(m.result);
       } else if (m.event === "producer") {
         if (!this.recv) this.buffered.push(m.data);
-        else this.subscribe(m.data.id);
+        else this.subscribe(m.data.id,m.data.connection);
+      } else if (m.event === "participants") {
+        this.onParticipants?.(m.data);
       } else if (m.event === "producerClosed") {
         this.consumers.get(m.data.id)?.close();
         this.consumers.delete(m.data.id);
@@ -198,9 +201,10 @@ export class Call {
           rtpParameters,
         }).then(ok, fail);
       });
+      this.onParticipants?.(joined.participants ?? []);
       this.change("joined");
       for (const p of [...joined.producers, ...this.buffered])
-        this.subscribe(p.id);
+        this.subscribe(p.id,p.connection);
       this.buffered = [];
       await this.subscriptions;
     } catch (e) {
@@ -230,7 +234,7 @@ export class Call {
     }
     return result;
   }
-  private subscribe(id: string) {
+  private subscribe(id: string, connection?: string) {
     this.subscriptions = this.subscriptions
       .then(async () => {
         if (this.consumers.has(id) || this.state !== "joined") return;
@@ -241,12 +245,12 @@ export class Call {
         });
         const consumer = await this.recv!.consume(options);
         this.consumers.set(id, consumer);
-        this.onTrack?.(consumer.track, id);
+        this.onTrack?.(consumer.track, id, connection);
         await this.request("resume", { consumerId: consumer.id });
       })
       .catch((e) => this.onError?.(e));
   }
-  async publish(source: Source): Promise<MediaStreamTrack> {
+  async publish(source: Source, deviceId?: string): Promise<MediaStreamTrack> {
     if (this.state !== "joined")
       throw new JetbridgeError("invalid_state", "Join before publishing");
     if (this.publications.has(source))
@@ -255,8 +259,8 @@ export class Call {
       source === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: true })
         : await navigator.mediaDevices.getUserMedia({
-            video: source === "camera",
-            audio: source === "mic",
+            video: source === "camera" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
+            audio: source === "mic" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
           });
     const track = stream.getTracks()[0];
     if (this.state !== "joined") {
@@ -289,6 +293,7 @@ export class Call {
     if (!p) return;
     this.publications.delete(source);
     p.close();
+    p.track?.dispatchEvent(new Event("ended"));
     await this.request("closeProducer", { producerId: p.id });
   }
   async inboundStats() {
@@ -332,3 +337,6 @@ export class Call {
     this.change("closed");
   }
 }
+
+export {MeetingSession, attachTrack} from "./session.js";
+export type {MeetingSnapshot, Participant, RemoteTrack, SessionCall} from "./session.js";
