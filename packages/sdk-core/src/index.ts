@@ -51,6 +51,105 @@ export class Call {
     };
   } = {}) {}
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
+  private serverEvidence: any;
+  private seenProducers = new Set<string>();
+  private serverPackets = new Map<string,number>();
+  private healthTimer?: ReturnType<typeof setTimeout>;
+  private healthEpoch = 0;
+  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; state:string}>();
+  private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
+  private healthEvents: {at:number;id:string;action:string}[] = [];
+  /** Per-path evidence, independent of signaling join state. */
+  mediaHealth() {return [...this.healthPaths].map(([id,p])=>({id,state:p.state,attempts:p.attempts,packets:p.packets}));}
+  private recordHealth(id:string, action:string) {
+    this.healthEvents.push({at:Date.now(),id,action});
+    if(this.healthEvents.length>60)this.healthEvents.shift();
+  }
+  private async boundedStats(media: {getStats():Promise<RTCStatsReport>}): Promise<any[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {return await Promise.race([media.getStats().then(r=>[...r.values()]),new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]);}
+    catch {return [];}
+    finally {clearTimeout(timer);}
+  }
+  private sourceActive(p:types.Producer): boolean {
+    const track=p.track;
+    if(!track || track.readyState!=="live" || !track.enabled || track.muted)return false;
+    if(p.kind!=="audio")return false; // Static video cannot establish source activity.
+    let meter=this.meters.get(p.id);
+    if(!meter){
+      const context=new AudioContext(),analyser=context.createAnalyser();
+      context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
+      meter={context,analyser,values:new Float32Array(analyser.fftSize)};this.meters.set(p.id,meter);
+    }
+    if(meter.context.state!=="running")return false;
+    meter.analyser.getFloatTimeDomainData(meter.values);
+    return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
+  }
+  private startHealth() {
+    clearTimeout(this.healthTimer);
+    const epoch=++this.healthEpoch, generation=this.generation;
+    const tick=async()=>{
+      if(epoch!==this.healthEpoch || generation!==this.generation || this.state!=="joined")return;
+      try {await this.sampleHealth(generation);} catch { /* unavailable is unknown */ }
+      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,1000);
+    };
+    this.healthTimer=setTimeout(tick,1000);
+  }
+  private async sampleHealth(generation:number) {
+    if(typeof document!=="undefined" && document.visibilityState==="hidden"){this.healthPaths.clear();return;}
+    let evidence:any;
+    try {evidence=await this.request("mediaEvidence");}catch{}
+    if(generation!==this.generation)return;
+    this.serverEvidence=evidence;
+    for(const [source,p] of this.publications){
+      const rows=await this.boundedStats(p);
+      if(generation!==this.generation)return;
+      const r=rows.find(r=>r.type==="outbound-rtp"&&!r.isRemote);
+      const active=this.sourceActive(p);
+      const ingress=evidence?.producers.find((v:any)=>v.id===p.id)?.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
+      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active);
+      if(!path || path.flat<3 || path.attempts>=3 || this.publications.get(source)!==p)continue;
+      path.flat=0;path.state="recovering";path.attempts++;
+      this.recordHealth(p.id,["replace_track","restart_send_ice","republish"][path.attempts-1]);
+      const track=p.track;
+      if(!track)continue;
+      if(path.attempts===1){
+        try {
+          await p.replaceTrack({track:null});
+          if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){track.stop();continue;}
+          await p.replaceTrack({track});
+        } catch(error) {
+          if(generation!==this.generation || this.publications.get(source)!==p)track.stop();
+          else if(!p.track)await p.replaceTrack({track});
+          throw error;
+        }
+      }else if(path.attempts===2 && this.send){
+        const send=this.send,iceParameters=await this.request("restartIce",{transportId:send.id});
+        if(generation===this.generation && this.send===send)await send.restartIce({iceParameters});
+      }else{
+        this.retained.set(source,track);this.publications.delete(source);p.close();
+        await this.request("closeProducer",{producerId:p.id});
+        if(generation===this.generation && this.desired.has(source)){
+          await this.publish(source);
+          const replacement=this.publications.get(source);
+          if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
+        }
+      }
+    }
+    for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
+  }
+  private observeHealth(id:string, packets:number|undefined, eligible:boolean) {
+    let path=this.healthPaths.get(id);
+    if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
+    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible){path.flat=0;path.moving=0;path.packets=packets;return path;}
+    if(packets>path.packets){path.flat=0;if(++path.moving>=3)path.state="healthy";}
+    else if(Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
+    path.packets=packets;
+    if(path.flat>=3 && path.attempts>=3 && !this.healthEvents.some(e=>e.id===id&&e.action==="exhausted")){
+      path.state="exhausted";this.recordHealth(id,"exhausted");this.onError?.(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
+    }
+    return path;
+  }
   private recoveryEpoch = 0;
   private recovering = false;
   private signalingUrl?: string;
@@ -268,6 +367,7 @@ export class Call {
         this.subscribe(p.id,p.connection);
       this.buffered = [];
       await this.subscriptions;
+      this.startHealth();
   }
   private scheduleRenewal(expires: number) {
     clearTimeout(this.renewalTimer);
@@ -359,6 +459,7 @@ export class Call {
     return result;
   }
   private subscribe(id: string, connection?: string) {
+    this.seenProducers.add(id);
     const generation = this.generation, recv = this.recv, device = this.device;
     const current = () => generation === this.generation && this.recv === recv &&
       this.state === "joined" && !this.tombstones.has(id);
@@ -557,6 +658,8 @@ export class Call {
   }
   private dispose(reason?: Error) {
     ++this.generation;
+    ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
+    for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
     this.sourceIntents.clear();
     this.sourceTails.clear();
     this.publishing.clear();
