@@ -51,3 +51,37 @@ def test_proposed_invoice_gate_service_only_duplicate_seals_and_unknown_payment(
     assert gate.reconcile_payment('unknown')=='held'
     assert gate.reconcile_payment('pending')=='held'
     assert gate.reconcile_payment('succeeded')=='settled'
+
+@pytest.mark.parametrize('mode',['Authoritative','Incremental'])
+def test_first_report_keeps_quantity_and_sequence_even_with_negative_sequence(mode):
+    # Local Central 5b656567: first insert accepts sequence -2; comparison only
+    # applies to existing rows. Authoritative retains the FIRST sequence forever.
+    fake=FakeCentral(mode); c=Central(fake.request,'test-pilot'); c.enroll('plan',None)
+    p=dict(service='octets',quantity='100',cluster=None,sequence=-2,period='2025-01')
+    assert c.report(p)['state']=='recorded'
+    assert fake.quantity==100
+    assert fake.sequence==-2
+    c.report({**p,'quantity':'120','sequence':7})
+    assert fake.sequence==(7 if mode=='Incremental' else -2)
+
+def test_global_subscription_deduplicates_different_cluster_hints():
+    fake=FakeCentral('Incremental'); c=Central(fake.request,'test-pilot'); c.enroll('plan',None)
+    p=dict(service='octets',quantity='100',cluster=None,sequence=1,period='2025-01')
+    c.report(p)
+    c.report({**p,'cluster':'other-cluster','quantity':'20','sequence':2})
+    assert fake.quantity==120
+    assert len(fake.rollups)==1
+
+def test_enrollment_receipt_matches_service_api_and_reuses_subscription():
+    fake=FakeCentral(); c=Central(fake.request,'test-pilot')
+    first=c.enroll('plan',None)
+    assert set(first)=={'subscription','service_subject','reused','upgraded','locked_rate','currency'}
+    assert first['reused'] is False
+    second=c.enroll('plan',None)
+    assert second=={**first,'reused':True}
+
+def test_rollup_uses_central_float_conversion_and_nine_decimal_storage():
+    fake=FakeCentral(); c=Central(fake.request,'test-pilot'); c.enroll('plan',None)
+    p=dict(service='octets',quantity='0.123456789123',cluster=None,sequence=4,period='2025-02')
+    assert c.report(p)['state']=='recorded'
+    assert fake.quantity==0.123456789

@@ -2,7 +2,7 @@
 Transport injection keeps enrollment and publication explicit; never enabled by gateway.
 """
 import json
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from urllib.request import Request, urlopen
 
 PREFIX='/api/method/central.billing.api.billing_api.'
@@ -56,7 +56,7 @@ class FakeCentral:
     def __init__(self,mode='Authoritative'):
         self.mode=mode; self.enrolled=False; self.quantity=Decimal(0); self.sequence=-1
         self.lose_response=False; self.unavailable=False; self.payment_status='pending'; self.calls=[]
-        self.rollups={}
+        self.rollups={}; self.clusters=set(); self.plans={}
 
     def request(self,method,path,headers,body):
         self.calls.append((method,path,dict(body)))
@@ -64,19 +64,34 @@ class FakeCentral:
         if self.unavailable: raise TimeoutError('Central unavailable')
         name=path.removeprefix(PREFIX)
         if name=='subscribe_service':
+            cluster=body['cluster'] or None
+            reused=cluster in self.clusters
+            upgraded=reused and self.plans[cluster]!=body['plan']
             self.enrolled=True
-            return dict(subject='service-only-subject',plan=body['plan'],cluster=body['cluster'])
+            self.clusters.add(cluster); self.plans[cluster]=body['plan']
+            return dict(subscription='service-only-subscription',service_subject='service-only-subject',
+                        reused=reused,upgraded=upgraded,locked_rate=0.5,currency='INR')
         if name=='report_usage':
             if not self.enrolled: raise ValueError('Team is not subscribed')
-            key=(body['service'],body['cluster'],body['period'])
+            cluster=body['cluster'] or None
+            if cluster not in self.clusters:
+                if None in self.clusters: cluster=None
+                elif len(self.clusters)==1: cluster=next(iter(self.clusters))
+                else: raise ValueError('Team is not subscribed')
+            key=(body['service'],cluster,body['period'])
+            first=key not in self.rollups
             quantity,sequence=self.rollups.get(key,(Decimal(0),-1))
-            q=Decimal(str(body['quantity'])); seq=int(body['sequence'])
+            q=float(body['quantity']); seq=int(body['sequence'])
             if q<0: raise ValueError('negative usage')
-            if self.mode=='Incremental':
+            if first:
+                quantity=q;sequence=seq
+            elif self.mode=='Incremental':
                 if seq>sequence: quantity+=q;sequence=seq
             else:
                 if q<quantity: raise ValueError('Usage total can only increase')
                 quantity=q
+            # Frappe flt input followed by Central's decimal(21,9) storage.
+            quantity=float(Decimal(str(quantity)).quantize(Decimal('0.000000001'), rounding=ROUND_HALF_UP))
             self.rollups[key]=(quantity,sequence);self.quantity=quantity;self.sequence=sequence
             if self.lose_response:
                 self.lose_response=False
