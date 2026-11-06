@@ -1,7 +1,7 @@
 import {repoRoot} from '../../packages/server/src/paths.js';
 import {resolve} from 'node:path';
 import {test,expect} from '@playwright/test';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readlinkSync} from 'node:fs';
 test('SIGSTOP gateway cannot extend native participant forwarding deadline',async({browser})=>{
   test.skip(process.env.RUN_AUTHORITY_FAULT !== '1','opt-in process fault against own local stack');
   const server=`http://127.0.0.1:${process.env.SERVER_PORT ?? 7880}`;
@@ -12,6 +12,14 @@ test('SIGSTOP gateway cannot extend native participant forwarding deadline',asyn
   test.setTimeout(observe+18000);
   const pid=Number(readFileSync(resolve(repoRoot,'.dev/server.pid'),'utf8'));
   expect(readFileSync(`/proc/${pid}/cmdline`,'utf8')).toContain('packages/server/dist/index.js');
+  expect(pid).toBeGreaterThan(1);
+  expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(repoRoot);
+  const started=readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19];
+  const signal=(kind:NodeJS.Signals)=>{
+    expect(readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[19]).toBe(started);
+    expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(repoRoot);
+    process.kill(pid,kind);
+  };
   const credential=JSON.parse(readFileSync(resolve(process.env.JETBRIDGE_DATA_DIR ?? resolve(repoRoot,'.dev/data'),'backend-alpha.json'),'utf8'));
   const context=await browser.newContext({permissions:['camera','microphone']});
   const pages=[await context.newPage(),await context.newPage()];
@@ -33,7 +41,7 @@ test('SIGSTOP gateway cannot extend native participant forwarding deadline',asyn
     // SDK camera method names are verified by the ordinary browser suite.
     await expect.poll(bytes).toBeGreaterThan(0);
     const start=Date.now();
-    process.kill(pid,'SIGSTOP'); stopped=true;
+    signal('SIGSTOP'); stopped=true;
     const samples: {ms:number;bytes:number}[]=[];
     while(Date.now()-start<observe) { samples.push({ms:Date.now()-start,bytes:await bytes()}); await new Promise(r=>setTimeout(r,250)); }
     const last=samples.at(-1)!;
@@ -43,7 +51,7 @@ test('SIGSTOP gateway cannot extend native participant forwarding deadline',asyn
     console.log('SIGSTOP evidence',JSON.stringify({pid,ttl,bound,lastIncrease,final:last,samples}));
     expect(readFileSync(`/proc/${pid}/status`,'utf8')).toMatch(/State:\s+T/);
   } finally {
-    if(stopped) process.kill(pid,'SIGCONT');
+    if(stopped) signal('SIGCONT');
     await context.close();
   }
 });

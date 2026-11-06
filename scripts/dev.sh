@@ -2,6 +2,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
+# setsid/nohup do not escape an agent's systemd cgroup. Keep the local stack
+# in its own user service so ending the invoking agent cannot kill every daemon.
+unit="jetbridge-dev-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
+if [[ "${1:-status}" == start && "${JETBRIDGE_SERVICE:-0}" != 1 ]]; then
+  launch_env=(JETBRIDGE_SERVICE=1)
+  for name in JETBRIDGE_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT JETBRIDGE_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS JETBRIDGE_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
+    [[ ! -v "$name" ]] || launch_env+=("$name=${!name}")
+  done
+  systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes \
+    env "${launch_env[@]}" "$ROOT/scripts/dev.sh" "$@"
+  exec "$ROOT/scripts/dev.sh" status
+fi
 mkdir -p .dev
 export JETBRIDGE_PROFILE="${JETBRIDGE_PROFILE:-loopback}"
 if [[ "${2:-}" == --public ]]; then export JETBRIDGE_PROFILE=public; fi
@@ -92,7 +104,7 @@ case "${1:-status}" in
     [[ ! -f .dev/public-url ]] || cat .dev/public-url
     echo "Jetbridge ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"
     ;;
-  stop) stop; ./scripts/control-bench.sh stop ;;
+  stop) stop; ./scripts/control-bench.sh stop; systemctl --user stop "$unit" 2>/dev/null || true ;;
   status) ./scripts/control-bench.sh status; for name in server demo turn tunnel; do if running "$name"; then echo "$name running PID $(cat ".dev/$name.pid")"; else echo "$name stopped"; fi; done ;;
   *) echo 'Usage: scripts/dev.sh start [--public]|stop|status'; exit 2 ;;
 esac
