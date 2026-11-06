@@ -1,0 +1,23 @@
+{
+  "name": "jetbridge-react-meeting",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "start": "node backend.mjs"
+  },
+  "dependencies": {
+    "@jetbridge/react": "file:../../artifacts/jetbridge-react-0.1.0.tgz",
+    "@jetbridge/react-ui": "file:../../artifacts/jetbridge-react-ui-0.1.0.tgz",
+    "@jetbridge/sdk-core": "file:../../artifacts/jetbridge-sdk-core-0.1.0.tgz",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "typescript": "5.9.3",
+    "vite": "6.4.5"
+  }
+}

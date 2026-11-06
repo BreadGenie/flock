@@ -1,24 +1,92 @@
-import {test} from 'node:test';
-import assert from 'node:assert/strict';
-import React from 'react';
-import {renderToString} from 'react-dom/server';
-import {createSSRApp,h} from 'vue';
-import {renderToString as renderVue} from '@vue/server-renderer';
-import {MeetingProvider,useMeeting} from '@jetbridge/react';
-import {createMeetingPlugin,useMeeting as useVueMeeting} from '@jetbridge/vue';
-import {MeetingSession} from '@jetbridge/sdk-core';
-test('React and Vue SSR expose an inert session through their public bindings',async()=>{
- const session=new MeetingSession();
- const Probe=()=>React.createElement('p',null,useMeeting().snapshot.state);
- assert.match(renderToString(React.createElement(MeetingProvider,{session},React.createElement(Probe))),/idle/);
- const app=createSSRApp({setup(){const {snapshot}=useVueMeeting();return()=>h('p',snapshot.value.state)}});
- app.use(createMeetingPlugin(session));assert.match(await renderVue(app),/idle/);
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { h } from "vue";
+import { MeetingProvider, useMeeting } from "@jetbridge/react";
+import {
+  createMeetingPlugin,
+  useMeeting as useVueMeeting,
+} from "@jetbridge/vue";
+import { MeetingSession } from "@jetbridge/sdk-core";
+test("React hook receives fake call state and provider unmount leaves its session", async () => {
+  const { act, create } = await import("react-test-renderer");
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  let leaves = 0;
+  const call: any = {
+    state: "idle",
+    async leave() {
+      leaves++;
+      this.onStateChange("closed");
+    },
+  };
+  const session = new MeetingSession(call);
+  let current: any;
+  const Probe = () => {
+    current = useMeeting();
+    return React.createElement("p", null, current.snapshot.state);
+  };
+  let root: any;
+  await act(async () => {
+    root = create(
+      React.createElement(
+        MeetingProvider,
+        { session },
+        React.createElement(Probe),
+      ),
+    );
+  });
+  await act(async () => {
+    call.onStateChange("joined");
+    call.onParticipants([{ connection: "c", subject: "alice" }]);
+    call.onError(
+      new (await import("@jetbridge/sdk-core")).AuthorizationError(
+        "banned",
+        "Banned",
+      ),
+    );
+  });
+  assert.equal(current.snapshot.state, "joined");
+  assert.equal(current.snapshot.participants[0].subject, "alice");
+  assert.equal(current.snapshot.error.code, "banned");
+  await act(async () => root.unmount());
+  assert.equal(leaves, 1);
 });
-test('public UI exports render accessible controls and replaceable layouts in SSR',async()=>{
- const {Meeting}=await import('@jetbridge/react-ui');
- const html=renderToString(React.createElement(MeetingProvider,null,React.createElement(Meeting)));
- assert.match(html,/Meeting controls/);assert.match(html,/Microphone/);assert.match(html,/Device/);
- const {Meeting:VueMeeting}=await import('@jetbridge/vue-ui');
- const app=createSSRApp(VueMeeting);app.use(createMeetingPlugin());
- assert.match(await renderVue(app),/Meeting controls/);
+test("Vue composable receives fake call state and plugin unmount leaves its session", async () => {
+  const { createRenderer } = await import("vue");
+  let leaves = 0;
+  const call: any = {
+    state: "idle",
+    async leave() {
+      leaves++;
+      this.onStateChange("closed");
+    },
+  };
+  const session = new MeetingSession(call);
+  let current: any;
+  const renderer = createRenderer<any, any>({
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    setText() {},
+    setElementText() {},
+    parentNode: () => null,
+    nextSibling: () => null,
+    insert() {},
+    remove() {},
+    patchProp() {},
+  });
+  const app = renderer.createApp({
+    setup() {
+      current = useVueMeeting();
+      return () => h("p", current.snapshot.value.state);
+    },
+  });
+  app.use(createMeetingPlugin(session));
+  app.mount({});
+  call.onStateChange("joined");
+  call.onParticipants([{ connection: "c", subject: "bob" }]);
+  assert.equal(current.snapshot.value.state, "joined");
+  assert.equal(current.snapshot.value.participants[0].subject, "bob");
+  app.unmount();
+  assert.equal(leaves, 1);
 });

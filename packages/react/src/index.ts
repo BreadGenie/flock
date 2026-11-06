@@ -1,22 +1,54 @@
-import {createContext,createElement,useContext,useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
-import {MeetingSession,attachTrack} from '@jetbridge/sdk-core';
-export {MeetingSession} from '@jetbridge/sdk-core';
-export type {MeetingSnapshot,Participant,RemoteTrack} from '@jetbridge/sdk-core';
-const Context=createContext<MeetingSession|null>(null);
+import {
+  createContext,
+  createElement,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { MeetingSession, attachTrack } from "@jetbridge/sdk-core";
+export { MeetingSession } from "@jetbridge/sdk-core";
+export type {
+  MeetingSnapshot,
+  Participant,
+  RemoteTrack,
+} from "@jetbridge/sdk-core";
+const Context = createContext<MeetingSession | null>(null);
 /** Owns exactly one session for this provider lifetime. Session prop is initial-only. */
-export function MeetingProvider({session:initial,children}:{session?:MeetingSession;children?:ReactNode}) {
- const [session]=useState(()=>initial??new MeetingSession());
- useEffect(()=>()=>{void session.leave().catch(session.reportError)},[session]);
- return createElement(Context.Provider,{value:session},children);
+export function MeetingProvider({
+  session: initial,
+  children,
+}: {
+  session?: MeetingSession;
+  children?: ReactNode;
+}) {
+  const [session] = useState(() => initial ?? new MeetingSession());
+  useEffect(
+    () => () => {
+      void session.leave().catch(session.reportError);
+    },
+    [session],
+  );
+  return createElement(Context.Provider, { value: session }, children);
 }
-export function useMeeting(){
- const session=useContext(Context);if(!session)throw new Error('MeetingProvider is required');
- const snapshot=useSyncExternalStore(session.subscribe,session.getSnapshot,session.getSnapshot);
- return {session,snapshot};
+export function useMeeting() {
+  const session = useContext(Context);
+  if (!session) throw new Error("MeetingProvider is required");
+  const snapshot = useSyncExternalStore(
+    session.subscribe,
+    session.getSnapshot,
+    session.getSnapshot,
+  );
+  return { session, snapshot };
 }
-export function useTrack(track:MediaStreamTrack|undefined){
- const ref=useRef<HTMLVideoElement>(null);
- const {session}=useMeeting();
- useEffect(()=>{if(track&&ref.current)return attachTrack(ref.current,track,session.reportError)},[track,session]);
- return ref;
+export function useTrack(track: MediaStreamTrack | undefined) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const { session } = useMeeting();
+  useEffect(() => {
+    if (track && ref.current)
+      return attachTrack(ref.current, track, session.reportError);
+  }, [track, session]);
+  return ref;
 }
