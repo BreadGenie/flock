@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { Spool } from '../packages/server/src/metering/spool.js';
-test('durable checkpoint survives restart and unknown acceptance without inflation', async () => {
+test('durable checkpoint survives restart and unknown acceptance without inflation', async (t) => {
  const path=join(mkdtempSync(join(tmpdir(),'meter-')),'spool.sqlite');
+ t.after(()=>rmSync(dirname(path),{recursive:true,force:true}));
  let spool=new Spool(path);
  spool.append({project:'p',source_id:'transport',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'});
  spool.close(); spool=new Spool(path);
@@ -27,11 +28,55 @@ test('direct TURN direct switch counts each eligible leg once, waives crossing s
  assert.equal(c.observe('direct','510',2),100n);
  assert.equal(c.total,200n);
 });
-test('restart records an explicit zero-charge unprovable tail',async()=>{
+test('restart records an explicit zero-charge unprovable tail',async(t)=>{
  const path=join(mkdtempSync(join(tmpdir(),'meter-tail-')),'spool.sqlite');
+ t.after(()=>rmSync(dirname(path),{recursive:true,force:true}));
  let spool=new Spool(path);
  spool.append({project:'p',source_id:'t',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100',window_start:'2026-11-06 00:00:00',window_end:'2026-11-06 00:00:01'});
  spool.close();spool=new Spool(path);spool.recover();
  const rows:any[]=[];await spool.flush(async b=>{rows.push(b);return {accepted:true};});
  assert.equal(rows.length,2);assert.equal(rows[1].waived,true);assert.equal(rows[1].reason,'gateway_restart');assert.equal(rows[1].cumulative,'100');spool.close();
+});
+test('SIGKILL after checkpoint commit preserves exact pending custody and restart tail',async(t)=>{
+ const {spawn}=await import('node:child_process');
+ const {once}=await import('node:events');
+ const {rmSync}=await import('node:fs');
+ const directory=mkdtempSync(join(process.cwd(),'.dev','spool-crash-'));
+ const path=join(directory,'spool.sqlite');
+ const module=new URL('../packages/server/src/metering/spool.ts',import.meta.url).href;
+ const child=spawn(process.execPath,['--import','tsx','--input-type','module','-e',`import {Spool} from ${JSON.stringify(module)};const spool=new Spool(${JSON.stringify(path)});spool.append({project:'p',source_id:'native',boot_id:'boot',execution_generation:'g',leg_type:'turn',cumulative:'18446744073709551615'});console.log('durable');setInterval(()=>{},1000);`],{stdio:['ignore','pipe','pipe']});
+ let spool:Spool|undefined;
+ try {
+  await new Promise<void>((resolve,reject)=>{child.stdout.once('data',()=>resolve());child.once('exit',()=>reject(Error('writer exited before commit')));});
+  const exited=once(child,'exit');child.kill('SIGKILL');await exited;
+  spool=new Spool(path);spool.recover();const records:any[]=[];
+  await spool.flush(async body=>{records.push(body);return {accepted:true};});
+  assert.equal(records.length,2);
+  assert.equal(records[0].sequence,'1');assert.equal(records[0].cumulative,'18446744073709551615');
+  assert.equal(records[1].sequence,'2');assert.equal(records[1].waived,true);assert.equal(records[1].reason,'gateway_restart');
+ } finally {
+  if(child.exitCode===null && child.signalCode===null){const exited=once(child,'exit');child.kill('SIGKILL');await exited;}
+  spool?.close();rmSync(directory,{recursive:true,force:true});
+ }
+});
+test('pending byte capacity rejects unsupported checkpoints without advancing their cursor',async()=>{
+ const {rmSync}=await import('node:fs');const dir=mkdtempSync(join(process.cwd(),'.dev','spool-limit-'));
+ const spool=new Spool(join(dir,'spool.sqlite'),100,{maxPendingBytes:1024});
+ const sample={project:'p',source_id:'t',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ try {
+  assert.equal(spool.append(sample).sequence,'1');
+  assert.throws(()=>spool.append({...sample,reason:'x'.repeat(2048)}),/metering_spool_full/);
+  assert.equal(spool.append(sample).sequence,'2');
+  await spool.flush(async()=>({accepted:true}));
+  assert.equal(spool.append(sample).sequence,'3');
+ } finally {spool.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('active source capacity permits existing checkpoints and releases a finished source',()=>{
+ const {dir,spool}=(()=>{const dir=mkdtempSync(join(process.cwd(),'.dev','spool-active-'));return {dir,spool:new Spool(join(dir,'spool.sqlite'),100,{maxActive:1})};})();
+ const sample={project:'p',source_id:'one',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ try {
+  spool.append(sample);spool.append({...sample,cumulative:'200'});
+  assert.throws(()=>spool.append({...sample,source_id:'two'}),/metering_active_full/);
+  spool.finish('one');assert.equal(spool.append({...sample,source_id:'two'}).sequence,'1');
+ } finally {spool.close();rmSync(dir,{recursive:true,force:true});}
 });
