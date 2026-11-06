@@ -26,8 +26,12 @@ type Peer = {
 };
 type Room = { router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number } = {},
 ) {
+  // Programmatic test-only override; never read from deployment environment.
+  const participantLimit = options.testParticipantLimit ?? 2;
+  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1000)
+    throw new Error("testParticipantLimit must be an integer from 2 to 1000");
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
@@ -254,7 +258,7 @@ export async function start(
                 }
                 // cleanup may remove the empty router; allocate on the next fresh proof.
                 if (room.router.closed) throw new AuthError("retry_required","Previous attachment retired; request fresh grant");
-                if (room.peers.size >= 2) throw new AuthError("room_full","This slice supports two participants");
+                if (room.peers.size >= participantLimit) throw new AuthError("room_full","This slice supports two participants");
                 await store.call("activate", {project:g.project,connection:g.connection,generation:room.generation});
                 if (ws.readyState !== WebSocket.OPEN) {
                   if (!room.peers.size) {
