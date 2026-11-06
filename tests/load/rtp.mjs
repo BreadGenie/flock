@@ -51,12 +51,13 @@ try{
   sender.send(b,input.tuple.localPort,'127.0.0.1');
  }}
  const timer=setInterval(send,20);await sleep(500);
+ const sourceFirst=receivers.map(r=>new Map([...r.bySsrc].map(([id,s])=>[id,s.count])));
  const first=receivers.map(r=>r.packets),usage=await worker.getResourceUsage(),hostBefore=net(),udpBefore=udp(),start=performance.now();
  let pressure;
  try{for(let i=0;i<seconds;i++){await sleep(1000);pressure=safe();}}finally{clearInterval(timer);}
  await sleep(100);
  const elapsed=performance.now()-start,after=await worker.getResourceUsage();
- for(const r of receivers){assert.equal(r.bySsrc.size,publishers,'Missing actual source RTP');assert(r.packets>first[receivers.indexOf(r)],'Receive path stalled');}
+ for(const r of receivers){assert.equal(r.bySsrc.size,publishers,'Missing actual source RTP');assert(r.packets>first[receivers.indexOf(r)],'Receive path stalled');for(const [id,s]of r.bySsrc)assert(s.count>(sourceFirst[receivers.indexOf(r)].get(id)??0),'Individual source stalled');}
  const latency=receivers.flatMap(r=>r.latencies);
  assert(latency.length>0,"No correlated real RTP latency samples");
  const output={host:hostname(),sha:process.env.SOURCE_SHA??'working-tree',profile:'plain-opus-silence-loopback-no-SRTP-no-decode',n,publishers,seconds,burst,buffer,receiverSocketGrant:{receive:receivers[0].receiveGrant,send:receivers[0].sendGrant},elapsedMs:elapsed,workerCpuPercent:100*(after.ru_utime+after.ru_stime-usage.ru_utime-usage.ru_stime)/elapsed,workerMaxRssKiB:after.ru_maxrss,receivedPackets:receivers.reduce((a,r)=>a+r.packets,0),minReceiverProgress:Math.min(...receivers.map((r,i)=>r.packets-first[i])),payloadReceiveMbps:receivers.reduce((a,r,i)=>a+(r.packets-first[i])*15*8,0)/elapsed/1000,nativeAllocationP95Ms:quantile(joins,.95),latencySamples:latency.length,latencyP99Ms:quantile(latency,.99),sentPackets:sources.reduce((a,s)=>a+s.seq,0),lossFraction:1-receivers.reduce((a,r)=>a+r.packets,0)/(n*sources.reduce((a,s)=>a+s.seq,0)),endpointPackets:receivers.map(r=>r.packets),beforePressure,pressure,udpBefore,udpAfter:udp(),hostBefore,hostAfter:net(),socketGrants:readFileSync('/proc/net/udp','utf8')};

@@ -48,3 +48,15 @@ _Avoid_: Suite Cloud, Suite site
 The realtime service operated independently by its deployer.
 _Avoid_: Customer application, SDK
 
+
+**Receiver Demand**:
+The media a Participant Connection currently requests within its authorization and room policy.
+_Avoid_: Presence, publication authority
+
+**Shared Stage**:
+The common conversational selection used to present a room, before personal viewing choices.
+_Avoid_: Personal pins, participant list
+
+**Audio Selection**:
+The bounded set of speakers chosen for a Participant Connection to hear at a given time.
+_Avoid_: Open microphones, active publications

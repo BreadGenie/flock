@@ -6,7 +6,7 @@ receiver counts. Each receiver owns a UDP socket/PlainTransport, consuming all
 four Opus-silence sources. No browsers/encoders, ICE, SRTP, TURN, authority,
 metering or control are simulated by that probe. This is a lower-cost data-plane
 baseline, never a claim that the current application supports those participants.
-`N=100 node_modules/.bin/tsx tests/load/admission.ts` measures the unchanged
+`N=100 python3 scripts/scale-admission.py` measures the unchanged
 control/gateway path with the programmatic test-only cap override, no media.
 The deployment entry point always retains its default two-peer cap.
 
@@ -28,3 +28,8 @@ point. Workers and sockets close in finally; no load server persists.
 For real browser quality use the existing `tests/browser/media.spec.ts` and
 `video-receive-health.spec.ts` against the local dev stack. Browser evidence
 remains a separate small-scale check, never extrapolated to the native N count.
+
+The admission supervisor samples pressure outside the busy Node event loop and
+stops its owned process group on pressure growth or the wall-clock budget. The
+first unsupervised target-count attempt exhausted the Node heap; retain that
+failure rather than rerun it on the shared devbox. Do not run gates during load.
