@@ -70,5 +70,5 @@ A temporary claim on a Room's admission capacity while a Participant Connection 
 _Avoid_: Grant, active presence
 
 **Assignment Receipt**:
-An execution owner's acknowledgement that its targeted Participant Connections have passed the native enforcement barrier for an Application Moderation command.
+An execution owner's acknowledgement of Service Enforcement for its targeted Participant Connections after an Application Moderation command.
 _Avoid_: Command acceptance, authority expiry
