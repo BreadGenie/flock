@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 // SQLite FULL commits precede checkpoint acknowledgement. Never delete before receipt.
 export class Spool {
  private db: DatabaseSync;
- constructor(path:string, private maxPending=100000, private limits:{maxPendingBytes?:number;maxActive?:number}={}) {
+ constructor(path:string, private maxPending=100000, private limits:{maxPendingBytes?:number;maxActive?:number;maxCursors?:number}={}) {
   mkdirSync(dirname(path),{recursive:true,mode:0o700});
   this.db=new DatabaseSync(path);
   this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -28,6 +28,9 @@ export class Spool {
   this.db.exec('BEGIN IMMEDIATE');
   try {
    const prior=this.db.prepare('SELECT sequence FROM cursors WHERE identity=?').get(identity) as any;
+   // Retain source cursors for the spool lifetime: eviction would reopen an old
+   // cumulative counter. At the finite cap, fail closed for new sources.
+   if(!prior && (this.db.prepare('SELECT COUNT(*) AS n FROM cursors').get() as any).n >= (this.limits.maxCursors??100000)) throw Error('metering_cursor_full');
    const sequence=(BigInt(prior?.sequence??'0')+1n).toString();
    const body={...sample,sequence};
    const isActive=this.db.prepare('SELECT 1 FROM active WHERE identity=?').get(identity);
