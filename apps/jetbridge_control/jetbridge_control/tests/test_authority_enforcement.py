@@ -133,7 +133,10 @@ def test_moderation_waits_for_every_assignment_barrier():
     activate(dict(project=p,connection=second['connection'],generation='next'))
     moderate(p,dict(kind='end_room',room='room',operation_id='end'))
     row=next(r for r in pending({}) if r['payload']['project']==p)
-    assert receipt(dict(id=row['id'],generation='owner'))['delivered'] is False
+    first=receipt(dict(id=row['id'],generation='owner'))
+    assert first['delivered'] is False
+    assert first['assignments']==['owner']
+    assert first['enforcement_receipt'] is None
     assert any(r['id']==row['id'] for r in pending({}))
     assert receipt(dict(id=row['id'],generation='owner'))['delivered'] is False
     assert receipt(dict(id=row['id'],generation='next'))['delivered'] is True

@@ -40,6 +40,11 @@
       "fieldname": "enforcement_receipt",
       "label": "Enforcement Receipt",
       "fieldtype": "JSON"
+    },
+    {
+      "fieldname": "assignment_receipts",
+      "label": "Assignment Receipts",
+      "fieldtype": "JSON"
     }
   ],
   "permissions": [],

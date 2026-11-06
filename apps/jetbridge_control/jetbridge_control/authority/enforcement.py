@@ -93,15 +93,19 @@ def receipt(b):
             if generation: assignments.setdefault(generation,[]).append(cid)
     generation=b['generation']
     if assignments and generation not in assignments: raise ControlError('scope_mismatch')
-    receipts=json.loads(row.enforcement_receipt or '{}').get('assignments',{})
+    receipts=json.loads(row.get('assignment_receipts') or '{}')
+    if not receipts and row.delivered_at:
+        saved=json.loads(row.enforcement_receipt or '{}')
+        receipts=saved.get('assignments') or {saved.get('generation'):dict(observed_at=saved.get('observed_at'))}
     receipts.setdefault(generation,dict(observed_at=time.time()))
     delivered=all(g in receipts for g in assignments) and not payload.get('unassigned')
     result=dict(generation=generation,reason=payload['reason'],observed_at=time.time(),assignments=receipts)
     if not row.delivered_at:
-        values=dict(enforcement_receipt=json.dumps(result))
-        if delivered: values['delivered_at']=datetime.now(timezone.utc).replace(tzinfo=None)
+        values=dict(assignment_receipts=json.dumps(receipts))
+        if delivered:
+            values.update(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),enforcement_receipt=json.dumps(result))
         frappe.db.set_value('Outbox',row.name,values)
-    return dict(delivered=delivered)
+    return dict(delivered=bool(row.delivered_at) or delivered,assignments=sorted(receipts),enforcement_receipt=json.loads(row.enforcement_receipt) if row.enforcement_receipt else (result if delivered else None))
 
 def reconcile(b):
     # An expired intent cannot allocate or renew. Keep undelivered moderation rows
