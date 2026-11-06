@@ -58,8 +58,24 @@ def test_late_renewal_reconcile_and_owner_exclusion():
         consume(dict(token=fresh['token'],project=p,room='room',protocol=1,renew_connection=c['connection']))
     reconcile({})
     assert frappe.db.get_value('Connection Intent',c['connection'],'status')=='expired'
-    with pytest.raises(ControlError,match='fence_required'):
+    with pytest.raises(ControlError,match='replacement_unavailable'):
         lease(dict(project=p,session=c['session'],generation='replacement',node_id='node',worker_id='worker'))
     frappe.db.set_value('Execution Assignment',digest([p,c['session'],'owner']),'lease_expires_at','2000-01-01 00:00:00')
     with pytest.raises(ControlError,match='lease_expired'):
         lease(dict(project=p,session=c['session'],generation='owner',node_id='node',worker_id='worker'))
+
+def test_expired_owner_takeover_waits_for_clock_skew_margin(monkeypatch):
+    from jetbridge_control.authority import enforcement
+    from datetime import datetime
+    p,c=setup()
+    expiry=time.time()+10
+    identity=digest([p,c['session'],'owner'])
+    frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(expiry))
+    request=dict(project=p,session=c['session'],generation='replacement',node_id='node',worker_id='new-worker')
+    monkeypatch.setattr(enforcement.time,'time',lambda: expiry+4.9)
+    with pytest.raises(ControlError,match='replacement_unavailable'): lease(request)
+    monkeypatch.setattr(enforcement.time,'time',lambda: expiry+5.1)
+    assert lease(request)['generation']=='replacement'
+    assert frappe.db.get_value('Execution Assignment',identity,'status')=='retired'
+    with pytest.raises(ControlError,match='generation_retired'):
+        lease({**request,'generation':'owner'})

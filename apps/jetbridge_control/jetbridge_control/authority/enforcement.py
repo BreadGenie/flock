@@ -1,5 +1,5 @@
 """Durable moderation, closed owner assignment and at-least-once delivery.
-No replacement API: a different generation requires qualified external fencing.
+Local native deadlines permit takeover after lease expiry plus skew margin.
 """
 import json
 import time
@@ -43,8 +43,14 @@ def lease(b):
     now=time.time()
     if any(a.generation == generation and a.status == 'retired' for a in assignments): raise ControlError('generation_retired')
     assignments = [a for a in assignments if a.status != 'retired']
+    if any(a.name != identity for a in assignments):
+        # The project lock serializes retirement and replacement in this transaction.
+        if any(a.name == identity or get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+5 > now for a in assignments):
+            raise ControlError('replacement_unavailable')
+        for a in assignments:
+            frappe.db.set_value('Execution Assignment',a.name,'status','retired')
+        assignments = []
     if assignments:
-        if len(assignments)!=1 or assignments[0].name != identity: raise ControlError('fence_required')
         old=assignments[0]
         if old.node_id != b['node_id'] or old.worker_id != b['worker_id']: raise ControlError('scope_mismatch')
         if get_datetime(old.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('lease_expired')

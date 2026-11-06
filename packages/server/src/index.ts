@@ -221,7 +221,17 @@ export async function start(
                     ],
                   });
                   room = { router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
-                  await ownerLease(room);
+                  try { await ownerLease(room); }
+                  catch (e) {
+                    router.close();
+                    room = undefined;
+                    if (e instanceof AuthError && ['replacement_unavailable','fence_required'].includes(e.code)) {
+                      clearTimeout(authDeadline);
+                      ws.close(4003, 'replacement_unavailable');
+                      throw new AuthError('replacement_unavailable', 'Previous execution lease has not safely expired');
+                    }
+                    throw e;
+                  }
                   rooms.set(key, room);
                 }
                 // Fresh consumed proof excludes the previous attachment before activation.
