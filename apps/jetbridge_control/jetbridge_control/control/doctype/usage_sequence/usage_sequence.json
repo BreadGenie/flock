@@ -1,0 +1,30 @@
+{
+  "doctype": "DocType",
+  "name": "Usage Sequence",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "generation",
+      "label": "Generation",
+      "fieldtype": "Link",
+      "options": "Usage Generation",
+      "reqd": 1
+    },
+    {
+      "fieldname": "sequence",
+      "label": "Sequence",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "request_digest",
+      "label": "Request Digest",
+      "fieldtype": "Data",
+      "reqd": 1
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

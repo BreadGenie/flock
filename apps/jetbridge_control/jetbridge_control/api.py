@@ -1,0 +1,66 @@
+"""Private protocol-1 WSGI surface. No Frappe desk or generic document API exposed."""
+import hmac
+import json
+import os
+from pathlib import Path
+import frappe
+from jetbridge_control.authority import grants
+from jetbridge_control.authority.operations import ControlError, digest
+
+def application(environ, start_response):
+    status = '200 OK'
+    try:
+        fleet = Path(os.environ['JETBRIDGE_DATA_DIR'], 'fleet-secret').read_text().strip()
+        if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
+            raise ControlError('invalid_fleet_credentials')
+        if environ.get('HTTP_X_JETBRIDGE_PROTOCOL') != '1':
+            raise ControlError('unsupported_protocol')
+        length = int(environ.get('CONTENT_LENGTH') or 0)
+        if length > 16384:
+            raise ControlError('invalid_request')
+        b = json.loads(environ['wsgi.input'].read(length) or '{}')
+        frappe.init(site='control.localhost', sites_path=os.getcwd())
+        frappe.connect()
+        frappe.db.sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        path = environ['PATH_INFO']
+        if path == '/internal/v1/issue-grant':
+            result = grants.issue(grants.backend(b.get('backend_authorization')), b['request'])
+        elif path == '/internal/v1/consume-grant':
+            result = grants.consume(b)
+        elif path == '/internal/v1/release-connection':
+            result = grants.release(b)
+        elif path == '/internal/v1/room':
+            project = grants.backend(b.get('backend_authorization'))
+            if project != b.get('project'):
+                raise ControlError('scope_mismatch')
+            row = frappe.db.get_value('Room', digest([project,b.get('room')]), ['project','room_id'], as_dict=True)
+            if not row:
+                raise ControlError('not_found')
+            result = dict(project=project, id=row.room_id)
+        elif path == '/internal/v1/operation':
+            project = grants.backend(b.get('backend_authorization'))
+            row = frappe.db.get_value('Operation', digest([project, b.get('operation_id')]), ['status', 'result'], as_dict=True)
+            if not row:
+                raise ControlError('not_found')
+            result = dict(status=row.status, result=json.loads(row.result))
+        elif path == '/internal/v1/health':
+            frappe.db.sql('select 1')
+            result = dict(status='ok',protocol=1)
+        else:
+            raise ControlError('not_found')
+        frappe.db.commit()
+    except ControlError as e:
+        if getattr(frappe.local, 'db', None):
+            frappe.db.rollback()
+        status = '404 Not Found' if e.code == 'not_found' else '403 Forbidden'
+        result = dict(code=e.code, message=str(e))
+    except Exception:
+        if getattr(frappe.local, 'db', None):
+            frappe.db.rollback()
+        import traceback
+        traceback.print_exc()
+        status, result = '500 Internal Server Error', dict(code='control_unavailable')
+    finally:
+        frappe.destroy()
+    start_response(status, [('Content-Type','application/json')])
+    return [json.dumps(result).encode()]

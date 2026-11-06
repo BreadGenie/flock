@@ -1,0 +1,50 @@
+{
+  "doctype": "DocType",
+  "name": "Usage Generation",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "Project",
+      "fieldtype": "Link",
+      "options": "Project",
+      "reqd": 1
+    },
+    {
+      "fieldname": "session",
+      "label": "Session",
+      "fieldtype": "Link",
+      "options": "Session",
+      "reqd": 1
+    },
+    {
+      "fieldname": "execution_generation",
+      "label": "Execution Generation",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "source_id",
+      "label": "Source Id",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "boot_id",
+      "label": "Boot Id",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "leg_type",
+      "label": "Leg Type",
+      "fieldtype": "Select",
+      "options": "direct\nturn",
+      "reqd": 1
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

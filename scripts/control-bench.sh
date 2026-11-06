@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+BENCH="$ROOT/.dev/control-bench"
+export JETBRIDGE_DATA_DIR="${JETBRIDGE_DATA_DIR:-$ROOT/.dev/data}"
+export CONTROL_DB_PORT="${CONTROL_DB_PORT:-3320}" CONTROL_REDIS_PORT="${CONTROL_REDIS_PORT:-13320}" CONTROL_PORT="${CONTROL_PORT:-8020}"
+MDB="${CONTROL_MARIADB_HOME:-/home/t3code/projects/exp/fc-bench/vendor/mariadb-11.8.6-linux-systemd-x86_64}"
+export PATH="$MDB/bin:$BENCH/env/bin:$PATH"
+export LD_LIBRARY_PATH="${CONTROL_REDIS_LIBS:-$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+[[ ! -f "$BENCH/root-password" ]] || export MYSQL_PWD="$(cat "$BENCH/root-password")"
+export FRAPPE_SITE=control.localhost
+cli() { (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m frappe.utils.bench_helper frappe "$@"); }
+alive() {
+  local pid cwd
+  [[ -f "$BENCH/$1.pid" ]] || return 1
+  pid=$(cat "$BENCH/$1.pid" 2>/dev/null) || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || return 1
+  [[ "$cwd" == "$BENCH" || "$cwd" == "$BENCH/"* ]]
+}
+services() {
+  mkdir -p "$BENCH/mariadb" "$BENCH/logs"
+  if [[ ! -d "$BENCH/mariadb/mysql" ]]; then
+    "$MDB/scripts/mariadb-install-db" --no-defaults --basedir="$MDB" --datadir="$BENCH/mariadb" --auth-root-authentication-method=normal >"$BENCH/logs/db-init.log" 2>&1
+  fi
+  if ! alive mariadb; then
+    (cd "$BENCH"; exec setsid nohup "$MDB/bin/mariadbd" --no-defaults --basedir="$MDB" --datadir="$BENCH/mariadb" --socket="$BENCH/mariadb.sock" --port="$CONTROL_DB_PORT" --bind-address=127.0.0.1 --pid-file="$BENCH/mariadb.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-flush-log-at-trx-commit=1) >"$BENCH/logs/mariadb.log" 2>&1 < /dev/null &
+  fi
+  for i in {1..100}; do "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
+  "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null
+  if ! alive redis; then
+    (cd "$BENCH"; exec setsid nohup redis-server --bind 127.0.0.1 --port "$CONTROL_REDIS_PORT" --save '' --appendonly no --pidfile "$BENCH/redis.pid") >"$BENCH/logs/redis.log" 2>&1 < /dev/null & echo $! > "$BENCH/redis.pid"
+  fi
+  for i in {1..50}; do alive redis && break; sleep .1; done
+  alive redis || { echo 'Own Redis failed; see control-bench/logs/redis.log'; return 1; }
+}
+case "${1:-status}" in
+init)
+  umask 077
+  mkdir -p "$BENCH/apps" "$BENCH/sites" "$BENCH/logs" "$BENCH/config"
+  if [[ ! -d "$BENCH/apps/frappe" ]]; then
+    git clone https://github.com/frappe/frappe.git "$BENCH/apps/frappe"
+    git -C "$BENCH/apps/frappe" checkout 1bb71e74436a8837b861082cd1b0a6e2901b496d
+  fi
+  [[ "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" == 1bb71e74436a8837b861082cd1b0a6e2901b496d ]]
+  [[ -x "$BENCH/env/bin/python" ]] || uv venv --python 3.14 "$BENCH/env"
+  uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/jetbridge_control" -r "$ROOT/scripts/control-requirements.lock"
+  ln -sfn "$ROOT/apps/jetbridge_control" "$BENCH/apps/jetbridge_control"
+  printf 'frappe\njetbridge_control\n' > "$BENCH/sites/apps.txt"
+  "$BENCH/env/bin/python" - <<'PY'
+import json, os
+from pathlib import Path
+b=Path('.dev/control-bench/sites')
+(b/'common_site_config.json').write_text(json.dumps(dict(redis_cache='redis://127.0.0.1:'+os.environ['CONTROL_REDIS_PORT'],redis_queue='redis://127.0.0.1:'+os.environ['CONTROL_REDIS_PORT'],developer_mode=1)))
+PY
+  services
+  if [[ ! -f "$BENCH/root-password" ]]; then
+    openssl rand -hex 32 > "$BENCH/root-password"
+    "$MDB/bin/mariadb" --no-defaults --socket="$BENCH/mariadb.sock" -u root -e "ALTER USER 'root'@'localhost' IDENTIFIED BY '$(cat "$BENCH/root-password")'"
+  fi
+  export MYSQL_PWD="$(cat "$BENCH/root-password")"
+  if [[ ! -f "$BENCH/sites/control.localhost/.installed" ]]; then
+    cli new-site control.localhost --db-host 127.0.0.1 --db-port "$CONTROL_DB_PORT" --db-root-username root --db-root-password "$MYSQL_PWD" --admin-password "$(openssl rand -hex 32)" --install-app jetbridge_control
+  fi
+  touch "$BENCH/sites/control.localhost/.installed"
+  cli --site control.localhost execute jetbridge_control.bootstrap.run
+  ;;
+start)
+  [[ -f "$BENCH/sites/control.localhost/.installed" ]] || "$0" init
+  services
+  if ! alive control; then
+    (cd "$BENCH"; exec setsid nohup env JETBRIDGE_DATA_DIR="$JETBRIDGE_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers 2 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" jetbridge_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
+  fi
+  for i in {1..50}; do alive control && break; sleep .1; done
+  alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
+  ;;
+stop)
+  for name in control redis mariadb; do
+    if alive "$name"; then
+      kill "$(cat "$BENCH/$name.pid")"
+      for i in {1..100}; do alive "$name" || break; sleep .1; done
+    fi
+  done
+  ;;
+status) for name in mariadb redis control; do if alive "$name"; then echo "$name running"; else echo "$name stopped"; fi; done ;;
+migrate) services; cli --site control.localhost migrate ;;
+test) services; (cd "$BENCH/sites"; env JETBRIDGE_DATA_DIR="$JETBRIDGE_DATA_DIR" "$BENCH/env/bin/python" -m pytest "$ROOT/apps/jetbridge_control/jetbridge_control/tests" -v) ;;
+*) echo 'Usage: control-bench.sh init|start|stop|status|migrate|test'; exit 2 ;;
+esac
