@@ -31,7 +31,7 @@ try:
         path.chmod(0o600)
         frappe.db.commit()
     elif action == 'quantity':
-        rows = frappe.get_all('Usage Ledger Entry', filters=dict(project=project), pluck='quantity')
+        rows = frappe.get_all('Usage Ledger Entry', filters=dict(project=project,unit='inner_transport_octets'), pluck='quantity')
         print(sum(int(q) for q in rows))
     elif action == 'publish':
         period = frappe.utils.nowdate()[:7]
