@@ -13,3 +13,6 @@ artifacts/*.tgz
 
 .pytest_cache/
 *.egg-info/
+
+# Intentionally retained scale commands, measurements, failures and cleanup proof.
+!docs/scale-artifacts/*.log
