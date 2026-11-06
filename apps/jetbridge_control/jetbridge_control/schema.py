@@ -13,3 +13,12 @@ def after_migrate():
         ('Usage Ledger Entry', ['usage_generation', 'sequence']),
     ]:
         frappe.db.add_unique(doctype, fields)
+
+    # Metering history is append-only: hot lookups must remain scoped as it grows.
+    for doctype, fields in [
+        ('Usage Ledger Entry', ['project', 'session']),
+        ('Usage Ledger Entry', ['project', 'connection', 'leg_type', 'disposition', 'window_end']),
+        ('Usage Revision', ['project', 'period', 'sealed']),
+        ('Outbox', ['delivered_at', 'topic']),
+    ]:
+        frappe.db.add_index(doctype, fields)

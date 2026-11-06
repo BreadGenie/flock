@@ -80,3 +80,17 @@ def test_duration_excludes_failed_setup_and_windows_beyond_authority():
     with pytest.raises(ControlError) as error:
         ledger.accept({**b,'connection':claims['connection']})
     assert error.value.code=='scope_mismatch'
+
+def test_evidence_exports_latest_accepted_event_window_per_source():
+    b=sample()
+    ledger.accept(b)
+    ledger.accept({**b,'sequence':'2','cumulative':'250'})
+    session=frappe.db.get_value('Connection Intent',b['connection'],'session')
+    view=ledger.dispatch('usage-evidence',dict(project=b['project'],session=session))
+    assert view['direct']=='250'
+    assert len(view['watermarks'])==1
+    mark=view['watermarks'][0]
+    assert mark['sequence']=='2'
+    assert mark['cumulative']=='250'
+    assert mark['window_end']==b['window_end']
+    assert mark['leg_type']=='direct'
