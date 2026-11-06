@@ -22,7 +22,7 @@ test('one paused SFU audio Consumer is recreated while video and reverse media k
   pause(audio.consumerId);const start=Date.now();
   await b.waitForTimeout(1000);const frozen=(await sample(b)).find((s:any)=>s.producerId===audio.producerId);await b.waitForTimeout(1000);expect((await sample(b)).find((s:any)=>s.producerId===audio.producerId).bytesReceived).toBe(frozen.bytesReceived);
   await expect.poll(async()=> (await sample(b)).some((s:any)=>s.producerId===audio.producerId&&s.consumerId!==audio.consumerId&&s.bytesReceived>0),{timeout:15000}).toBe(true);
-  console.log('receive repair observed ms',Date.now()-start);
+  const repairMs=Date.now()-start;const report=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));const attempt=report.recovery.find((e:any)=>e.id===audio.consumerId&&e.action==='recreate_consumer');expect(attempt).toBeTruthy();console.log('receive detection/repair ms',attempt.at-start,repairMs);
   for(let i=0;i<3;i++){const before=await sample(b),reverse=await sample(a);await b.waitForTimeout(1000);const after=await sample(b),reverseAfter=await sample(a);expect(before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(s.kind!=='video'||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=='number'||v.totalAudioEnergy>s.totalAudioEnergy)))).toBe(true);expect(reverse.every((s:any)=>reverseAfter.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived))).toBe(true);expect(after.find((s:any)=>s.kind==='video').consumerId).toBe(video.consumerId);}
   expect((await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers).toHaveLength(2);
  }finally{await context.close();await app.close();}

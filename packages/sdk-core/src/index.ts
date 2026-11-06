@@ -52,22 +52,31 @@ export class Call {
   } = {}) {}
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
   private serverEvidence: any;
+  private lastCloseReason?:string;
   private seenProducers = new Set<string>();
   private serverPackets = new Map<string,number>();
   private healthTimer?: ReturnType<typeof setTimeout>;
   private healthEpoch = 0;
   private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; state:string}>();
   private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
-  private healthEvents: {at:number;id:string;action:string}[] = [];
+  private statsReads = new WeakMap<object,Promise<any[]>>();
+  private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
   /** Per-path evidence, independent of signaling join state. */
   mediaHealth() {return [...this.healthPaths].map(([id,p])=>({id,state:p.state,attempts:p.attempts,packets:p.packets}));}
   private recordHealth(id:string, action:string) {
-    this.healthEvents.push({at:Date.now(),id,action});
+    this.healthEvents.push({at:Date.now(),activation:this.generation,id,action});
     if(this.healthEvents.length>60)this.healthEvents.shift();
   }
   private async boundedStats(media: {getStats():Promise<RTCStatsReport>}): Promise<any[]> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try {return await Promise.race([media.getStats().then(r=>[...r.values()]),new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]);}
+    let pending=this.statsReads.get(media);
+    if(!pending){
+      pending=media.getStats().then(r=>[...r.values()]).catch(()=>[]);
+      this.statsReads.set(media,pending);
+      const read=pending;
+      void pending.finally(()=>{if(this.statsReads.get(media)===read)this.statsReads.delete(media);});
+    }
+    try {return await Promise.race([pending,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]);}
     catch {return [];}
     finally {clearTimeout(timer);}
   }
@@ -173,12 +182,15 @@ export class Call {
   private observeHealth(id:string, packets:number|undefined, eligible:boolean) {
     let path=this.healthPaths.get(id);
     if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
-    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible){path.flat=0;path.moving=0;path.packets=packets;return path;}
+    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible){path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
     if(packets>path.packets){path.flat=0;if(++path.moving>=3)path.state="healthy";}
     else if(Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
     path.packets=packets;
-    if(path.flat>=3 && path.attempts>=3 && !this.healthEvents.some(e=>e.id===id&&e.action==="exhausted")){
-      path.state="exhausted";this.recordHealth(id,"exhausted");this.onError?.(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
+    if(path.flat>=3 && path.attempts>=3){
+      path.state="exhausted";
+      if(!this.healthEvents.some(e=>e.id===id&&e.action==="exhausted")){
+        this.recordHealth(id,"exhausted");this.onError?.(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
+      }
     }
     return path;
   }
@@ -262,6 +274,7 @@ export class Call {
     };
     socket.onclose = (e) => {
       if (this.socket !== socket) return;
+      this.lastCloseReason=closureCodes[e.reason]??"socket_closed";
       const sources = [...this.desired].filter(s => s !== "screen");
       const recover = !!this.options.recovery && !this.recovering &&
         (e.code !== 4003 || e.reason === "replacement_unavailable");
@@ -637,6 +650,8 @@ export class Call {
         const counters:Record<string,number|null>={};
         for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
         return {direction:entry.direction,source:entry.source,producerId:entry.producerId,consumerId:entry.consumerId,kind:entry.kind,
+          sourceEnergy:entry.direction==="send"&&entry.kind==="audio"&&this.meters.get(entry.producerId)?.context.state==="running"?
+            this.meters.get(entry.producerId)!.values.reduce((sum,v)=>sum+v*v,0)/this.meters.get(entry.producerId)!.values.length:null,
           track:entry.track?{enabled:entry.track.enabled,muted:entry.track.muted,state:entry.track.readyState}:null,counters};
       }));
     };
@@ -650,8 +665,16 @@ export class Call {
       }
       return {...row,delta};
     });
-    const report={version:1,at:Date.now(),activation:generation,state:this.state,server:this.serverEvidence??null,
-      media,health:this.mediaHealth(),recovery:this.healthEvents.slice(-60),
+    const paths=await Promise.all([this.send,this.recv].filter((t):t is types.Transport=>!!t).map(async t=>{
+      const rows=await this.boundedStats(t);
+      const selected=rows.find(r=>r.type==="transport"&&r.selectedCandidatePairId)?.selectedCandidatePairId;
+      const pair=rows.find(r=>r.id===selected)||rows.find(r=>r.type==="candidate-pair"&&(r.selected||(r.nominated&&r.state==="succeeded")));
+      const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
+      return {id:t.id,direction:t.direction,state:t.connectionState,localClass:local?.candidateType??null,remoteClass:remote?.candidateType??null,protocol:local?.protocol??null};
+    }));
+    if(generation!==this.generation)throw new JetbridgeError("obsolete_activation","Diagnostic activation changed");
+    const report={version:1,at:Date.now(),activation:generation,state:this.state,lastCloseReason:this.lastCloseReason,server:this.serverEvidence??null,
+      media,paths,health:this.mediaHealth(),recovery:this.healthEvents.slice(-60),
       playback:playback.filter(p=>this.consumers.has(p.producerId)).slice(0,32).map(p=>({producerId:p.producerId,paused:typeof p.paused==="boolean"?p.paused:undefined,readyState:typeof p.readyState==="number"?p.readyState:undefined,playRejected:typeof p.playRejected==="boolean"?p.playRejected:undefined}))};
     let encoded=JSON.stringify(report);
     if(new TextEncoder().encode(encoded).length>65536)encoded=JSON.stringify({version:1,at:report.at,activation:generation,state:this.state,truncated:true});
