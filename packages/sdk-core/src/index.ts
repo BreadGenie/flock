@@ -51,6 +51,149 @@ export class Call {
     };
   } = {}) {}
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
+  private serverEvidence: any;
+  private lastCloseReason?:string;
+  private seenProducers = new Set<string>();
+  private serverPackets = new Map<string,number>();
+  private healthTimer?: ReturnType<typeof setTimeout>;
+  private healthEpoch = 0;
+  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; state:string}>();
+  private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
+  private statsReads = new WeakMap<object,Promise<any[]>>();
+  private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
+  /** Per-path evidence, independent of signaling join state. */
+  mediaHealth() {return [...this.healthPaths].map(([id,p])=>({id,state:p.state,attempts:p.attempts,packets:p.packets}));}
+  private recordHealth(id:string, action:string) {
+    this.healthEvents.push({at:Date.now(),activation:this.generation,id,action});
+    if(this.healthEvents.length>60)this.healthEvents.shift();
+  }
+  private async boundedStats(media: {getStats():Promise<RTCStatsReport>}): Promise<any[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending=this.statsReads.get(media);
+    if(!pending){
+      pending=media.getStats().then(r=>[...r.values()]).catch(()=>[]);
+      this.statsReads.set(media,pending);
+      const read=pending;
+      void pending.finally(()=>{if(this.statsReads.get(media)===read)this.statsReads.delete(media);});
+    }
+    try {return await Promise.race([pending,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]);}
+    catch {return [];}
+    finally {clearTimeout(timer);}
+  }
+  private sourceActive(p:types.Producer): boolean {
+    const track=p.track;
+    if(!track || track.readyState!=="live" || !track.enabled || track.muted)return false;
+    if(p.kind!=="audio")return false; // Static video cannot establish source activity.
+    let meter=this.meters.get(p.id);
+    if(!meter){
+      const context=new AudioContext(),analyser=context.createAnalyser();
+      context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
+      meter={context,analyser,values:new Float32Array(analyser.fftSize)};this.meters.set(p.id,meter);
+    }
+    if(meter.context.state!=="running"){void meter.context.resume().catch(()=>{});return false;}
+    meter.analyser.getFloatTimeDomainData(meter.values);
+    return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
+  }
+  private startHealth() {
+    clearTimeout(this.healthTimer);
+    const epoch=++this.healthEpoch, generation=this.generation;
+    const tick=async()=>{
+      if(epoch!==this.healthEpoch || generation!==this.generation || this.state!=="joined")return;
+      try {await this.sampleHealth(generation);} catch { /* unavailable is unknown */ }
+      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,1000);
+    };
+    this.healthTimer=setTimeout(tick,1000);
+  }
+  private async sampleHealth(generation:number) {
+    if(typeof document!=="undefined" && document.visibilityState==="hidden"){this.healthPaths.clear();return;}
+    let evidence:any;
+    try {evidence=await this.request("mediaEvidence");}catch{}
+    if(generation!==this.generation)return;
+    this.serverEvidence=evidence;
+    for(const [source,p] of this.publications){
+      const rows=await this.boundedStats(p);
+      if(generation!==this.generation)return;
+      const r=rows.find(r=>r.type==="outbound-rtp"&&!r.isRemote);
+      const active=this.sourceActive(p);
+      const ingress=evidence?.producers.find((v:any)=>v.id===p.id)?.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
+      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active);
+      if(!path || path.flat<3 || path.attempts>=3 || this.publications.get(source)!==p)continue;
+      path.flat=0;path.state="recovering";path.attempts++;
+      this.recordHealth(p.id,["replace_track","restart_send_ice","republish"][path.attempts-1]);
+      const track=p.track;
+      if(!track)continue;
+      if(path.attempts===1){
+        try {
+          await p.replaceTrack({track:null});
+          if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){track.stop();continue;}
+          await p.replaceTrack({track});
+        } catch(error) {
+          if(generation!==this.generation || this.publications.get(source)!==p)track.stop();
+          else if(!p.track)await p.replaceTrack({track});
+          throw error;
+        }
+      }else if(path.attempts===2 && this.send){
+        const send=this.send,iceParameters=await this.request("restartIce",{transportId:send.id});
+        if(generation===this.generation && this.send===send)await send.restartIce({iceParameters});
+      }else{
+        this.retained.set(source,track);this.publications.delete(source);p.close();
+        await this.request("closeProducer",{producerId:p.id});
+        if(generation===this.generation && this.desired.has(source)){
+          await this.publish(source);
+          const replacement=this.publications.get(source);
+          if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
+        }
+      }
+    }
+    if(evidence){
+      for(const producer of evidence.producers){
+        if(producer.connection===evidence.connection)continue;
+        const packets=producer.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
+        const previous=this.serverPackets.get(producer.id);
+        if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
+        if(!this.seenProducers.has(producer.id) && !this.tombstones.has(producer.id))this.subscribe(producer.id,producer.connection);
+        const c=this.consumers.get(producer.id);
+        if(!c)continue;
+        const rows=await this.boundedStats(c);
+        if(generation!==this.generation)return;
+        const r=rows.find(r=>r.type==="inbound-rtp");
+        // Sparse DTX and static sources provide insufficient evidence of expected media.
+        const eligible=!producer.paused && typeof previous==="number" && packets-previous>10;
+        const count=c.kind==="video" ? r?.framesDecoded : r?.packetsReceived;
+        const path=this.observeHealth(c.id,count,eligible);
+        if(!path || path.flat<3 || path.attempts>=3 || this.consumers.get(producer.id)!==c)continue;
+        path.flat=0;path.state="recovering";path.attempts++;
+        this.recordHealth(c.id,"recreate_consumer");
+        this.consumers.delete(producer.id);c.close();this.onTrackClosed?.(producer.id);
+        await this.request("closeConsumer",{consumerId:c.id});
+        if(generation!==this.generation || this.tombstones.has(producer.id))continue;
+        this.subscribe(producer.id,producer.connection);await this.subscriptions;
+        const replacement=this.consumers.get(producer.id);
+        if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
+      }
+      const current=new Set([...this.publications.values(),...this.consumers.values()].map(p=>p.id));
+      for(const id of this.healthPaths.keys())if(!current.has(id))this.healthPaths.delete(id);
+      const known=new Set<string>(evidence.producers.map((p:any)=>p.id));
+      for(const id of this.serverPackets.keys())if(!known.has(id))this.serverPackets.delete(id);
+      for(const id of this.seenProducers)if(!known.has(id))this.seenProducers.delete(id);
+    }
+    for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
+  }
+  private observeHealth(id:string, packets:number|undefined, eligible:boolean) {
+    let path=this.healthPaths.get(id);
+    if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
+    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible){path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
+    if(packets>path.packets){path.flat=0;if(++path.moving>=3)path.state="healthy";}
+    else if(Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
+    path.packets=packets;
+    if(path.flat>=3 && path.attempts>=3){
+      path.state="exhausted";
+      if(!this.healthEvents.some(e=>e.id===id&&e.action==="exhausted")){
+        this.recordHealth(id,"exhausted");this.onError?.(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
+      }
+    }
+    return path;
+  }
   private recoveryEpoch = 0;
   private recovering = false;
   private signalingUrl?: string;
@@ -131,6 +274,7 @@ export class Call {
     };
     socket.onclose = (e) => {
       if (this.socket !== socket) return;
+      this.lastCloseReason=closureCodes[e.reason]??"socket_closed";
       const sources = [...this.desired].filter(s => s !== "screen");
       const recover = !!this.options.recovery && !this.recovering &&
         (e.code !== 4003 || e.reason === "replacement_unavailable");
@@ -268,6 +412,7 @@ export class Call {
         this.subscribe(p.id,p.connection);
       this.buffered = [];
       await this.subscriptions;
+      this.startHealth();
   }
   private scheduleRenewal(expires: number) {
     clearTimeout(this.renewalTimer);
@@ -359,6 +504,7 @@ export class Call {
     return result;
   }
   private subscribe(id: string, connection?: string) {
+    this.seenProducers.add(id);
     const generation = this.generation, recv = this.recv, device = this.device;
     const current = () => generation === this.generation && this.recv === recv &&
       this.state === "joined" && !this.tombstones.has(id);
@@ -492,6 +638,48 @@ export class Call {
     consumers: {id:string;producerId:string;paused:boolean}[];
     transports: {id:string;direction:string}[];
   }> { return this.request("mediaInventory"); }
+  /** Redacted JSON suitable for a user-initiated problem report. No DOM discovery. */
+  async exportDiagnostics(playback: {producerId:string;paused?:boolean;readyState?:number;playRejected?:boolean}[] = []):Promise<string> {
+    const generation=this.generation;
+    const sample=async()=>{
+      const media=[...this.publications].map(([source,p])=>({direction:"send",source,producerId:p.id,consumerId:undefined as string|undefined,kind:p.kind,track:p.track,media:p as types.Producer|types.Consumer}));
+      media.push(...[...this.consumers].map(([id,c])=>({direction:"recv",source:undefined as any,producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c})));
+      return Promise.all(media.slice(0,32).map(async entry=>{
+        const rows=await this.boundedStats(entry.media);
+        const r=rows.find(r=>r.type===(entry.direction==="send"?"outbound-rtp":"inbound-rtp")&&!r.isRemote);
+        const counters:Record<string,number|null>={};
+        for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
+        return {direction:entry.direction,source:entry.source,producerId:entry.producerId,consumerId:entry.consumerId,kind:entry.kind,
+          sourceEnergy:entry.direction==="send"&&entry.kind==="audio"&&this.meters.get(entry.producerId)?.context.state==="running"?
+            this.meters.get(entry.producerId)!.values.reduce((sum,v)=>sum+v*v,0)/this.meters.get(entry.producerId)!.values.length:null,
+          track:entry.track?{enabled:entry.track.enabled,muted:entry.track.muted,state:entry.track.readyState}:null,counters};
+      }));
+    };
+    const before=await sample();await new Promise(r=>setTimeout(r,1000));const after=await sample();
+    if(generation!==this.generation)throw new JetbridgeError("obsolete_activation","Diagnostic activation changed");
+    const media=after.map(row=>{
+      const old=before.find(p=>p.producerId===row.producerId&&p.consumerId===row.consumerId);
+      const delta:Record<string,number|null>={};
+      for(const [key,value] of Object.entries(row.counters)){
+        const previous=old?.counters[key];delta[key]=typeof value==="number"&&typeof previous==="number"&&value>=previous?value-previous:null;
+      }
+      return {...row,delta};
+    });
+    const paths=await Promise.all([this.send,this.recv].filter((t):t is types.Transport=>!!t).map(async t=>{
+      const rows=await this.boundedStats(t);
+      const selected=rows.find(r=>r.type==="transport"&&r.selectedCandidatePairId)?.selectedCandidatePairId;
+      const pair=rows.find(r=>r.id===selected)||rows.find(r=>r.type==="candidate-pair"&&(r.selected||(r.nominated&&r.state==="succeeded")));
+      const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
+      return {id:t.id,direction:t.direction,state:t.connectionState,localClass:local?.candidateType??null,remoteClass:remote?.candidateType??null,protocol:local?.protocol??null};
+    }));
+    if(generation!==this.generation)throw new JetbridgeError("obsolete_activation","Diagnostic activation changed");
+    const report={version:1,at:Date.now(),activation:generation,state:this.state,lastCloseReason:this.lastCloseReason,server:this.serverEvidence??null,
+      media,paths,health:this.mediaHealth(),recovery:this.healthEvents.slice(-60),
+      playback:playback.filter(p=>this.consumers.has(p.producerId)).slice(0,32).map(p=>({producerId:p.producerId,paused:typeof p.paused==="boolean"?p.paused:undefined,readyState:typeof p.readyState==="number"?p.readyState:undefined,playRejected:typeof p.playRejected==="boolean"?p.playRejected:undefined}))};
+    let encoded=JSON.stringify(report);
+    if(new TextEncoder().encode(encoded).length>65536)encoded=JSON.stringify({version:1,at:report.at,activation:generation,state:this.state,truncated:true});
+    return encoded;
+  }
   async inboundStats() {
     const entries = [...this.consumers.entries()];
     const reports = await Promise.all(
@@ -557,6 +745,8 @@ export class Call {
   }
   private dispose(reason?: Error) {
     ++this.generation;
+    ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
+    for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
     this.sourceIntents.clear();
     this.sourceTails.clear();
     this.publishing.clear();

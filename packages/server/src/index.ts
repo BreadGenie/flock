@@ -1,3 +1,4 @@
+import {udpBuffer,udpObservation} from "./udp.js";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -25,8 +26,11 @@ type Peer = {
 };
 type Room = { router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
 export async function start(
-  options: { port?: number; rtcPort?: number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean } = {},
 ) {
+  const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
+  const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
+  const udp=()=>udpObservation(rtcPort,recvBufferSize,sendBufferSize);
   verifyNative();
   const generation = randomUUID();
   const store = openStore();
@@ -41,6 +45,7 @@ export async function start(
     listenInfos: [
       {
         protocol: "udp",
+        recvBufferSize,sendBufferSize,
         ip: process.env.RTC_LISTEN_IP ?? "127.0.0.1",
         announcedAddress: process.env.RTC_ANNOUNCED_IP ?? "127.0.0.1",
         port: options.rtcPort ?? Number(process.env.RTC_PORT ?? 50000),
@@ -116,7 +121,7 @@ export async function start(
     res.setHeader("Content-Type", "application/json");
     try {
       if (req.url === "/health") {
-        res.end(JSON.stringify({ status: "ok", protocol: 1 }));
+        res.end(JSON.stringify({ status: "ok", protocol: 1, udp:await udp() }));
         return;
       }
 
@@ -462,6 +467,29 @@ export async function start(
                     producerId: c.producerId,
                     kind: c.kind,
                     rtpParameters: c.rtpParameters,
+                  };
+                  break;
+                }
+                // Only an explicitly constructed, isolated test instance exposes this fixture.
+                case "testPauseConsumer": {
+                  if(!options.testFaults || !options.port)throw new Error("Unknown method");
+                  const c=peer.consumers.get(b.consumerId);
+                  if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
+                  await c.pause();break;
+                }
+                case "mediaEvidence": {
+                  const counters=async (media:{getStats():Promise<any[]>})=>{
+                    let timer:NodeJS.Timeout|undefined;
+                    try {
+                      const stats:any[]=await Promise.race([media.getStats(),new Promise<any[]>(r=>{timer=setTimeout(()=>r([]),1500);})]);
+                      return stats.map(s=>({type:s.type,packetsReceived:s.packetCount,bytesReceived:s.byteCount,score:s.score}));
+                    } catch {return [];} finally {clearTimeout(timer);}
+                  };
+                  const visible=[...room.peers].filter(p=>p===peer||peer!.grant.actions.includes("subscribe"));
+                  result={observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,udp:await udp(),
+                    producers:await Promise.all(visible.flatMap(p=>[...p.producers.values()].map(async producer=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,paused:producer.paused,stats:await counters(producer)}))).slice(0,32)),
+                    consumers:await Promise.all([...peer.consumers.values()].slice(0,32).map(async c=>({id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused,stats:await counters(c)}))),
+                    transports:[...peer.transports.values()].map(t=>({id:t.transport.id,direction:t.direction,ice:t.transport.iceState,dtls:t.transport.dtlsState})),
                   };
                   break;
                 }
