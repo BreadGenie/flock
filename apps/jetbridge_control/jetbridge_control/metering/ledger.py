@@ -1,0 +1,93 @@
+"""Trusted cumulative checkpoints, serialized with authority operations.
+No commit or external I/O in callbacks. All quantities are integer octets.
+"""
+import re
+from datetime import datetime
+from decimal import Decimal
+import json
+import frappe
+from frappe.utils import get_datetime
+from jetbridge_control.authority.operations import ControlError, canonical, digest, execute, insert
+
+
+def uint(value):
+    if not isinstance(value,str) or not re.fullmatch(r'0|[1-9][0-9]{0,19}',value):
+        raise ControlError('invalid_counter')
+    if int(value)>2**64-1: raise ControlError('invalid_counter')
+    return int(value)
+
+
+def _period(value):
+    if not isinstance(value,str) or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])',value): raise ControlError('invalid_period')
+    return value
+
+
+def _seals(project,period):
+    return frappe.get_all('Usage Revision',filters=dict(project=project,period=period,sealed=1),fields=['payload'])
+
+
+def accept(b):
+    project=b['project']
+    # Operation identity is source + boot + leg + sequence, scoped to project.
+    gid=digest([project,b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
+    seq=uint(b['sequence']); total=uint(b['cumulative'])
+    if seq==0 or b['leg_type'] not in ('direct','turn'): raise ControlError('invalid_counter')
+    start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
+    if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
+    period=end.strftime('%Y-%m')
+    def apply():
+        connection=frappe.get_doc('Connection Intent',b['connection'])
+        session=frappe.get_doc('Session',connection.session)
+        assignment=frappe.db.exists('Execution Assignment',digest([project,connection.session,b['execution_generation']]))
+        if connection.project!=project or connection.generation!=b['execution_generation'] or not assignment or session.project!=project:
+            raise ControlError('scope_mismatch')
+        if end>get_datetime(connection.expires_at): raise ControlError('outside_authority')
+        if frappe.db.exists('Usage Generation',gid):
+            g=frappe.get_doc('Usage Generation',gid)
+            if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
+        else:
+            insert('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
+        rows=frappe.get_all('Usage Ledger Entry',filters=dict(usage_generation=gid),fields=['sequence','cumulative','window_end'])
+        previous=max(rows,key=lambda r:int(r.sequence),default=None)
+        quantity=total
+        if previous:
+            if seq<int(previous.sequence): quantity=0
+            elif total<int(previous.cumulative): raise ControlError('counter_reset_requires_generation')
+            else:
+                quantity=total-int(previous.cumulative)
+                if end<get_datetime(previous.window_end): raise ControlError('reversed_window')
+        waived=b.get('waived',False) or bool(_seals(project,period))
+        reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
+        if waived: quantity=0
+        identity=digest([gid,b['sequence']])
+        insert('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
+        insert('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
+        return dict(accepted=True,entry=identity,quantity=str(quantity),disposition='waived' if waived else 'measured')
+    return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply)
+
+
+def revision(b, seal=False):
+    project=b['project']; period=_period(b['period'])
+    def apply():
+        seals=_seals(project,period)
+        if seals: return json.loads(seals[0].payload)
+        rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition'])
+        quantity=sum(int(r.quantity) for r in rows)
+        result=dict(project=project,period=period,quantity=str(quantity),waived_records=sum(r.disposition=='waived' for r in rows),sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=sorted(r.name for r in rows))
+        result['revision']=digest(result)
+        insert('Usage Revision',digest([project,period,b['operation_id']]),project=project,period=period,sealed=int(seal),payload=canonical(result))
+        return result
+    return execute(project,b['operation_id'],dict(kind='usage_seal' if seal else 'usage_revision',payload=b),None,apply)
+
+
+def dispatch(method,b):
+    if method=='usage-evidence': return evidence(b)
+    if method=='usage-checkpoint': return accept(b)
+    return revision(b,seal=method=='usage-seal')
+
+
+def evidence(b):
+    """Private fleet diagnostic export; no backend or participant exposure."""
+    if frappe.db.get_value('Session',b['session'],'project')!=b['project']: raise ControlError('scope_mismatch')
+    rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),fields=['leg_type','quantity','disposition'])
+    return dict(direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))

@@ -1,4 +1,4 @@
-from frappe.model.document import Document
+from jetbridge_control.metering.immutable import Immutable
 
-class UsageSequence(Document):
+class UsageSequence(Immutable):
     pass

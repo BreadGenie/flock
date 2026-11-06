@@ -68,6 +68,33 @@
       "label": "Window End",
       "fieldtype": "Datetime",
       "reqd": 1
+    },
+    {
+      "fieldname": "connection",
+      "label": "Connection",
+      "fieldtype": "Link",
+      "options": "Connection Intent"
+    },
+    {
+      "fieldname": "cumulative",
+      "label": "Cumulative",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "period",
+      "label": "Period",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "disposition",
+      "label": "Disposition",
+      "fieldtype": "Select",
+      "options": "measured\nwaived"
+    },
+    {
+      "fieldname": "reason",
+      "label": "Reason",
+      "fieldtype": "Data"
     }
   ],
   "permissions": [],
