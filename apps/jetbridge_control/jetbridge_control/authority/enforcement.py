@@ -81,7 +81,16 @@ def pending(b):
     return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
 
 def receipt(b):
-    row=frappe.get_doc('Outbox',b['id']); lock(row.project)
+    project=b.get('project')
+    if project:
+        # New callers carry scope so no stale Outbox read precedes serialization.
+        lock(project)
+        row=frappe.get_doc('Outbox',b['id'],for_update=True)
+        if row.project != project: raise ControlError('scope_mismatch')
+    else:
+        # Legacy single-owner callers remain supported; ambiguous conflicts retry.
+        row=frappe.get_doc('Outbox',b['id']); lock(row.project)
+        row=frappe.get_doc('Outbox',b['id'],for_update=True)
     payload=json.loads(row.payload)
     # Freeze the assignment roster at command acceptance. A later owner cannot
     # acknowledge a different execution's native close barrier.

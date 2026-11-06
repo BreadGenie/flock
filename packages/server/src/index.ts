@@ -118,7 +118,7 @@ export async function start(
       }
       const rows = await store.call<any[]>("pending", {});
       for (const row of rows) {
-        if (enforced.has(row.id)) { await store.call("receipt",{id:row.id,generation:enforced.get(row.id)}); enforced.delete(row.id); continue; }
+        if (enforced.has(row.id)) { await store.call("receipt",{id:row.id,project:row.payload.project,generation:enforced.get(row.id)}); enforced.delete(row.id); continue; }
         const room = rooms.get(roomKey(row.payload.project,row.payload.room));
         // No room is not evidence that an unknown/crashed worker stopped.
         if (!room) continue;
@@ -130,7 +130,7 @@ export async function start(
         // Channel barrier: closes have been handled in the native worker before receipt.
         await worker.dump();
         enforced.set(row.id,room.generation);
-        await store.call("receipt", {id: row.id, generation:room.generation});
+        await store.call("receipt", {id: row.id, project:row.payload.project, generation:room.generation});
         enforced.delete(row.id);
       }
       await store.call("reconcile", {});
