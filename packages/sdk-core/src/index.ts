@@ -56,11 +56,12 @@ export class Call {
   private rosterMembers=new Map<string,import("./session.js").Participant>();
   private rosterSync?:Promise<void>;
   private rosterDirty=false;
-  /** Iterate a stable, bounded roster snapshot. Restart on roster_reset. */
+  /** Page the reconciled roster without copying it into UI state on each change. */
   async *participants():AsyncGenerator<import("./session.js").Participant[]> {
-    let next:string|null=null;
-    do {const page:any=await this.request("rosterSnapshot",next?{next}:{});next=page.next;yield page.items;}while(next);
+    const members=[...this.rosterMembers.values()];
+    for(let offset=0;offset<members.length;offset+=64)yield members.slice(offset,offset+64);
   }
+  onParticipantDelta?: (change:{cursor:number;participant?:import("./session.js").Participant;removed?:string;reset?:boolean})=>void;
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
     if(this.rosterSync)return this.rosterSync;
@@ -84,6 +85,7 @@ export class Call {
         if(generation!==this.generation)return;
         this.rosterMembers=members;this.rosterCursor=cursor;
         this.onParticipants?.([...members.values()]);
+        this.onParticipantDelta?.({cursor,reset:true});
       }while(this.rosterDirty);
     })();
     this.rosterSync=work;
@@ -339,6 +341,7 @@ export class Call {
       );
     this.signalingUrl = url;
     const generation = ++this.generation;
+    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onmessage = (e) => {
@@ -367,6 +370,7 @@ export class Call {
         if(d.removed)this.rosterMembers.delete(d.removed);
         else this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
         this.rosterCursor=d.cursor;this.onParticipants?.([...this.rosterMembers.values()]);
+        this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
       } else if (m.event === "producerClosed") {

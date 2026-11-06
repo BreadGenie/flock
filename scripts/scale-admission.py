@@ -32,7 +32,7 @@ try:
             rss = int(Path(f'/proc/{child.pid}/status').read_text().split('VmRSS:')[1].split()[0])
         except (FileNotFoundError,IndexError):
             rss = None
-        print(json.dumps({'probeSupervisorPid': child.pid, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid)}), flush=True)
+        print(json.dumps({'probeSupervisorPid': child.pid, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid), 'elapsedSeconds': time.monotonic()-started, 'controlProcesses': processes(int(Path('.dev/control-bench/control.pid').read_text())), 'databaseProcesses': processes(int(Path('.dev/control-bench/mariadb.pid').read_text()))}), flush=True)
         if sample['memory'] > baseline['memory']+.1 or sample['cpu'] > 50 or time.monotonic()-started > float(os.environ.get('PROBE_DEADLINE_SECONDS','120')):
             raise RuntimeError('Admission probe exceeded pressure/deadline budget')
         time.sleep(1)

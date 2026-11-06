@@ -3,9 +3,10 @@ set -euxo pipefail
 mkdir -p .dev/scale-batch-1
 node_modules/.bin/esbuild tests/load/webrtc-browser.js --bundle --format=esm --outfile=.dev/scale-batch-1/probe.js
 tar -czf .dev/scale-batch-1/generator.tgz node_modules/playwright node_modules/playwright-core tests/load/webrtc-generator.mjs
+.dev/control-bench/env/bin/python scripts/scale-db-evidence.py
 node_modules/.bin/tsx tests/load/webrtc-host.ts &
 host_pid=$!
-cleanup(){ status=$?;trap - EXIT;kill "$host_pid" || true;wait "$host_pid" || true;rm -f .dev/scale-batch-1/generator.tgz;exit "$status"; }
+cleanup(){ status=$?;trap - EXIT;.dev/control-bench/env/bin/python scripts/scale-db-evidence.py;kill "$host_pid" || true;wait "$host_pid" || true;rm -f .dev/scale-batch-1/generator.tgz;exit "$status"; }
 trap cleanup EXIT
 for i in {1..100}; do if curl -fsS http://127.0.0.1:7898/ >/dev/null;then break;fi;sleep .1;done
 # The only remotely forwarded listeners are Jetbridge's test HTTP and ICE TCP ports.
