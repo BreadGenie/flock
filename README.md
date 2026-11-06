@@ -16,6 +16,8 @@ cat .dev/public-url
 Open the printed HTTPS URL from two browsers, use the same room and different subjects, Join, Camera and Mic. Direct media targets **103.48.90.246 UDP 50000**. Append `?ice=relay&turn=udp` or `?ice=relay&turn=tcp` to force TURN. TLS uses `turn=tls` but the generated self-signed certificate is not suitable for ordinary browser trust. The tunnel carries demo/signaling only; media still needs reachable inbound ports. This is a public synthetic demo with open alpha admission: anyone knowing its URL can request a demo grant. Use synthetic media and stop it when finished.
 
 `./scripts/dev.sh start` keeps the loopback media profile and starts TURN if built. SDK clients can use `new Call({iceTransportPolicy:'relay', turnTransport:'udp'})`; iceServers arrive only in authenticated join responses. Diagnostics: `await window.jetbridge.selectedCandidates()` and `await window.jetbridge.inboundStats()`.
+Media lifecycle, opt-in recovery and renewal: [SDK lifecycle](docs/stability-sdk-lifecycle.md). Qualification: [stability batch A evidence](docs/stability-batch-a-evidence.md).
+
 
 Additional environment configuration: `PUBLIC_IP` (103.48.90.246), `TURN_LISTEN_IP` (172.16.0.2 public / 127.0.0.1 local), `TURN_PORT` (3478 UDP/TCP), `TURN_TLS_PORT` (5349 TLS), `TURN_MIN_PORT`/`TURN_MAX_PORT` (50200/50400 UDP relay), `TURN_URLS` (comma-separated URLs), `CLOUDFLARED_BIN` (installed executable or detected T3 tool), `TUNNEL_METRICS_PORT` (7890 loopback), `BUILD_JOBS` (4). Media bind/announced IP overrides below still apply. Public inbound NAT must preserve the listener and relay ports. All secrets, keys and generated configuration remain ignored under `.dev/`; TURN secret/key/config are mode 0600. Logs/PIDs also include `turn` and `tunnel`.
 
