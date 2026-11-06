@@ -28,6 +28,7 @@ type Room = { router: mediasoup.types.Router; peers: Set<Peer>; lease: number; s
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean } = {},
 ) {
+  const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
   const udp=()=>udpObservation(rtcPort,recvBufferSize,sendBufferSize);
@@ -62,6 +63,9 @@ export async function start(
   function cleanup(peer: Peer, room: Room, preserve = false) {
     if (!room.peers.delete(peer)) return;
     notifyParticipants(room);
+    for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
+    // Fault entries are receiver-owned, including publications owned by another peer.
+    for(const key of testBlackholes.keys())if(key.startsWith(peer.grant.connection+":"))testBlackholes.delete(key);
     void store.call("release-connection", { project: peer.grant.project, connection: peer.grant.connection }).catch((e) => console.error("Connection release pending", e.code));
     clearTimeout(peer.timer);
     for (const p of peer.producers.values()) {
@@ -453,6 +457,7 @@ export async function start(
                     producerId: b.producerId,
                     rtpCapabilities: b.rtpCapabilities,
                     paused: true,
+                    appData: {transportId:t.transport.id},
                   });
                   peer.consumers.set(c.id, c);
                   c.on("producerclose", () => {
@@ -475,7 +480,15 @@ export async function start(
                   if(!options.testFaults || !options.port)throw new Error("Unknown method");
                   const c=peer.consumers.get(b.consumerId);
                   if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
+                  if(b.permanent)testBlackholes.set(peer.grant.connection+":"+c.producerId,b.permanent==="transport"?String(c.appData.transportId):true);
                   await c.pause();break;
+                }
+                case "requestKeyFrame": {
+                  requireAction("subscribe");
+                  const c=peer.consumers.get(b.consumerId);
+                  if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
+                  if(c.kind!=="video")throw new Error("Video consumer required");
+                  await c.requestKeyFrame();break;
                 }
                 case "mediaEvidence": {
                   const counters=async (media:{getStats():Promise<any[]>})=>{
@@ -513,7 +526,8 @@ export async function start(
                   const c = peer.consumers.get(b.consumerId);
                   if (!c)
                     throw new AuthError("scope_mismatch", "Unknown consumer");
-                  await c.resume();
+                  const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
+                  if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
                   break;
                 }

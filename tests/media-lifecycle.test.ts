@@ -20,6 +20,8 @@ test('gateway cleanup is connection-owned and idempotent, and readiness accepts 
   const producer=(await a.request('produce',{transportId:send.id,kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],encodings:[{ssrc:123456}],rtcp:{cname:'lifecycle'}}})).result;
   assert.ok(producer?.id);
   const consumer=(await b.request('consume',{transportId:recv.id,producerId:producer.id,rtpCapabilities:b.joined.rtpCapabilities})).result;assert.ok(consumer?.id);
+  assert.equal((await a.request('requestKeyFrame',{consumerId:consumer.id})).error.code,'scope_mismatch');
+  assert.ok((await b.request('requestKeyFrame',{consumerId:consumer.id})).error);
   assert.equal((await a.request('closeConsumer',{consumerId:consumer.id})).error.code,'scope_mismatch');
   assert.equal((await a.request('closeTransport',{transportId:recv.id})).error.code,'scope_mismatch');
   for(let retry=0;retry<2;retry++)assert.ok((await b.request('resume',{consumerId:consumer.id})).result);
