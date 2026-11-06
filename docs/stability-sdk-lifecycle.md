@@ -50,3 +50,45 @@ No renewal revives expired native authority. Failed renewal surfaces
 The local demo opts into this behavior with `?recovery=1`. Its backend still owns
 all grant issuance. Direct and relay renewal qualification is recorded separately
 in `stability-batch-a-evidence.md`; this document makes no production fencing claim.
+
+## Media health and bounded repair
+
+`mediaHealth()` reports exact Producer/Consumer IDs, typed `MediaHealthState`,
+attempt counts and `expectedActivity` (`active` or `unknown`). This is separate
+from signaling state. Core owns the sampler and repair ladder; framework bindings
+continue to expose core errors. `onError` receives `JetbridgeError` with code
+`media_recovery_exhausted` when a path gives up. Applications should show that
+error and offer an explicit reconnect or leave. Joined state alone is not health.
+
+Video source activity uses changes in a private 16×16 captured-track pixel sample,
+not outbound RTP, encoding counts or frame timestamps. No pixels are exported or
+retained in reports. Static or unavailable capture, rejected probe playback,
+missing/reset counters and hidden documents cannot establish a stall. Sampling
+is conservative: small or periodic motion may remain unknown. It does not prove
+camera/display provenance or physically visible content. Audio retains its source
+energy meter. Receivers require positive exact-Producer ingress evidence. A
+natively muted receiver supplies independent no-delivery evidence before its
+first RTP report; missing stats alone do not.
+
+After three eligible flat samples and the startup grace, send repair tries track
+reattachment, send ICE restart, republication of the owned track, then one send
+transport replacement. Video receive repair requests an owned keyframe, recreates
+the Consumer at most twice, then replaces the receive transport once. Audio uses
+three Consumer recreations before that transport replacement. Replacements reuse
+current authority and owned tracks, without capture prompts. The opposite
+transport is retained. Other paths sharing the replaced transport are recreated,
+so this does not promise uninterrupted media on that direction.
+
+The next three eligible flat samples after the ladder produce typed exhaustion;
+there is no automatic infinite reconnect loop. Three successive progress samples
+are needed to clear degradation. Counter decreases require fresh positive
+progress before becoming eligible again. Missing evidence stays unknown.
+Visibility changes preserve attempt budgets; renewal creates a fenced media
+activation. A late repair may not stop a track transferred to renewed authority.
+
+Inventory polling reconciles both lost publication and lost closure events.
+`exportDiagnostics([{producerId, playRejected, paused, readyState}])` accepts only
+application-supplied playback metadata: playback rejection and actual media loss
+are different observations. RTP and decode may continue while an element cannot
+play. See [batch C evidence](stability-batch-c-evidence.md) for measured local
+bounds; polling is not a real-time scheduling guarantee.
