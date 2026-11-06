@@ -9,4 +9,5 @@ if ! "${PYTHON:-python3}" -m pip --version >/dev/null 2>&1; then
   export PYTHON="$PWD/.dev/python/bin/python"
 fi
 yarn install --frozen-lockfile --non-interactive
+./scripts/build-mediasoup.sh
 yarn setup

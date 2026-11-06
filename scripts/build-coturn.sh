@@ -16,6 +16,7 @@ for(const s of JSON.parse(readFileSync('scripts/turn-sources.json'))){
  execFileSync('tar',['xf',f,'-C','.dev/build'],{stdio:'inherit'});
 }
 JS
+for patchfile in native/coturn/*.patch; do patch -d .dev/build/coturn-4.18.0 -p1 < "$patchfile"; done
 export LD_LIBRARY_PATH="$PREFIX/lib:$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 export CC="${CC:-gcc}" CXX="${CXX:-g++}"
 export PKGCONFIG="${PKGCONFIG:-$(command -v pkg-config)}"

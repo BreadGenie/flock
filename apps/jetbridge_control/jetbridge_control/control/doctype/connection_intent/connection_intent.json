@@ -55,6 +55,11 @@
       "label": "Expires At",
       "fieldtype": "Datetime",
       "reqd": 1
+    },
+    {
+      "fieldname": "generation",
+      "label": "Generation",
+      "fieldtype": "Data"
     }
   ],
   "permissions": [],

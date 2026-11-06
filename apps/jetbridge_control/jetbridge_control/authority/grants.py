@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import re
@@ -24,6 +24,12 @@ def backend(header):
         raise ControlError('invalid_credentials')
     return row.project
 
+def allowed(project, room, subject):
+    row = frappe.db.get_value('Room', digest([project, room]), ['status', 'banned_subjects'], as_dict=True)
+    if row:
+        if row.status != 'open': raise ControlError('room_ended')
+        if subject in json.loads(row.banned_subjects or '[]'): raise ControlError('subject_banned')
+
 def issue(project, b):
     room, subject = name(b.get('room')), name(b.get('subject'))
     endpoint = name(b.get('endpoint', subject))
@@ -32,7 +38,11 @@ def issue(project, b):
     ttl = b.get('ttl', 300)
     if type(ttl) is not int or not 1 <= ttl <= 300:
         raise ControlError('invalid_request')
+    actions = b.get('actions', ['publish_audio','publish_video','publish_screen','subscribe'])
+    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe'] for a in actions):
+        raise ControlError('invalid_actions')
     def apply():
+        allowed(project, room, subject)
         rid = digest([project, room])
         if not frappe.db.exists('Room', rid):
             insert('Room', rid, project=project, room_id=room, resource_version=0, status='open')
@@ -42,7 +52,7 @@ def issue(project, b):
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
         claims = dict(v=1, iss='jetbridge-local', aud='jetbridge-participant', project=project, room=room,
-                      subject=subject, endpoint=endpoint, actions=['join','publish','subscribe'], session=sid,
+                      subject=subject, endpoint=endpoint, actions=actions, session=sid,
                       incarnation=1, connection=connection, jti=jti, exp=int(time.time())+ttl)
         insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp']),
@@ -67,11 +77,22 @@ def consume(b):
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
     def apply():
+        allowed(grant.project, claims['room'], claims['subject'])
         if claims['exp'] <= time.time():
             raise ControlError('grant_expired')
         if grant.consumed_at:
             raise ControlError('grant_replayed')
-        frappe.db.set_value('Grant', gid, 'consumed_at', now_datetime())
+        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
+        previous = b.get('renew_connection')
+        if previous:
+            old = frappe.get_doc('Connection Intent', previous)
+            if (old.project, old.session, old.subject, old.endpoint) != (grant.project, grant.session, grant.subject, grant.endpoint):
+                raise ControlError('scope_mismatch')
+            if old.status != 'active' or get_datetime(old.expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None):
+                raise ControlError('authority_expired')
+            frappe.db.set_value('Connection Intent', previous, dict(expires_at=grant.expires_at, grant=gid))
+            claims['connection'] = previous
+            return claims
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='intended', expires_at=grant.expires_at)
