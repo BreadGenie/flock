@@ -8,7 +8,7 @@ function client(url:string) {
  const ws=new WebSocket(url); let id=0;
  const waits=new Map<number,(v:any)=>void>();
  ws.on('message',raw=>{const m=JSON.parse(raw.toString()); waits.get(m.id)?.(m);waits.delete(m.id);});
- return {ws,ready:new Promise<void>(r=>ws.once('open',r)),request:(method:string,data:any)=>new Promise<any>((r,j)=>{const n=++id;const timer=setTimeout(()=>j(new Error('timeout')),5000);waits.set(n,m=>{clearTimeout(timer);r(m);});ws.send(JSON.stringify({id:n,method,data}));})};
+ return {ws,ready:new Promise<void>(r=>ws.once('open',r)),request:(method:string,data:any)=>new Promise<any>((r,j)=>{const n=++id;const timer=setTimeout(()=>j(new Error('timeout: '+method)),5000);waits.set(n,m=>{clearTimeout(timer);r(m);});ws.send(JSON.stringify({id:n,method,data}));})};
 }
 test('action grants, fresh reconnect, live renewal and typed moderation receipts',async()=>{
  const app=await start({port:7889,rtcPort:50098});const sockets:WebSocket[]=[];
@@ -43,4 +43,41 @@ test('action grants, fresh reconnect, live renewal and typed moderation receipts
    if(kind==='end_room')assert.equal((await mint()).code,'room_ended');
   }
  }finally {for(const ws of sockets)ws.terminate();await app.close();}
+});
+
+test('gateway restart mid-call refuses replacement before margin and rejoins after it', {timeout:90000}, async()=>{
+ const {spawn}=await import('node:child_process');
+ const {once}=await import('node:events');
+ const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const base='http://127.0.0.1:7893';
+ let child:any;
+ const sockets:WebSocket[]=[];
+ const launch=async()=>{
+  child=spawn(process.execPath,['packages/server/dist/index.js'],{env:{...process.env,SERVER_PORT:'7893',RTC_PORT:'50097'},stdio:['ignore','pipe','pipe']});
+  child.stderr.pipe(process.stderr);
+  await new Promise<void>((resolve,reject)=>{child.stdout.on('data',(s:Buffer)=>{if(s.toString().includes('signaling ready'))resolve();});child.once('exit',()=>reject(new Error('gateway exited')));});
+ };
+ const room='restart-'+randomUUID();
+ const join=async()=>{
+  const grant=await (await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject:'restart'})})).json();
+  const c=client(base.replace('http:','ws:')+'/signal');sockets.push(c.ws);await c.ready;
+  return {c,grant};
+ };
+ try {
+  await launch(); const first=await join();
+  const started=Date.now();
+  assert.ok((await first.c.request('join',first.grant)).result);
+  assert.ok((await first.c.request('createTransport',{direction:'send'})).result);
+  const exited=once(child,'exit');child.kill('SIGKILL');await exited;
+  await launch();const refused=await join();
+  const closed=new Promise<string>(r=>refused.c.ws.once('close',(_,reason)=>r(reason.toString())));
+  void refused.c.request('join',refused.grant).catch(()=>{});
+  assert.equal(await closed,'replacement_unavailable');
+  await new Promise(r=>setTimeout(r,Math.max(0,started+66000-Date.now())));
+  console.log('restart recovery after',Date.now()-started);
+  const recovered=await join();assert.ok((await recovered.c.request('join',recovered.grant)).result);
+ } finally {
+  for(const ws of sockets)ws.terminate();
+  if(child && child.exitCode===null){const exited=once(child,'exit');child.kill('SIGTERM');await exited;}
+ }
 });

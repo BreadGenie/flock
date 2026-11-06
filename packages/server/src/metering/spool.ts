@@ -4,26 +4,40 @@ import { dirname } from 'node:path';
 // SQLite FULL commits precede checkpoint acknowledgement. Never delete before receipt.
 export class Spool {
  private db: DatabaseSync;
- constructor(path:string, private maxPending=100000) {
+ constructor(path:string, private maxPending=100000, private limits:{maxPendingBytes?:number;maxActive?:number}={}) {
   mkdirSync(dirname(path),{recursive:true,mode:0o700});
   this.db=new DatabaseSync(path);
   this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
    CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, body TEXT NOT NULL, ack INTEGER NOT NULL DEFAULT 0);
+   CREATE INDEX IF NOT EXISTS records_pending ON records(ack,id);
    CREATE TABLE IF NOT EXISTS active(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
-   CREATE TABLE IF NOT EXISTS cursors(identity TEXT PRIMARY KEY, sequence TEXT NOT NULL);`);
+   CREATE TABLE IF NOT EXISTS cursors(identity TEXT PRIMARY KEY, sequence TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS capacity(id INTEGER PRIMARY KEY CHECK(id=1), pending INTEGER NOT NULL, bytes INTEGER NOT NULL, active INTEGER NOT NULL);
+   INSERT OR IGNORE INTO capacity SELECT 1, COUNT(*), COALESCE(SUM(length(CAST(body AS BLOB))),0), (SELECT COUNT(*) FROM active) FROM records WHERE ack=0;
+   CREATE TRIGGER IF NOT EXISTS record_insert AFTER INSERT ON records WHEN NEW.ack=0 BEGIN
+    UPDATE capacity SET pending=pending+1, bytes=bytes+length(CAST(NEW.body AS BLOB)) WHERE id=1; END;
+   CREATE TRIGGER IF NOT EXISTS record_ack AFTER UPDATE OF ack ON records WHEN OLD.ack=0 AND NEW.ack=1 BEGIN
+    UPDATE capacity SET pending=pending-1, bytes=bytes-length(CAST(OLD.body AS BLOB)) WHERE id=1; END;
+   CREATE TRIGGER IF NOT EXISTS record_delete AFTER DELETE ON records WHEN OLD.ack=0 BEGIN
+    UPDATE capacity SET pending=pending-1, bytes=bytes-length(CAST(OLD.body AS BLOB)) WHERE id=1; END;
+   CREATE TRIGGER IF NOT EXISTS active_insert AFTER INSERT ON active BEGIN UPDATE capacity SET active=active+1 WHERE id=1; END;
+   CREATE TRIGGER IF NOT EXISTS active_delete AFTER DELETE ON active BEGIN UPDATE capacity SET active=active-1 WHERE id=1; END;`);
  }
  append(sample:Record<string,unknown>) {
   const identity=JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);
   this.db.exec('BEGIN IMMEDIATE');
   try {
-   if (Number((this.db.prepare('SELECT COUNT(*) AS n FROM records WHERE ack=0').get() as any).n)>=this.maxPending) throw Error('metering_spool_full');
    const prior=this.db.prepare('SELECT sequence FROM cursors WHERE identity=?').get(identity) as any;
    const sequence=(BigInt(prior?.sequence??'0')+1n).toString();
    const body={...sample,sequence};
+   const isActive=this.db.prepare('SELECT 1 FROM active WHERE identity=?').get(identity);
+   const capacity=this.db.prepare('SELECT pending,bytes,active FROM capacity WHERE id=1').get() as any;
+   if(!isActive && capacity.active>=(this.limits.maxActive??10000)) throw Error('metering_active_full');
+   if(capacity.pending>=this.maxPending || capacity.bytes+Buffer.byteLength(JSON.stringify(body))>(this.limits.maxPendingBytes??64*1024*1024)) throw Error('metering_spool_full');
    this.db.prepare('INSERT OR REPLACE INTO cursors VALUES(?,?)').run(identity,sequence);
    this.db.prepare('DELETE FROM records WHERE ack=1').run();
    this.db.prepare('INSERT INTO records(body) VALUES(?)').run(JSON.stringify(body));
-   this.db.prepare('INSERT OR REPLACE INTO active VALUES(?,?)').run(identity,JSON.stringify(body));
+   this.db.prepare('INSERT INTO active VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body').run(identity,JSON.stringify(body));
    this.db.exec('COMMIT'); return body;
   } catch(e) { this.db.exec('ROLLBACK');throw e; }
  }
