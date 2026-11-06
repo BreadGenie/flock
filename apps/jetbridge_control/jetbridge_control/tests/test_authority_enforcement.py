@@ -121,3 +121,69 @@ def test_authority_deadlines_are_utc_on_non_utc_hosts(monkeypatch, zone):
         if prior is None: os.environ.pop('TZ', None)
         else: os.environ['TZ']=prior
         time.tzset()
+
+def test_moderation_waits_for_every_assignment_barrier():
+    from jetbridge_control.authority.enforcement import retire
+    p,c=setup()
+    # A retired execution may still need an explicit native enforcement receipt.
+    retire(dict(project=p,session=c['session'],generation='owner'))
+    fresh=issue(p,dict(room='room',subject='bob'))
+    second=consume(dict(token=fresh['token'],project=p,room='room',protocol=1))
+    lease(dict(project=p,session=c['session'],generation='next',node_id='node',worker_id='next-worker'))
+    activate(dict(project=p,connection=second['connection'],generation='next'))
+    moderate(p,dict(kind='end_room',room='room',operation_id='end'))
+    row=next(r for r in pending({}) if r['payload']['project']==p)
+    first=receipt(dict(id=row['id'],generation='owner'))
+    assert first['delivered'] is False
+    assert first['assignments']==['owner']
+    assert first['enforcement_receipt'] is None
+    assert any(r['id']==row['id'] for r in pending({}))
+    assert receipt(dict(id=row['id'],generation='owner'))['delivered'] is False
+    assert receipt(dict(id=row['id'],generation='next'))['delivered'] is True
+    assert not any(r['id']==row['id'] for r in pending({}))
+
+def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
+    from concurrent.futures import ThreadPoolExecutor
+    from jetbridge_control.authority.enforcement import retire
+    p,c=setup()
+    retire(dict(project=p,session=c['session'],generation='owner'))
+    fresh=issue(p,dict(room='room',subject='bob'))
+    second=consume(dict(token=fresh['token'],project=p,room='room',protocol=1))
+    lease(dict(project=p,session=c['session'],generation='next',node_id='node',worker_id='next-worker'))
+    activate(dict(project=p,connection=second['connection'],generation='next'))
+    moderate(p,dict(kind='end_room',room='room',operation_id='end'))
+    row=next(r for r in pending({}) if r['payload']['project']==p)
+    frappe.db.commit()
+    # Hold the real transaction seam until both receipt callers are waiting.
+    frappe.db.sql('select name from `tabProject` where name=%s for update',p)
+    ids=[]
+    def acknowledge(generation):
+        frappe.init(site='control.localhost',sites_path=os.getcwd());frappe.connect()
+        try:
+            ids.append(frappe.db.sql('select connection_id()')[0][0])
+            result=receipt(dict(id=row['id'],generation=generation,project=p))
+            frappe.db.commit()
+            return result
+        finally:
+            frappe.db.rollback();frappe.destroy()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures=[pool.submit(acknowledge,g) for g in ('owner','next')]
+            try:
+                deadline=time.monotonic()+5
+                while True:
+                    processes=frappe.db.sql('show full processlist',as_dict=True)
+                    waiting=[r for r in processes if r.Id in ids and 'select resource_version' in (r.Info or '')]
+                    if len(waiting)==2:break
+                    if time.monotonic()>deadline:pytest.fail('receipt callers did not reach the held transaction')
+                    time.sleep(.01)
+            finally:
+                frappe.db.commit()
+            results=[f.result(timeout=5) for f in futures]
+        assert sorted(r['delivered'] for r in results)==[False,True]
+        assert not any(r['id']==row['id'] for r in pending({}))
+    finally:
+        frappe.db.rollback()
+        # Retire only this synthetic command even when the regression is reproduced.
+        for g in ('owner','next'):receipt(dict(id=row['id'],generation=g))
+        frappe.db.commit()

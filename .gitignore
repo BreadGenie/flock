@@ -16,3 +16,5 @@ artifacts/*.tgz
 
 # Intentionally retained scale commands, measurements, failures and cleanup proof.
 !docs/scale-artifacts/*.log
+
+!docs/scale-batch-1-artifacts/*.log

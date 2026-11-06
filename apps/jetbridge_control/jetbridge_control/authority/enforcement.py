@@ -28,7 +28,13 @@ def moderate(project, b):
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
         for cid in connections: frappe.db.set_value('Connection Intent',cid,'status','revoked')
-        return dict(accepted=True,project=project,room=room,subject=subject,reason=kind,connections=connections)
+        assignments = {}
+        unassigned = []
+        for cid in connections:
+            generation = frappe.db.get_value('Connection Intent',cid,'generation')
+            if generation: assignments.setdefault(generation,[]).append(cid)
+            else: unassigned.append(cid)
+        return dict(accepted=True,project=project,room=room,subject=subject,reason=kind,connections=connections,assignments=assignments,unassigned=unassigned)
     return execute(project,b['operation_id'],dict(kind=kind,payload=b),b.get('expected_resource_version'),apply)
 
 def lease(b):
@@ -75,16 +81,40 @@ def pending(b):
     return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
 
 def receipt(b):
-    row=frappe.get_doc('Outbox',b['id']); lock(row.project)
+    project=b.get('project')
+    if project:
+        # New callers carry scope so no stale Outbox read precedes serialization.
+        lock(project)
+        row=frappe.get_doc('Outbox',b['id'],for_update=True)
+        if row.project != project: raise ControlError('scope_mismatch')
+    else:
+        # Legacy single-owner callers remain supported; ambiguous conflicts retry.
+        row=frappe.get_doc('Outbox',b['id']); lock(row.project)
+        row=frappe.get_doc('Outbox',b['id'],for_update=True)
     payload=json.loads(row.payload)
-    # Only a worker generation which owned each target can acknowledge it. Missing
-    # targets are not proof: expiry is reconciled separately, never called enforcement.
-    for cid in payload['connections']:
-        generation=frappe.db.get_value('Connection Intent',cid,'generation')
-        if generation and generation != b['generation']: raise ControlError('scope_mismatch')
+    # Freeze the assignment roster at command acceptance. A later owner cannot
+    # acknowledge a different execution's native close barrier.
+    assignments=payload.get('assignments')
+    if assignments is None:  # Backward-compatible delivery of existing outbox rows.
+        assignments={}
+        for cid in payload['connections']:
+            generation=frappe.db.get_value('Connection Intent',cid,'generation')
+            if generation: assignments.setdefault(generation,[]).append(cid)
+    generation=b['generation']
+    if assignments and generation not in assignments: raise ControlError('scope_mismatch')
+    receipts=json.loads(row.get('assignment_receipts') or '{}')
+    if not receipts and row.delivered_at:
+        saved=json.loads(row.enforcement_receipt or '{}')
+        receipts=saved.get('assignments') or {saved.get('generation'):dict(observed_at=saved.get('observed_at'))}
+    receipts.setdefault(generation,dict(observed_at=time.time()))
+    delivered=all(g in receipts for g in assignments) and not payload.get('unassigned')
+    result=dict(generation=generation,reason=payload['reason'],observed_at=time.time(),assignments=receipts)
     if not row.delivered_at:
-        frappe.db.set_value('Outbox',row.name,dict(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),enforcement_receipt=json.dumps(dict(generation=b['generation'],reason=payload['reason'],observed_at=time.time()))))
-    return dict(delivered=True)
+        values=dict(assignment_receipts=json.dumps(receipts))
+        if delivered:
+            values.update(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),enforcement_receipt=json.dumps(result))
+        frappe.db.set_value('Outbox',row.name,values)
+    return dict(delivered=bool(row.delivered_at) or delivered,assignments=sorted(receipts),enforcement_receipt=json.loads(row.enforcement_receipt) if row.enforcement_receipt else (result if delivered else None))
 
 def reconcile(b):
     # An expired intent cannot allocate or renew. Keep undelivered moderation rows
