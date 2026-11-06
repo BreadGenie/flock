@@ -136,6 +136,38 @@ export class Call {
         }
       }
     }
+    if(evidence){
+      for(const producer of evidence.producers){
+        if(producer.connection===evidence.connection)continue;
+        const packets=producer.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
+        const previous=this.serverPackets.get(producer.id);
+        if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
+        if(!this.seenProducers.has(producer.id) && !this.tombstones.has(producer.id))this.subscribe(producer.id,producer.connection);
+        const c=this.consumers.get(producer.id);
+        if(!c)continue;
+        const rows=await this.boundedStats(c);
+        if(generation!==this.generation)return;
+        const r=rows.find(r=>r.type==="inbound-rtp");
+        // Sparse DTX and static sources provide insufficient evidence of expected media.
+        const eligible=!producer.paused && typeof previous==="number" && packets-previous>10;
+        const count=c.kind==="video" ? r?.framesDecoded : r?.packetsReceived;
+        const path=this.observeHealth(c.id,count,eligible);
+        if(!path || path.flat<3 || path.attempts>=3 || this.consumers.get(producer.id)!==c)continue;
+        path.flat=0;path.state="recovering";path.attempts++;
+        this.recordHealth(c.id,"recreate_consumer");
+        this.consumers.delete(producer.id);c.close();this.onTrackClosed?.(producer.id);
+        await this.request("closeConsumer",{consumerId:c.id});
+        if(generation!==this.generation || this.tombstones.has(producer.id))continue;
+        this.subscribe(producer.id,producer.connection);await this.subscriptions;
+        const replacement=this.consumers.get(producer.id);
+        if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
+      }
+      const current=new Set([...this.publications.values(),...this.consumers.values()].map(p=>p.id));
+      for(const id of this.healthPaths.keys())if(!current.has(id))this.healthPaths.delete(id);
+      const known=new Set<string>(evidence.producers.map((p:any)=>p.id));
+      for(const id of this.serverPackets.keys())if(!known.has(id))this.serverPackets.delete(id);
+      for(const id of this.seenProducers)if(!known.has(id))this.seenProducers.delete(id);
+    }
     for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
   }
   private observeHealth(id:string, packets:number|undefined, eligible:boolean) {
