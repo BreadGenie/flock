@@ -1,0 +1,119 @@
+--- a/src/server/ns_turn_session.h
++++ b/src/server/ns_turn_session.h
+@@ -126,6 +126,8 @@
+   uint32_t received_packets;
+   uint32_t sent_packets;
+   uint32_t received_bytes;
++  uint64_t jetbridge_octets;
++  char jetbridge_generation[65];
+   uint32_t sent_bytes;
+   uint64_t t_received_packets;
+   uint64_t t_sent_packets;
+--- a/src/server/ns_turn_server.c
++++ b/src/server/ns_turn_server.c
+@@ -44,6 +44,7 @@
+ 
+ #include "apputils.h" // for turn_random, base64_decode
+ 
++#include <openssl/rand.h>
+ #include <stdbool.h> // for bool, false
+ #include <stdio.h>   // for snprintf
+ #include <stdlib.h>  // for free, malloc, calloc, realloc
+@@ -175,7 +176,7 @@
+                                     int family);
+ 
+ static int write_client_connection(turn_turnserver *server, ts_ur_super_session *ss, ioa_network_buffer_handle nbh,
+-                                   int ttl, int tos);
++                                   int ttl, int tos, int inner_octets);
+ 
+ static void tcp_peer_accept_connection(ioa_socket_handle s, void *arg);
+ 
+@@ -2094,7 +2095,7 @@
+ 
+                 *no_response = 1;
+ 
+-                return write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE);
++                return write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE, 0);
+               }
+             }
+ 
+@@ -2362,7 +2363,7 @@
+       ioa_network_buffer_set_size(nbh, len);
+     }
+ 
+-    write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE);
++    write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE, 0);
+ 
+     if (!success) {
+       delete_tcp_connection(tc);
+@@ -2563,7 +2564,7 @@
+       ioa_network_buffer_set_size(nbh, len);
+     }
+ 
+-    write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE);
++    write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE, 0);
+ 
+     FUNCEND;
+   }
+@@ -4792,7 +4793,7 @@
+ }
+ 
+ static int write_client_connection(turn_turnserver *server, ts_ur_super_session *ss, ioa_network_buffer_handle nbh,
+-                                   int ttl, int tos) {
++                                   int ttl, int tos, int inner_octets) {
+ 
+   FUNCSTART;
+ 
+@@ -4818,6 +4819,25 @@
+     const int ret = send_data_from_ioa_socket_nbh(ss->client_socket, NULL, nbh, ttl, tos, &skip);
+ 
+     if (!skip && ret > -1) {
++      /* Synthetic UDP-only inner-datagram observation. Never count TURN replies,
++       * rejected permission input, stream queue acceptance or wrapping overhead. */
++      if (inner_octets > 0 && get_ioa_socket_type(ss->client_socket) == UDP_SOCKET) {
++        if (!ss->jetbridge_generation[0]) {
++          unsigned char token[16];
++          if (RAND_bytes(token, sizeof(token)) != 1) return ret;
++          for (int i=0; i<16; ++i) snprintf(ss->jetbridge_generation+2*i, 3, "%02x", token[i]);
++        }
++        ss->jetbridge_octets += (uint64_t)inner_octets;
++        ioa_socket_handle relay = get_relay_socket(&ss->alloc, AF_INET);
++        if (relay) {
++          char address[256];
++          addr_to_string(get_local_addr_from_ioa_socket(relay), address);
++          TURN_LOG_FUNC(TURN_LOG_LEVEL_INFO,
++            "JETBRIDGE_METER generation=%s allocation=%llu username=%s relay=%s cumulative=%llu\n",
++            ss->jetbridge_generation, (unsigned long long)ss->id, ss->username,
++            address, (unsigned long long)ss->jetbridge_octets);
++        }
++      }
+       ++(ss->sent_packets);
+       ss->sent_bytes += (uint32_t)ioa_network_buffer_get_size(nbh);
+       turn_report_session_usage(ss, 0);
+@@ -5179,7 +5199,7 @@
+         ioa_network_buffer_set_size(nbh, len);
+       }
+ 
+-      const int ret = write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE);
++      const int ret = write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE, 0);
+ 
+       if (ss->close_after_auth_challenge) {
+         ss->close_after_auth_challenge = false;
+@@ -5204,7 +5224,7 @@
+ 
+     if (resp_constructed) {
+ 
+-      const int ret = write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE);
++      const int ret = write_client_connection(server, ss, nbh, TTL_IGNORE, TOS_IGNORE, 0);
+ 
+       FUNCEND;
+       return ret;
+@@ -5493,7 +5513,7 @@
+     TURN_LOG_FUNC(TURN_LOG_LEVEL_INFO, "Send data: 0x%x\n", (int)(nswap16(t[0])));
+   }
+ 
+-  write_client_connection(server, ss, nbh, in_buffer->recv_ttl - 1, in_buffer->recv_tos);
++  write_client_connection(server, ss, nbh, in_buffer->recv_ttl - 1, in_buffer->recv_tos, ilen);
+ }
+ 
+ static void client_input_handler(ioa_socket_handle s, int event_type, ioa_net_data *data, void *arg, int can_resume) {

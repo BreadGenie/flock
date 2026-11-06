@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -32,6 +33,8 @@ function client(url: string) {
   };
 }
 test("real gateway rejects cross-project/room join, read and signaling; expires/replays grants", async () => {
+  // Retained owner generations must not be force-retired to reuse a test fixture.
+  const room = `same-${randomUUID()}`;
   const app = await start({
     port: Number(process.env.TEST_SERVER_PORT ?? 7888),
     rtcPort: Number(process.env.TEST_RTC_PORT ?? 50099),
@@ -54,14 +57,14 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
       });
       return { status: r.status, ...(await r.json()) };
     };
-    const a = await mint(alpha.secret, "same", "alice");
-    const b = await mint(beta.secret, "same", "bob");
+    const a = await mint(alpha.secret, room, "alice");
+    const b = await mint(beta.secret, room, "bob");
     assert.equal(
-      (await mint(beta.secret, "same", "bob", { project: "alpha" })).status,
+      (await mint(beta.secret, room, "bob", { project: "alpha" })).status,
       403,
     );
     const read = (secret: string, project: string) =>
-      fetch(`${base}/v1/projects/${project}/rooms/same`, {
+      fetch(`${base}/v1/projects/${project}/rooms/${room}`, {
         headers: { authorization: `Bearer ${secret}` },
       });
     assert.equal((await read(alpha.secret, "alpha")).status, 200);
@@ -71,7 +74,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
     assert.equal((await read(beta.secret, "alpha")).status, 403);
     assert.equal(
       (
-        await fetch(`${base}/v1/projects/alpha/rooms/same`, {
+        await fetch(`${base}/v1/projects/alpha/rooms/${room}`, {
           headers: { authorization: `Bearer ${b.token}` },
         })
       ).status,
@@ -81,7 +84,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
     sockets.push(c.ws);
     await c.ready;
     for (const data of [
-      { token: b.token, project: "alpha", room: "same" },
+      { token: b.token, project: "alpha", room: room },
       { token: a.token, project: "alpha", room: "wrong" },
     ])
       assert.equal(
@@ -93,7 +96,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
         await c.request("join", {
           token: a.token,
           project: "alpha",
-          room: "same",
+          room: room,
           protocol: 99,
         })
       ).error.code,
@@ -104,7 +107,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
         await c.request("join", {
           token: a.token,
           project: "alpha",
-          room: "same",
+          room: room,
           protocol: 1,
         })
       ).result.rtpCapabilities,
@@ -126,7 +129,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
         await d.request("join", {
           token: a.token,
           project: "alpha",
-          room: "same",
+          room: room,
           protocol: 1,
         })
       ).error.code,
@@ -137,7 +140,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
         await d.request("join", {
           token: b.token,
           project: "beta",
-          room: "same",
+          room: room,
           protocol: 1,
         })
       ).result.rtpCapabilities,
