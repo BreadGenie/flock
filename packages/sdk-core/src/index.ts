@@ -19,6 +19,13 @@ export class JetbridgeError extends Error {
 }
 export type State = "idle" | "connected" | "joined" | "closed";
 export type Source = "camera" | "mic" | "screen";
+// Public closure codes are stable across gateway wire method names.
+const closureCodes: Record<string,string> = {
+  remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended',
+  grant_expired: 'authority_expired', lease_expired: 'authority_expired',
+  authority_expired: 'authority_expired', attachment_replaced: 'attachment_replaced',
+  replacement_unavailable: 'replacement_unavailable',
+};
 const authCodes = new Set([
   "invalid_grant",
   "invalid_credentials",
@@ -96,8 +103,8 @@ export class Call {
       if (e.code === 4003)
         this.onError?.(
           new AuthorizationError(
-            "grant_expired",
-            "Join grant expired; request fresh admission",
+            closureCodes[e.reason] ?? 'authority_closed',
+            'Participant Connection closed: ' + (closureCodes[e.reason] ?? 'authority_closed'),
           ),
         );
     };
