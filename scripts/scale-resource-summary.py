@@ -31,7 +31,13 @@ def report(samples):
   na,nb=nic(a['net']['dev']),nic(b['net']['dev'])
   if na and nb:nicrates.append([(nb[i]-na[i])/dt*8/1e6 for i in (0,1)])
  duration=samples[-1]['t']-samples[0]['t'];first,last=udp(samples[0]['net']['snmp']),udp(samples[-1]['net']['snmp'])
- return dict(samples=len(samples),seconds=duration,peakRssKiB=rss,cpuMeanPctOneCore={k:v/duration*100 for k,v in totals.items()} if duration else {},cpuPeakPctOneCore={k:max(v) for k,v in intervals.items()},eth0PeakMbps={name:max(v[i] for v in nicrates) for i,name in enumerate(('rx','tx'))} if nicrates else None,eth0MeanMbps={name:(nic(samples[-1]['net']['dev'])[i]-nic(samples[0]['net']['dev'])[i])*8/1e6/duration for i,name in enumerate(('rx','tx'))} if duration and nic(samples[-1]['net']['dev']) else None,udpHostDelta={k:last.get(k,0)-v for k,v in first.items()})
+ owned=[]
+ for s in samples:
+  for row in s['net']['udp'].splitlines()[1:]:
+   cols=row.split()
+   if len(cols)>12 and cols[1].endswith(':C3BD'):
+    owned.append((int(cols[-1]),int(cols[4].split(':')[0],16)))
+ return dict(ownedUdp50109DropsDelta=max(v[0] for v in owned)-min(v[0] for v in owned) if owned else None,ownedUdp50109KernelTxQueuePeakBytes=max(v[1] for v in owned) if owned else None,maxPressure={k:max(s['pressure'][k] for s in samples) for k in ('cpu','memory')},samples=len(samples),seconds=duration,peakRssKiB=rss,cpuMeanPctOneCore={k:v/duration*100 for k,v in totals.items()} if duration else {},cpuPeakPctOneCore={k:max(v) for k,v in intervals.items()},eth0PeakMbps={name:max(v[i] for v in nicrates) for i,name in enumerate(('rx','tx'))} if nicrates else None,eth0MeanMbps={name:(nic(samples[-1]['net']['dev'])[i]-nic(samples[0]['net']['dev'])[i])*8/1e6/duration for i,name in enumerate(('rx','tx'))} if duration and nic(samples[-1]['net']['dev']) else None,udpHostDelta={k:last.get(k,0)-v for k,v in first.items()})
 
 for name in sys.argv[1:]:
  local=[];remote=[]
@@ -46,8 +52,8 @@ for name in sys.argv[1:]:
     elif p['comm']=='MainThread' and 'native-host.ts' in p.get('args','') and '.bin/tsx' not in p['args']:groups['gateway'].append(dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']))
    for key,field in (('control','controlProcesses'),('database','databaseProcesses')):
     groups[key]=[dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']) for p in r[field]]
-   local.append(dict(t=r['elapsedSeconds'],hz=os.sysconf('SC_CLK_TCK'),groups=groups,net=r['network']))
+   local.append(dict(t=r['elapsedSeconds'],hz=os.sysconf('SC_CLK_TCK'),groups=groups,net=r['network'],pressure=r['pressure']))
   elif r.get('remoteSample'):
    stat=r['stat'].split(') ',1)[1].split();pid=int(r['stat'].split()[0]);rss=int(r['status'].split('VmRSS:')[1].split()[0])
-   remote.append(dict(t=r['monotonic'],hz=r['clockTicks'],groups={'receiver':[dict(pid=pid,ticks=int(stat[11])+int(stat[12]),rssKiB=rss)]},net=r['network']))
+   remote.append(dict(t=r['monotonic'],hz=r['clockTicks'],groups={'receiver':[dict(pid=pid,ticks=int(stat[11])+int(stat[12]),rssKiB=rss)],**({'publisher':r['publisherProcesses']} if r.get('publisherProcesses') else {})},net=r['network'],pressure={k:float(r['pressure'][k].split('avg10=')[1].split()[0]) for k in ('cpu','memory')}))
  print(json.dumps(dict(artifact=name,launcherClockTicks=os.sysconf('SC_CLK_TCK'),local=report(local),remote=report(remote)),sort_keys=True))

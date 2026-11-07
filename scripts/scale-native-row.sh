@@ -19,14 +19,17 @@ export RTC_LISTEN_IP=172.16.0.2 RTC_ANNOUNCED_IP=103.48.90.246 PROBE_BIND=0.0.0.
 # native-host explicitly accepts only loopback and the named generator.
 node_modules/.bin/tsx tests/load/native-host.ts > .dev/scale-batch-2/host.log 2>&1 &
 host=$!
-cleanup(){ status=$?;trap - EXIT;[[ -z ${publisher:-} ]] || kill "$publisher" 2>/dev/null || true;kill "$host" 2>/dev/null || true;wait || true;cat .dev/scale-batch-2/host.log;cat .dev/scale-batch-2/publisher.log;ss -lntup | rg ':7898|:7899|:50109' || true;cat /proc/net/{dev,snmp};exit "$status"; }
+cleanup(){ status=$?;trap - EXIT;[[ -z ${publisher:-} ]] || kill "$publisher" 2>/dev/null || true;kill "$host" 2>/dev/null || true;wait || true;rm -f .dev/scale-batch-2/remote-input.tgz;cat .dev/scale-batch-2/host.log;cat .dev/scale-batch-2/publisher.log;ss -lntup | rg ':7898|:7899|:50109' || true;cat /proc/net/{dev,snmp};exit "$status"; }
 trap cleanup EXIT
 for i in {1..100};do if curl -fsS http://172.16.0.2:7898/room > .dev/scale-batch-2/room;then break;fi;sleep .1;done
 kill -0 "$host"
 curl -fsS http://172.16.0.2:7898/room > .dev/scale-batch-2/room
 ss -lntup | rg ':7898|:7899|:50109'
-node tests/load/native-publisher.mjs > .dev/scale-batch-2/publisher.log 2>&1 &
+PUBLISHERS=$(( ${PUBLISHERS:-1} - ${REMOTE_PUBLISHERS:-0} )) node tests/load/native-publisher.mjs > .dev/scale-batch-2/publisher.log 2>&1 &
 publisher=$!
 for i in {1..200};do if rg -q PUBLISHER_READY .dev/scale-batch-2/publisher.log;then break;fi;sleep .1;done
 rg PUBLISHER_READY .dev/scale-batch-2/publisher.log
-ssh -F /dev/null -i ~/.ssh/runway-experiments-20261010 -o IdentitiesOnly=yes root@103.48.90.155 "SOURCE_SHA=$(git rev-parse HEAD) N=${N:-100} BURST=${BURST:-20} ROOM=$(cat .dev/scale-batch-2/room) bash -c $(python3 -c 'import shlex;print(shlex.quote(open("scripts/scale-native-remote.sh").read()))')" < .dev/scale-batch-2/receivers
+# Upload only the executable and the pinned browser adapter for the remote publisher.
+archive=.dev/scale-batch-2/remote-input.tgz
+tar -czf "$archive" .dev/scale-batch-2/receivers node_modules/playwright node_modules/playwright-core tests/load/native-publisher.mjs tests/load/native-publisher-proxy.mjs
+ssh -F /dev/null -i ~/.ssh/runway-experiments-20261010 -o IdentitiesOnly=yes root@103.48.90.155 "SOURCE_SHA=$(git rev-parse HEAD) N=${N:-100} BURST=${BURST:-20} REMOTE_PUBLISHERS=${REMOTE_PUBLISHERS:-0} ROOM=$(cat .dev/scale-batch-2/room) bash -c $(python3 -c 'import shlex;print(shlex.quote(open("scripts/scale-native-remote.sh").read()))')" < "$archive"
