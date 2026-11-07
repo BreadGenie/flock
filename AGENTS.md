@@ -8,6 +8,7 @@ Realtime media platform service for FCV2 (Atlas, Central): mediasoup SFU, coturn
 - No sudo, no Docker. Everything runs as native processes from this repo; state lives in gitignored `.dev/`.
 - Stay inside the module ownership map in `docs/decisions/0003-control-app-foundation.md`. Shared schema changes are additive only.
 - Never commit secrets, certificates, credentials or build output.
+- Don't name other companies' realtime/video products (competitors or alternatives) in code, docs, comments or commits. Describe Jetbridge on its own terms. Open-source components Jetbridge actually uses (mediasoup, coturn, Pion) are fine.
 
 ## Commands
 
