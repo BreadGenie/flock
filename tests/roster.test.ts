@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
-import {connect, type Socket} from 'node:net';
+import {createServer} from 'node:http';
 import {start} from '../packages/server/src/index.js';
 
 test('roster pages are bounded and cursor deltas recover missed joins and leaves',async()=>{
@@ -57,18 +57,43 @@ test('concurrent admissions reserve room capacity and leave other rooms usable',
  }finally{for(const s of sockets)s.terminate();await app.close();}
 });
 
-test('signaling flood closes the connection with the defined slow-consumer policy',{timeout:3000},async()=>{
- const app=await start({port:7868,rtcPort:50117});
- let socket:Socket;
- const ws=new WebSocket('ws://127.0.0.1:7868/signal',{createConnection:options=>(socket=connect(options))});
- try{
-  await new Promise(r=>ws.once('open',r));
-  const closed=new Promise<any>(r=>ws.once('close',(code,reason)=>r({code,reason:String(reason)})));
-  // Hold the public TCP socket corked across all frames: separate writes may
-  // otherwise drain between receive turns and never create a pending backlog.
-  socket!.cork();
-  try {for(let i=0;i<256;i++)ws.send(JSON.stringify({id:i,method:'unknown'}));}
-  finally {socket!.uncork();}
-  assert.deepEqual(await closed,{code:4008,reason:'slow_consumer'});
- }finally{ws.terminate();await app.close();}
+test('signaling flood closes the connection with the defined slow-consumer policy',{timeout:3000},async(t)=>{
+ const original=process.env.CONTROL_URL;
+ const control=original??`http://127.0.0.1:${process.env.CONTROL_PORT??8020}`;
+ let release!:()=>void,entered!:()=>void;
+ const hold=new Promise<void>(r=>release=r),blocked=new Promise<void>(r=>entered=r);
+ const proxy=createServer(async(req,res)=>{
+  let body='';for await(const chunk of req)body+=chunk;
+  if(req.url?.endsWith('/consume-grant')){
+   entered();await hold;
+   res.writeHead(403,{'content-type':'application/json'});
+   res.end(JSON.stringify({code:'invalid_grant'}));return;
+  }
+  const result=await fetch(control+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});
+  res.statusCode=result.status;res.end(await result.text());
+ });
+ let app:Awaited<ReturnType<typeof start>>|undefined,ws:WebSocket|undefined;
+ t.after(async()=>{
+  release();ws?.terminate();await app?.close();
+  await new Promise<void>(r=>proxy.close(()=>r()));
+  if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;
+ });
+ await new Promise<void>(r=>proxy.listen(0,'127.0.0.1',r));
+ const address=proxy.address();assert.ok(address&&typeof address!=='string');
+ process.env.CONTROL_URL=`http://127.0.0.1:${address.port}`;
+ app=await start({port:7868,rtcPort:50117});
+ ws=new WebSocket('ws://127.0.0.1:7868/signal');
+ await new Promise<void>((resolve,reject)=>{ws!.once('open',resolve);ws!.once('error',reject);});
+ const closed=new Promise<any>(r=>ws!.once('close',(code,reason)=>r({code,reason:String(reason)})));
+ // Keep one real handler pending at the control boundary. Corking writes cannot
+ // guarantee a backlog: TCP may split them across receive turns that drain it.
+ ws.send(JSON.stringify({id:0,method:'join',data:{protocol:1,project:'flood',room:randomUUID(),token:'unused'}}));
+ await blocked;
+ // Deliberately yield between batches: even segmented delivery must hit 65
+ // pending handlers while consume-grant is held. No real grant is consumed.
+ for(let i=1;i<=64;i++){
+  ws.send(JSON.stringify({id:i,method:'unknown'}));
+  if(i%16===0)await new Promise(r=>setImmediate(r));
+ }
+ assert.deepEqual(await closed,{code:4008,reason:'slow_consumer'});
 });
