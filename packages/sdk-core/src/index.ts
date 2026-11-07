@@ -332,6 +332,8 @@ export class Call {
   private senderDemandTail=Promise.resolve();
   private policyPaused=new Set<string>();
   private demandRevision=0;
+  private nextDemandRevision=0;
+  private demandConfigured=false;
   private visibleDemand:LayerDemand[]=[];
   private pinnedDemand:LayerDemand[]=[];
   private consumers = new Map<string, types.Consumer>();
@@ -470,11 +472,14 @@ export class Call {
     });
   }
   async setReceiverDemand(revision:number,selection:{visible:LayerDemand[];pins?:LayerDemand[]}){
+    const generation=this.generation;
+    if(Number.isSafeInteger(revision))this.nextDemandRevision=Math.max(this.nextDemandRevision,revision);
     const result=await this.request('setReceiverDemand',{revision,...selection});
-    if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.visibleDemand=selection.visible.map(d=>({...d}));this.pinnedDemand=(selection.pins??[]).map(d=>({...d}));}
+    if(generation!==this.generation)throw new JetbridgeError('obsolete_activation','Receiver demand superseded');
+    if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.demandConfigured=true;this.visibleDemand=selection.visible.map(d=>({...d}));this.pinnedDemand=(selection.pins??[]).map(d=>({...d}));}
     return result;
   }
-  setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.demandRevision+1,{visible:this.visibleDemand,pins});}
+  setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
   async join(options: { token: string; project: string; room: string }) {
     if (this.state !== "connected")
       throw new JetbridgeError("invalid_state", "Connect before joining");
@@ -560,7 +565,8 @@ export class Call {
       });
       this.localConnection=joined.connection;
       if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants ?? []);
-      this.change("joined");
+      if(this.demandConfigured)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
+      check();this.change("joined");
       for (const p of [...joined.producers, ...this.buffered])
         this.subscribe(p.id,p.connection);
       this.buffered = [];
@@ -942,7 +948,7 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
-    this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;this.visibleDemand=[];this.pinnedDemand=[];
+    this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.transportRepairs.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();

@@ -23,13 +23,15 @@ python3 -c 'import urllib.request; print("DIRECT_HTTP_ROOM", urllib.request.urlo
 tar -xzf - -C "$work"
 cp "$work/.dev/scale-batch-2/receivers" "$work/receivers"
 chmod 700 "$work/receivers"
-if [[ ${REMOTE_PUBLISHERS:-0} == 1 ]];then
+if [[ ${REMOTE_PUBLISHERS:-0} -gt 0 ]];then
  python3 -c 'import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",17898)); s.close(); print("PUBLISHER_LOOPBACK_PORT_FREE")' 
  if ! docker image inspect "$image" >/dev/null 2>&1;then owned_image=1;docker pull "$image";fi
  docker image inspect --format '{{json .RepoDigests}}' "$image"
  container=$(basename "$work")
- docker run -d --name "$container" --network host --memory=2g --shm-size=256m -v "$work:/work:ro" -w /work -e PUBLISHERS=1 -e PUBLISHER_OFFSET=2 -e PUBLISHER_URL=http://127.0.0.1:17898 "$image" bash -c 'node tests/load/native-publisher-proxy.mjs & proxy=$!; trap "kill $proxy 2>/dev/null || true" EXIT; node tests/load/native-publisher.mjs'
- for i in {1..100};do if docker logs "$container" 2>&1 | grep -q PUBLISHER_READY;then break;fi;sleep .2;done
+ docker run -d --name "$container" --network host --memory=2g --shm-size=256m -v "$work:/work:ro" -w /work -e PUBLISHERS="$REMOTE_PUBLISHERS" -e PUBLISHER_OFFSET=2 -e PUBLISHER_URL=http://127.0.0.1:17898 "$image" bash -c 'node tests/load/native-publisher-proxy.mjs & proxy=$!; trap "kill $proxy 2>/dev/null || true" EXIT; node tests/load/native-publisher.mjs'
+ for i in {1..100};do
+  python3 -c 'from pathlib import Path;import sys;p=lambda k:float(Path("/proc/pressure/"+k).read_text().split("avg10=")[1].split()[0]);sys.exit(p("cpu")>50 or p("memory")>0.1)' || { echo PUBLISHER_STARTUP_PRESSURE_STOP;exit 3; }
+  if docker logs "$container" 2>&1 | grep -q PUBLISHER_READY;then break;fi;sleep .2;done
  docker logs "$container" 2>&1 | grep PUBLISHER_READY
 fi
 "$work/receivers" -url http://103.48.90.246:7898 -room "$ROOM" -n "$N" -burst "$BURST" -hold 10s > "$work/receivers.jsonl" 2> "$work/receivers.stderr" &
