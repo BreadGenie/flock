@@ -48,6 +48,6 @@ for(const workers of [2,4])test(`one of ${workers} Workers dies: recovery stays 
   expect(recovered).toBe(true);const recoveryMs=Date.now()-began;expect(recoveryMs).toBeLessThan(10000);
   for(let i=0;i<3;i++){await pages[3].waitForTimeout(250);const exact=(await samples(pages[3])).find((s:any)=>s.producerId===source);expectMediaProgress(previous,exact);previous=exact;}
   const after=await health();expect(after.workers[0].pid).not.toBe(old.pid);
-  console.log('WORKER_FAILURE_PROOF',JSON.stringify({workers,recoveryMs,oldPid:old.pid,newPid:after.workers[0].pid,unaffected:windows}));
+  console.log('WORKER_FAILURE_PROOF',JSON.stringify({workers,recoveryMs,oldPid:old.pid,newPid:after.workers[0].pid,placements:after.workers.map((w:any)=>w.participants),pipes:after.pipes,unaffected:windows}));
  }finally{await context.close();if(child.exitCode===null){const done=once(child,'exit');child.kill('SIGTERM');await done;}}
 });

@@ -21,14 +21,18 @@ const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'a
 export class ExecutionPool{
  private slots:{worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;load:number;port:number;dead:boolean;started:string}[]=[];
  private cohort=randomUUID();
+ private roomLoads=new Map<string,Map<number,number>>();
  private inventory=new Set<ExecutionShard>();
  private cpu=new Map<number,{at:number;total:number}>();
  private closing=false;
  private failures=new Set<Promise<void>>();
  private stopped=new Set<string>();
  private shards=new Map<string,Promise<ExecutionShard>>();
- private constructor(private store:Store,private options:{base:number;count?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){}
- static async create(store:Store,options:{base:number;count?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){
+ private constructor(private store:Store,private options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){}
+ static async create(store:Store,options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){
+  const limit=options.roomWorkerParticipantLimit??125;
+  if(!Number.isSafeInteger(limit)||limit<1)throw Error('Room Worker participant limit must be a positive safe integer');
+  options={...options,roomWorkerParticipantLimit:limit};
   const pool=new ExecutionPool(store,options);
   const count=options.count??Math.max(1,availableParallelism()-1);
   const ports=workerPortPlan(options.base,count,!options.fixture);
@@ -80,10 +84,18 @@ export class ExecutionPool{
  async reserve(project:string,session:string){
   const candidates=this.slots.map((s,index)=>({s,index})).filter(({s})=>!s.dead&&!s.worker.closed);
   if(!candidates.length)throw new AuthError('replacement_unavailable','No healthy execution Worker');
-  const index=candidates.reduce((best,current)=>current.s.load<best.s.load?current:best).index;
+  const roomKey=JSON.stringify([project,session]);
+  let loads=this.roomLoads.get(roomKey);
+  if(!loads){loads=new Map();this.roomLoads.set(roomKey,loads);}
+  const least=candidates.reduce((best,current)=>current.s.load<best.s.load?current:best);
+  const home=candidates.reduce((best,current)=>(loads!.get(current.index)??0)>(loads!.get(best.index)??0)?current:best);
+  // Include pending reservations: simultaneous joins must share the same home.
+  // The limit is total Worker load, including other rooms, not admission capacity.
+  const index=(loads.get(home.index)??0)>0&&home.s.load<this.options.roomWorkerParticipantLimit! ?home.index:least.index;
+  loads.set(index,(loads.get(index)??0)+1);
   const slot=this.slots[index];slot.load++;
   let released=false;
-  const release=()=>{if(!released){released=true;slot.load--;}};
+  const release=()=>{if(!released){released=true;slot.load--;const remaining=loads!.get(index)!-1;if(remaining)loads!.set(index,remaining);else loads!.delete(index);if(!loads!.size)this.roomLoads.delete(roomKey);}};
   const key=JSON.stringify([project,session,index]);
   let pending=this.shards.get(key);
   if(!pending){
