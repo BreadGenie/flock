@@ -23,7 +23,7 @@ export class AudioSelection {
     if(challenger&&weakest&&((this.levels.get(challenger)?.epoch===this.epoch&&this.levels.get(weakest)?.epoch!==this.epoch)||(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+6)){
       const old=this.challengers.get(receiver);
       if(old?.id!==challenger)this.challengers.set(receiver,{id:challenger,since:now});
-      else if(now-old.since>=300){selected[selected.indexOf(weakest)]=challenger;this.challengers.delete(receiver);}
+      else if(now-old.since>=200){selected[selected.indexOf(weakest)]=challenger;this.challengers.delete(receiver);}
     }else this.challengers.delete(receiver);
     this.slots.set(receiver,selected);return selected;
   }

@@ -349,12 +349,22 @@ export class Call {
     }
     if(changed)this.onPublications?.(this.getPublications());
   }
+  private queuePublication(p:{id:string;connection?:string;expected?:boolean}){
+    if(this.tombstones.has(p.id)||(this.state==='joined'&&!this.actions.has('subscribe')))return;
+    const selected=this.policySelection.has(p.id)?this.policySelection.get(p.id):p.expected!==false;
+    if(!selected){this.policyPaused.add(p.id);this.buffered=this.buffered.filter(b=>b.id!==p.id);return;}
+    this.policyPaused.delete(p.id);
+    if(!this.recv||this.state!=='joined'){
+      if(!this.buffered.some(b=>b.id===p.id))this.buffered.push({...p,expected:true});
+    }else this.subscribe(p.id,p.connection);
+  }
   private publications = new Map<Source, types.Producer>();
   private sourceIntents = new Map<Source, symbol>();
   private publishing = new Map<Source, Promise<MediaStreamTrack>>();
   private senderDemand=new Map<string,{revision:number;layer:number}>();
   private senderDemandTail=Promise.resolve();
   private exhaustedSubscriptions=new Set<string>();
+  private policySelection=new Map<string,boolean>();
   private policyPaused=new Set<string>();
   private demandRevision=0;
   private nextDemandRevision=0;
@@ -363,7 +373,7 @@ export class Call {
   private pinnedDemand:LayerDemand[]=[];
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
-  private buffered: { id: string; connection?: string }[] = [];
+  private buffered: { id: string; connection?: string; expected?:boolean }[] = [];
   private change(state: State) {
     this.state = state;
     this.onStateChange?.(state);
@@ -401,12 +411,12 @@ export class Call {
         const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);c.close();this.consumers.delete(id);this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         const {producerId,selected,connection}=m.data;
-        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.resume();}else {this.seenProducers.delete(producerId);this.subscribe(producerId,connection);}}
-        else {this.policyPaused.add(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.pause();else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
+        this.policySelection.set(producerId,selected);
+        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.resume();}else {this.seenProducers.delete(producerId);this.queuePublication({id:producerId,connection,expected:true});}}
+        else {this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.pause();else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
-        if (!this.recv) this.buffered.push(m.data);
-        else this.subscribe(m.data.id,m.data.connection);
+        this.queuePublication(m.data);
       } else if (m.event === "rosterDelta") {
         const d=m.data;
         if(this.rosterSync){this.rosterDirty=true;return;}
@@ -419,7 +429,7 @@ export class Call {
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
       } else if (m.event === "producerClosed") {
-        this.tombstones.add(m.data.id);
+        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);
         if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
@@ -522,7 +532,7 @@ export class Call {
       let joined:any,attempt=0;
       for(;;){
         check();
-        try{joined=await this.request("join",{...options,protocol:1},Math.max(1,deadline-performance.now()));break;}
+        try{joined=await this.request("join",{...options,protocol:1,receiverDemandProtocol:1},Math.max(1,deadline-performance.now()));break;}
         catch(e){
           if(e instanceof JetbridgeError&&e.code==='request_timeout')throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
           if(!(e instanceof JetbridgeError)||e.code!=='room_busy')throw e;
@@ -554,7 +564,7 @@ export class Call {
     if(this.actions.size===0){
       this.localConnection=joined.connection;
       if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants??[]);
-      check();this.change('joined');return;
+      check();this.buffered=[];this.change('joined');return;
     }
       const { Device } = await import("mediasoup-client");
       check();
@@ -607,9 +617,11 @@ export class Call {
       if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants ?? []);
       if(this.demandConfigured)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
       check();this.change("joined");
-      for (const p of [...joined.producers, ...this.buffered])
-        this.subscribe(p.id,p.connection);
-      this.buffered = [];
+      const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
+      for(const p of startup){
+        if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
+        this.queuePublication(p);
+      }
       await this.subscriptions;
       this.startHealth();
   }
@@ -990,7 +1002,7 @@ export class Call {
   }
   private dispose(reason?: Error) {
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
-    this.exhaustedSubscriptions.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
+    this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.transportRepairs.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();

@@ -20,6 +20,7 @@ import { metering } from "./metering/gateway.js";
 type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
   demand: ReceiverDemand;
+  demandProtocol:boolean;
   ws: WebSocket;
   grant: Grant;
   transports: Map<string, { transport: Transport; direction: string }>;
@@ -78,7 +79,7 @@ export async function start(
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
   const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===25)break;}return ids;})();
-  const selected=(room:Room,peer:Peer,id:string,kind:string)=>kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):peer.demand.allows(id,kind,()=>videoDefaults(room,peer));
+  const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&peer.demand.allows(id,kind,()=>videoDefaults(room,peer)));
   function reconcileVideo(room:Room){
     const maximum=new Map<string,number>();
     for(const receiver of room.peers)if(receiver.grant.actions.includes('subscribe')){
@@ -97,8 +98,9 @@ export async function start(
     const now=performance.now(),ranked=room.audio.rank([...owners.keys()],now).slice(0,4);
     for(const peer of room.peers){
       const previous=room.audioSlots.get(peer.grant.connection)??[];
+      if(!peer.grant.actions.includes('subscribe')){room.audioSlots.delete(peer.grant.connection);room.audio.forget(peer.grant.connection);continue;}
       const candidates=[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer);
-      const next=room.audio.select(peer.grant.connection,candidates,performance.now());
+      const next=!peer.demandProtocol&&participantLimit===2?[...owners.keys()].filter(id=>owners.get(id)!==peer).slice(0,3):room.audio.select(peer.grant.connection,candidates,performance.now());
       room.audioSlots.set(peer.grant.connection,[...next]);
       for(const id of previous)if(!next.includes(id)){
         // Expectation changes before native closure and before any readiness continuation.
@@ -353,7 +355,7 @@ export async function start(
                 }
 
                 peer = {
-                  demand:new ReceiverDemand(),
+                  demand:new ReceiverDemand(),demandProtocol:b.receiverDemandProtocol===1,
                   ws,
                   authority: bootMs() + (g.exp * 1000 - Date.now()) - 100,
                   grant: g,
@@ -375,13 +377,13 @@ export async function start(
                 result = {
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
-                  rosterProtocol:1,
+                  rosterProtocol:1,receiverDemandProtocol:1,
                   iceServers: turnCredentials(g),
                   rtpCapabilities: room.router.rtpCapabilities,
                   producers: [...room.peers].flatMap((p) =>
                     p === peer
                       ? []
-                      : [...p.producers.values()].map(producer=>describePublication(producer,p)),
+                      : [...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)})),
                   ),
                   expires_at: g.exp,
                   actions: g.actions,
@@ -446,8 +448,8 @@ export async function start(
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     iceServers:turnCredentials(g),rtpCapabilities:room.router.rtpCapabilities,
-                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,
-                    producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].map(producer=>describePublication(producer,p))),
+                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,
+                    producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),
                   };
                   break;
                 }
@@ -526,7 +528,7 @@ export async function start(
                     if (other !== peer)
                       send(other.ws, {
                         event: "producer",
-                        data: describePublication(p,peer),
+                        data: {...describePublication(p,peer),expected:selected(room,other,p.id,p.kind)},
                       });
                   reconcileVideo(room);
                   result = { id: p.id };

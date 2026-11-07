@@ -3,11 +3,12 @@ test('louder fourth microphone replaces a selected speaker within one second wit
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
  const app=await start({port:7868,rtcPort:50268,testParticipantLimit:6,testFaults:true});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
- const context=await browser.newContext();const pages=[];
+ const context=await browser.newContext();const pages=[];const consumeAttempts:string[]=[];
  try{
   const room='selection-'+Date.now();
   for(let i=0;i<5;i++){
    const p=await context.newPage();pages.push(p);
+   if(i===4)await p.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='consume')consumeAttempts.push(m.data.producerId);server.send(raw);});});
    await p.addInitScript(()=>{const w=window as any;w.testSenders=[];const add=RTCPeerConnection.prototype.addTransceiver;RTCPeerConnection.prototype.addTransceiver=function(...args){const t=add.apply(this,args);w.testSenders.push(t.sender);return t;};});
    await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7868/signal'}}));
    await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
@@ -20,6 +21,7 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   await expect.poll(async()=>(await sample()).filter((s:any)=>s.bytesReceived>0).length).toBe(3);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3])).toBe(false);
   console.log('SPEAKER_IDS',ids);await receiver.waitForTimeout(1000);
+  await receiver.waitForTimeout(300);expect(consumeAttempts.includes(ids[3])).toBe(false);
   const began=Date.now();await pages[3].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
   console.log('SPEAKER_SWITCH_MS',Date.now()-began);
