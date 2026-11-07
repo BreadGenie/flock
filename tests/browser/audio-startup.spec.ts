@@ -3,6 +3,8 @@ import {readFileSync} from 'node:fs';
 import {start} from '../../packages/server/dist/index.js';
 
 test('microphones that fit the selection slots receive media before a level report',async({browser})=>{
+ process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";
+ process.env.TURN_URLS="turn:127.0.0.1:3478?transport=udp";
  const app=await start({port:7871,rtcPort:50131,testParticipantLimit:4});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext();
