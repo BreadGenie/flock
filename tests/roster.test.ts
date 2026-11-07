@@ -6,7 +6,7 @@ import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 
 test('roster pages are bounded and cursor deltas recover missed joins and leaves',async()=>{
- const app=await start({port:7896,rtcPort:50106,testParticipantLimit:4,testRtcTcp:true});
+ const app=await start({port:7896,rtcPort:30606,testParticipantLimit:4,testRtcTcp:true});
  const sockets:WebSocket[]=[];
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='roster-'+randomUUID();
