@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('receiver demand removes hidden video and ignores obsolete revisions',async()=>{
- const app=await start({port:7865,rtcPort:50265});const sockets:WebSocket[]=[];
+ const app=await start({port:7865,rtcPort:50125});const sockets:WebSocket[]=[];
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret,room='cleanup-'+randomUUID();
  async function client(subject:string){
   const grant=await (await fetch('http://127.0.0.1:7865/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();

@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('audio selection bounds receiver Consumers to three and excludes self',async()=>{
- const app=await start({port:7867,rtcPort:50267,testParticipantLimit:6});const sockets:WebSocket[]=[];
+ const app=await start({port:7867,rtcPort:50126,testParticipantLimit:6});const sockets:WebSocket[]=[];
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret,room='cleanup-'+randomUUID();
  async function client(subject:string){
   const grant=await (await fetch('http://127.0.0.1:7867/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();

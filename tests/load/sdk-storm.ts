@@ -2,7 +2,7 @@
 import {Call} from '../../examples/two-person/node_modules/@jetbridge/sdk-core/dist/index.js';
 import {start} from '../../packages/server/src/index.js';
 import {readFileSync} from 'node:fs';
-const app=await start({port:7871,rtcPort:50271,testParticipantLimit:1004});
+const app=await start({port:7871,rtcPort:50130,testParticipantLimit:1004});
 const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
 const room='sdk-storm-'+Date.now(),calls:Call[]=[],grants:any[]=[];
 try{
