@@ -42,6 +42,11 @@ try:
                         print('COMPETING_MEET_STOP', proc.name, command.decode(errors='replace'), flush=True)
                         raise RuntimeError('Competing Meet suite started during measurement')
                 except (FileNotFoundError, PermissionError, ProcessLookupError): pass
+        if os.environ.get('PROBE_WORKER_RSS_KIB'):
+            peak=max((row['rssKiB'] for row in processes(child.pid) if row['comm'].startswith('mediasoup')),default=0)
+            if peak>int(os.environ['PROBE_WORKER_RSS_KIB']):
+                print('WORKER_RSS_STOP',peak,flush=True)
+                raise RuntimeError('Native worker exceeded regression RSS budget')
         if sample['memory'] > baseline['memory']+.1 or sample['cpu'] > 50 or time.monotonic()-started > float(os.environ.get('PROBE_DEADLINE_SECONDS','120')):
             raise RuntimeError('Admission probe exceeded pressure/deadline budget')
         time.sleep(1)

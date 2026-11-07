@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Rates from timestamped /proc samples; CPU percent is relative to one core."""
+import json,sys,os,re
+from pathlib import Path
+
+def nic(text):
+ for line in text.splitlines():
+  if line.strip().startswith('eth0:'):
+   p=line.split(':',1)[1].split();return [int(p[i]) for i in (0,8,3,11)]
+ return None
+
+def udp(text):
+ lines=text.splitlines()
+ for i,l in enumerate(lines[:-1]):
+  if l.startswith('Udp:') and 'InDatagrams'in l:return dict(zip(l.split()[1:],map(int,lines[i+1].split()[1:])))
+ return {}
+
+def report(samples):
+ if not samples:return None
+ totals={};intervals={};rss={};nicrates=[]
+ for s in samples:
+  for group,rows in s['groups'].items():rss[group]=max(rss.get(group,0),sum(r['rssKiB'] for r in rows))
+ for a,b in zip(samples,samples[1:]):
+  dt=b['t']-a['t']
+  if dt<=0:continue
+  for group,rows in b['groups'].items():
+   before={r['pid']:r for r in a['groups'].get(group,[])}
+   ticks=sum(r['ticks']-before[r['pid']]['ticks'] for r in rows if r['pid'] in before)
+   rate=ticks/b['hz']/dt*100
+   totals[group]=totals.get(group,0)+ticks/b['hz'];intervals.setdefault(group,[]).append(rate)
+  na,nb=nic(a['net']['dev']),nic(b['net']['dev'])
+  if na and nb:nicrates.append([(nb[i]-na[i])/dt*8/1e6 for i in (0,1)])
+ duration=samples[-1]['t']-samples[0]['t'];first,last=udp(samples[0]['net']['snmp']),udp(samples[-1]['net']['snmp'])
+ return dict(samples=len(samples),seconds=duration,peakRssKiB=rss,cpuMeanPctOneCore={k:v/duration*100 for k,v in totals.items()} if duration else {},cpuPeakPctOneCore={k:max(v) for k,v in intervals.items()},eth0PeakMbps={name:max(v[i] for v in nicrates) for i,name in enumerate(('rx','tx'))} if nicrates else None,eth0MeanMbps={name:(nic(samples[-1]['net']['dev'])[i]-nic(samples[0]['net']['dev'])[i])*8/1e6/duration for i,name in enumerate(('rx','tx'))} if duration and nic(samples[-1]['net']['dev']) else None,udpHostDelta={k:last.get(k,0)-v for k,v in first.items()})
+
+for name in sys.argv[1:]:
+ local=[];remote=[]
+ for line in Path(name).read_text().splitlines():
+  try:r=json.loads(line)
+  except ValueError:continue
+  if not isinstance(r,dict):continue
+  if 'probeSupervisorPid' in r:
+   groups={k:[] for k in ('gateway','worker','control','database')}
+   for p in r['ownedProcesses']:
+    if p['comm'].startswith('mediasoup'):groups['worker'].append(dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']))
+    elif p['comm']=='MainThread' and 'native-host.ts' in p.get('args','') and '.bin/tsx' not in p['args']:groups['gateway'].append(dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']))
+   for key,field in (('control','controlProcesses'),('database','databaseProcesses')):
+    groups[key]=[dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']) for p in r[field]]
+   local.append(dict(t=r['elapsedSeconds'],hz=os.sysconf('SC_CLK_TCK'),groups=groups,net=r['network']))
+  elif r.get('remoteSample'):
+   stat=r['stat'].split(') ',1)[1].split();pid=int(r['stat'].split()[0]);rss=int(r['status'].split('VmRSS:')[1].split()[0])
+   remote.append(dict(t=r['monotonic'],hz=r['clockTicks'],groups={'receiver':[dict(pid=pid,ticks=int(stat[11])+int(stat[12]),rssKiB=rss)]},net=r['network']))
+ print(json.dumps(dict(artifact=name,launcherClockTicks=os.sysconf('SC_CLK_TCK'),local=report(local),remote=report(remote)),sort_keys=True))

@@ -6,7 +6,7 @@ from pathlib import Path
 def distribution(values):
  values=sorted(values)
  if not values:return None
- return dict(n=len(values),p50=values[len(values)//2],p95=values[min(len(values)-1,int(len(values)*.95))],max=values[-1])
+ return dict(n=len(values),min=values[0],p50=values[len(values)//2],p95=values[min(len(values)-1,int(len(values)*.95))],max=values[-1])
 
 for name in sys.argv[1:]:
  text=Path(name).read_text();records=[]
