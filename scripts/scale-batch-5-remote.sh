@@ -29,7 +29,7 @@ if [[ ${REMOTE_PUBLISHERS:-0} -gt 0 ]];then
  if ! docker image inspect "$image" >/dev/null 2>&1;then owned_image=1;docker pull "$image";printf '%s\n' "$SOURCE_SHA" > "$work/.jetbridge-batch5-owned-image";fi
  docker image inspect --format '{{json .RepoDigests}}' "$image"
  container=$(basename "$work")
- docker run -d --name "$container" --network host --memory=2g --shm-size=256m -v "$work:/work:ro" -w /work -e PUBLISHERS="$REMOTE_PUBLISHERS" -e PUBLISHER_OFFSET="${PUBLISHER_OFFSET:-2}" -e WORKLOAD_PROFILE="${WORKLOAD_PROFILE:-baseline}" -e PUBLISHER_URL=http://127.0.0.1:17898 "$image" bash -c 'node tests/load/native-publisher-proxy.mjs & proxy=$!; trap "kill $proxy 2>/dev/null || true" EXIT; node tests/load/native-publisher.mjs'
+ docker run -d --name "$container" --label jetbridge.batch5.source="$SOURCE_SHA" --label jetbridge.batch5.work="$work" --label jetbridge.batch5.image-owned="$owned_image" --network host --memory=2g --shm-size=256m -v "$work:/work:ro" -w /work -e PUBLISHERS="$REMOTE_PUBLISHERS" -e PUBLISHER_OFFSET="${PUBLISHER_OFFSET:-2}" -e WORKLOAD_PROFILE="${WORKLOAD_PROFILE:-baseline}" -e PUBLISHER_URL=http://127.0.0.1:17898 "$image" bash -c 'node tests/load/native-publisher-proxy.mjs & proxy=$!; trap "kill $proxy 2>/dev/null || true" EXIT; node tests/load/native-publisher.mjs'
  for i in {1..600};do
   python3 -c 'from pathlib import Path;import sys;p=lambda k:float(Path("/proc/pressure/"+k).read_text().split("avg10=")[1].split()[0]);sys.exit(p("cpu")>50 or p("memory")>0.1)' || { echo PUBLISHER_STARTUP_PRESSURE_STOP;exit 3; }
   if docker logs "$container" 2>&1 | grep -q PUBLISHER_READY;then break;fi;sleep .2;done
