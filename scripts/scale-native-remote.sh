@@ -8,6 +8,7 @@ printf 'NOFILE_BEFORE=%s HARD=%s\n' "$original_nofile" "$(ulimit -Hn)"
 work=$(mktemp -d /tmp/jetbridge-batch2.XXXXXX)
 cleanup(){ status=$?;trap - EXIT;[[ -z ${monitor:-} ]] || kill "$monitor" 2>/dev/null || true;[[ -z ${client:-} ]] || kill "$client" 2>/dev/null || true;wait || true;rm -rf "$work";ulimit -Sn "$original_nofile";printf 'NOFILE_AFTER=%s\n' "$(ulimit -Sn)";sysctl net.core.rmem_max net.core.wmem_max;docker ps -a --no-trunc;docker images -q | wc -l;ls /tmp;printf 'REMOTE_EXIT=%s\n' "$status";exit "$status"; }
 trap cleanup EXIT
+printf 'OWNED_WORK=%s\n' "$work"
 ulimit -Sn 8192
 printf 'NOFILE_RUN=%s\n' "$(ulimit -Sn)"
 sysctl net.core.rmem_max net.core.wmem_max

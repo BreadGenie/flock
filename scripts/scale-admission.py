@@ -13,7 +13,7 @@ def processes(root):
         try:
             stat = (entry/'stat').read_text().split(') ',1)[1].split()
             status = (entry/'status').read_text()
-            rows[int(entry.name)] = dict(pid=int(entry.name), parent=int(stat[1]), cpuTicks=int(stat[11])+int(stat[12]), rssKiB=int(status.split('VmRSS:')[1].split()[0]), comm=(entry/'comm').read_text().strip())
+            rows[int(entry.name)] = dict(pid=int(entry.name), parent=int(stat[1]), cpuTicks=int(stat[11])+int(stat[12]), rssKiB=int(status.split('VmRSS:')[1].split()[0]), comm=(entry/'comm').read_text().strip(), args=(entry/'cmdline').read_bytes().replace(b'\0',b' ').decode(errors='replace'))
         except (FileNotFoundError,ProcessLookupError,PermissionError,IndexError): pass
     owned = {root}
     while True:
@@ -32,7 +32,7 @@ try:
             rss = int(Path(f'/proc/{child.pid}/status').read_text().split('VmRSS:')[1].split()[0])
         except (FileNotFoundError,IndexError):
             rss = None
-        print(json.dumps({'probeSupervisorPid': child.pid, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid), 'elapsedSeconds': time.monotonic()-started, 'controlProcesses': processes(int(Path('.dev/control-bench/control.pid').read_text())), 'databaseProcesses': processes(int(Path('.dev/control-bench/mariadb.pid').read_text()))}), flush=True)
+        print(json.dumps({'probeSupervisorPid': child.pid, 'network': {name:Path('/proc/net/'+name).read_text() for name in ('dev','snmp','udp')}, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid), 'elapsedSeconds': time.monotonic()-started, 'controlProcesses': processes(int(Path('.dev/control-bench/control.pid').read_text())), 'databaseProcesses': processes(int(Path('.dev/control-bench/mariadb.pid').read_text()))}), flush=True)
         if os.environ.get('PROBE_QUIET_MEET') == '1':
             for proc in Path('/proc').iterdir():
                 if not proc.name.isdigit(): continue
