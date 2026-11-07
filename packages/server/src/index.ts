@@ -79,7 +79,7 @@ export async function start(
   const videoDefaults=(room:Room,peer:Peer)=>[...room.peers].filter(p=>p!==peer).flatMap(p=>[...p.producers.values()].filter(p=>p.kind==='video').map(p=>p.id));
   const selected=(room:Room,peer:Peer,id:string,kind:string)=>kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):peer.demand.allows(id,kind,videoDefaults(room,peer));
   function reconcileVideo(room:Room){
-    for(const owner of room.peers)for(const producer of owner.producers.values())if(producer.kind==='video'){
+    for(const owner of room.peers)for(const producer of owner.producers.values())if(producer.kind==='video'&&!producer.closed){
       let maximum=0;
       for(const receiver of room.peers)if(receiver!==owner&&receiver.grant.actions.includes('subscribe')&&selected(room,receiver,producer.id,'video'))maximum=Math.max(maximum,receiver.demand.layer(producer.id)?.spatialLayer??2);
       room.publisherDemand.update(producer.id,maximum,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:producer.id,revision,spatialLayer}}));
@@ -515,6 +515,8 @@ export async function start(
                     rtpParameters: b.rtpParameters,
                   });
                   peer.producers.set(p.id, p);
+                  const publicationRoom=room;
+                  p.observer.on('close',()=>{publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);});
                   if(p.kind==='audio'){await room.observer.addProducer({producerId:p.id});reconcileAudio(room);}
                   for (const other of room.peers)
                     if (other !== peer)
