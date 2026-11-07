@@ -1,0 +1,149 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {metering} from '../packages/server/src/metering/gateway.js';
+
+test('connected duration observations continue while checkpoint acceptance is held',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/cadence-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ let release!:()=>void;const held=new Promise<void>(r=>release=r);const rows:any[]=[];
+ let entered!:()=>void;const sending=new Promise<void>(r=>entered=r);
+ // Native transport adapter and control acceptance are the module boundaries.
+ const transport=Object.assign(new EventEmitter(),{id:'cadence',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
+ const meter=metering({call:async(method,body)=>{assert.equal(method,'usage-checkpoints');entered();await held;rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'cadence');
+ try{
+  meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
+  await sending;await delay(2200);release();await delay(700);
+  const duration=rows.filter(r=>r.leg_type==='duration');
+  assert.ok(duration.length>=3,`only ${duration.length} duration checkpoints while delivery was held`);
+  assert.ok(Number(duration.at(-1).cumulative)>=1500);
+ }finally{release();await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+});
+
+
+test('an attachment after authority expiry emits no reversed byte window',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/expired-meter-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const rows:any[]=[];
+ const transport=Object.assign(new EventEmitter(),{id:'expired',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
+ const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'expired');
+ try{
+  meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)-1});
+  await delay(1100);await meter.close();
+  assert.ok(rows.every(r=>r.window_end>=r.window_start),JSON.stringify(rows));
+  assert.equal(rows.length,0,'no authorized interval exists to checkpoint');
+ }finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+});
+
+test('state changes publish durable evidence without moving the native observation cadence',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/event-cadence-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ let reads=0;
+ const transport=Object.assign(new EventEmitter(),{id:'events',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{reads++;return [{bytesSent:1000}];}});
+ const meter=metering({call:async(_,body)=>({results:body.checkpoints.map(()=>({accepted:true}))})},'events');
+ try{
+  meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
+  transport.emit('iceselectedtuplechange');transport.emit('icestatechange');transport.emit('dtlsstatechange');
+  await delay(100);
+  assert.equal(reads,0,'state events must not introduce earlier counter baselines or extra eligible duration');
+ }finally{await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+});
+
+test('transport replacement keeps the connection duration cumulative monotonic',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/replacement-cadence-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const rows:any[]=[];
+ const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
+ const a=transport('old'),b=transport('new');
+ const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'replacement');
+ const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60};
+ try{
+  meter.track(a as any,binding);await delay(1700);a.closed=true;await delay(700);
+  meter.track(b as any,binding);await delay(1700);await meter.close();
+  const duration=rows.filter(r=>r.leg_type==='duration');assert.ok(duration.length>=4);
+  for(let i=1;i<duration.length;i++)assert.ok(BigInt(duration[i].cumulative)>=BigInt(duration[i-1].cumulative),'replacement reused a source identity with a reset counter');
+ }finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+});
+
+test('one sampler pass stages one contiguous connection interval across overlapping native transports',{timeout:10000},async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/union-cadence-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ let resolve!: (rows:any[])=>void;const observed=new Promise<any[]>(r=>resolve=r);
+ const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{await delay(2);return [{bytesSent:1000}];}});
+ const meter=metering({call:async(_,body)=>{const duration=body.checkpoints.filter((r:any)=>r.leg_type==='duration');if(duration.length)resolve(duration);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'union-cadence');
+ const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60};
+ try{
+  meter.track(transport('a') as any,binding);meter.track(transport('b') as any,binding);
+  const duration=await observed;
+  assert.equal(duration.length,1,'the two overlapping transports belong to one connection observation in this pass');
+  assert.equal(duration[0].source_id.startsWith('connection-c-duration-'),true);
+ }finally{await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+});
+
+test('one SFU egress counter follows the transport across direct and relay paths',async t=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/sfu-egress-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,10,14)});
+ let sent=100;
+ const transport=Object.assign(new EventEmitter(),{id:'send',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:sent}]});
+ const rows:any[]=[];
+ const meter=metering({call:async(method,body)=>{
+  if(method==='usage-retirement')return {retired:[]};
+  rows.push(...body.checkpoints);
+  return {results:body.checkpoints.map(()=>({accepted:true}))};
+ }},'sfu-egress');
+ const sample=async(bytes:number)=>{
+  sent=bytes;t.mock.timers.tick(500);await new Promise(r=>setImmediate(r));
+ };
+ try{
+  meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.floor(Date.now()/1000)+60});
+  await sample(100);await sample(170);
+  const turnConfig=readFileSync('.dev/turnserver.conf','utf8');
+  transport.iceSelectedTuple.remotePort=Number(turnConfig.match(/^min-port=(\d+)/m)![1]);
+  transport.emit('iceselectedtuplechange');
+  await sample(220);await sample(300);
+  transport.iceSelectedTuple.remotePort=51000;
+  transport.emit('iceselectedtuplechange');
+  await sample(340);
+  await meter.close();
+  assert.equal(rows.filter(r=>r.leg_type==='sfu_egress').at(-1)?.cumulative,'240');
+  assert.equal(rows.filter(r=>['direct','turn'].includes(r.leg_type)).length,0);
+ }finally{
+  if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;
+  rmSync(dir,{recursive:true,force:true});
+ }
+});
+
+test('renewal extends SFU egress for both transports sharing a grant',async t=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/renewed-egress-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,10,14)});
+ let sent=100;
+ const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:sent}]});
+ const rows:any[]=[];
+ const meter=metering({call:async(method,body)=>{
+  if(method==='usage-retirement')return {retired:[]};
+  rows.push(...body.checkpoints);
+  return {results:body.checkpoints.map(()=>({accepted:true}))};
+ }},'renewed-egress');
+ const sample=async()=>{t.mock.timers.tick(500);await new Promise(r=>setImmediate(r));};
+ const exp=Math.floor(Date.now()/1000)+1;
+ const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp};
+ try{
+  meter.track(transport('send') as any,{...binding});
+  meter.track(transport('receive') as any,{...binding});
+  await sample();
+  meter.renew('c',exp+60);
+  sent=220;await sample();await meter.close();
+  for(const id of ['send','receive']){
+   const last=rows.filter(r=>r.leg_type==='sfu_egress'&&r.source_id.startsWith(id+'-')).at(-1);
+   assert.equal(last?.cumulative,'120',id+' transport crossed the original grant expiry');
+  }
+ }finally{
+  if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;
+  rmSync(dir,{recursive:true,force:true});
+ }
+});

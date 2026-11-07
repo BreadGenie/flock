@@ -1,0 +1,47 @@
+{
+  "doctype": "DocType",
+  "name": "Operation",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "Project",
+      "fieldtype": "Link",
+      "options": "Project",
+      "reqd": 1
+    },
+    {
+      "fieldname": "operation_id",
+      "label": "Operation Id",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "request_digest",
+      "label": "Request Digest",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "expected_resource_version",
+      "label": "Expected Resource Version",
+      "fieldtype": "Int"
+    },
+    {
+      "fieldname": "status",
+      "label": "Status",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "result",
+      "label": "Result",
+      "fieldtype": "JSON",
+      "reqd": 1
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

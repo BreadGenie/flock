@@ -1,0 +1,52 @@
+{
+  "doctype": "DocType",
+  "name": "Outbox",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "Project",
+      "fieldtype": "Link",
+      "options": "Project",
+      "reqd": 1
+    },
+    {
+      "fieldname": "operation",
+      "label": "Operation",
+      "fieldtype": "Link",
+      "options": "Operation",
+      "reqd": 1
+    },
+    {
+      "fieldname": "topic",
+      "label": "Topic",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "payload",
+      "label": "Payload",
+      "fieldtype": "JSON",
+      "reqd": 1
+    },
+    {
+      "fieldname": "delivered_at",
+      "label": "Delivered At",
+      "fieldtype": "Datetime"
+    },
+    {
+      "fieldname": "enforcement_receipt",
+      "label": "Enforcement Receipt",
+      "fieldtype": "JSON"
+    },
+    {
+      "fieldname": "assignment_receipts",
+      "label": "Assignment Receipts",
+      "fieldtype": "JSON"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

@@ -1,0 +1,38 @@
+# Domain Docs
+
+How the engineering skills should consume this repo's domain documentation when exploring the codebase. Jetbridge is a single-context repo.
+
+## Before exploring, read these
+
+- **`docs/GLOSSARY.md`**: the domain vocabulary (Project, Room, Media Session, Subject, Grant, ...).
+- **`docs/decisions/`**: this repo's ADRs (`NNNN-<slug>.md`). Read the ones that touch the area you're about to work in. `0003-control-app-foundation.md` defines module ownership and frozen shared interfaces.
+- For deeper background: `docs/spec.md` (architecture), `docs/implementation-plan.md` (phases and exit gates), `docs/handoff-gates.md` (release evidence).
+
+If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates them lazily when terms or decisions actually get resolved.
+
+## File structure
+
+```
+/
+├── docs/GLOSSARY.md
+├── docs/decisions/          ← ADRs (this repo's name for docs/adr/)
+│   ├── 0001-phase-a-slice-1.md
+│   └── 0003-control-app-foundation.md
+├── apps/jetbridge_control/  ← Frappe control app (Python)
+├── packages/                ← server (gateway), sdk-core
+└── examples/
+```
+
+When a skill says `GLOSSARY.md` or `docs/adr/`, use `docs/GLOSSARY.md` and `docs/decisions/`. New ADRs take the next number in `docs/decisions/`.
+
+## Use the glossary's vocabulary
+
+When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `docs/GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
+
+If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+
+## Flag ADR conflicts
+
+If your output contradicts an existing decision record, surface it explicitly rather than silently overriding:
+
+> _Contradicts 0003 (control app foundation), but worth reopening because…_

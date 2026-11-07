@@ -1,0 +1,37 @@
+{
+  "name": "jetbridge",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-or-later",
+  "packageManager": "yarn@1.22.22",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -p packages/processing-protocol && tsc -p packages/live-speech && tsc -p packages/server && tsc -p packages/sdk-core && tsc -p packages/react && tsc -p packages/vue && tsc -p packages/react-ui && tsc -p packages/vue-ui && tsc -p workers/recording && node scripts/copy-ui-css.mjs",
+    "pack:sdk": "npm pack ./packages/sdk-core --pack-destination artifacts",
+    "setup": "yarn build && yarn pack:sdk && node scripts/setup-example.mjs",
+    "test": "tsx --test --test-reporter=tap tests/*.test.ts",
+    "test:browser": "./scripts/check-stack.sh && playwright test",
+    "test:packages": "node scripts/framework-examples.mjs && tsx --test --test-reporter=tap tests/session.test.ts tests/framework*.test.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "tsx": "4.20.6",
+    "@types/node": "24.10.0",
+    "@types/ws": "8.18.1",
+    "@playwright/test": "1.58.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-test-renderer": "19.3.1",
+    "vue": "3.5.45",
+    "@vue/server-renderer": "3.5.45",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3"
+  },
+  "type": "module",
+  "engines": {
+    "node": "24.21.0",
+    "yarn": "1.22.22"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "version": "3.31.0",
+  "bindings": {
+    "sha256": "c251cf303acb0699169daddee0016bc97c7f6005d26ed95a585a1f5c17b5669f"
+  },
+  "worker": {
+    "asset": "mediasoup-worker-3.31.0-linux-x64-kernel6.tgz",
+    "sha256": "a1010026e5ea8a46d00a08fa4c853a6b222c177a1adbd14d14a65604a5474a82"
+  }
+}

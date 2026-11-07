@@ -1,0 +1,61 @@
+{
+  "doctype": "DocType",
+  "name": "Session",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "Project",
+      "fieldtype": "Link",
+      "options": "Project",
+      "reqd": 1
+    },
+    {
+      "fieldname": "room",
+      "label": "Room",
+      "fieldtype": "Link",
+      "options": "Room",
+      "reqd": 1
+    },
+    {
+      "fieldname": "session_id",
+      "label": "Session Id",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "incarnation",
+      "label": "Incarnation",
+      "fieldtype": "Int",
+      "reqd": 1
+    },
+    {
+      "fieldname": "status",
+      "label": "Status",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "resource_version",
+      "label": "Resource Version",
+      "fieldtype": "Int",
+      "reqd": 1
+    },
+    {
+      "fieldname": "e2ee_required",
+      "label": "E2EE Required",
+      "fieldtype": "Check",
+      "default": "0"
+    },
+    {
+      "fieldname": "caption_title",
+      "label": "Caption Title",
+      "fieldtype": "Data",
+      "length": 160
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

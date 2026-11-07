@@ -1,0 +1,71 @@
+import {nodeControl,closeHttp} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {randomUUID} from 'node:crypto';
+import {WebSocket} from 'ws';
+import {start} from '../packages/server/src/index.js';
+
+// Independent joins share slow control instead of queueing behind one another.
+// With every consume delayed 300 ms, four serialized joins would take over
+// 1200 ms and the tail would exceed the 750 ms queue budget with room_busy.
+test('bounded lane admits concurrent joins through slow control without overload',async(t)=>{
+  const original=process.env.CONTROL_URL;
+  const proxy=createServer(async(req,res)=>{
+    let body='';for await(const c of req)body+=c;
+    if(req.url?.endsWith('/admit'))await new Promise(r=>setTimeout(r,300));
+    const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1','content-type':'application/json'},body});
+    res.statusCode=response.status;res.end(await response.text());
+  });
+  let app:Awaited<ReturnType<typeof start>>|undefined;const sockets:WebSocket[]=[];
+  t.after(async()=>{for(const ws of sockets)ws.terminate();try{await app?.close();}finally{try{await closeHttp(proxy);}finally{if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;}}});
+  await new Promise<void>(r=>proxy.listen(8070,'127.0.0.1',r));process.env.CONTROL_URL='http://127.0.0.1:8070';
+  app=await start({port:7883,rtcPort:50183,testParticipantLimit:64,testAdmissionConcurrency:4});
+  const secret=fixture.alpha.secret,room='lane-'+randomUUID();
+  const join=async(subject:string)=>{
+    const grant=await(await fetch('http://127.0.0.1:7883/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
+    const ws=new WebSocket('ws://127.0.0.1:7883/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
+    const reply=await new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
+    return {grant,reply};
+  };
+  const began=performance.now();
+  const results=await Promise.all(['a','b','c','d'].map(join));
+  const wallMs=performance.now()-began;
+  for(const {reply} of results)assert.ok(reply.result,'concurrent join admitted: '+JSON.stringify(reply.error));
+  assert.ok(wallMs<1500,'four 300 ms consumes overlap in the lane, wall '+Math.round(wallMs)+' ms');
+  const [first]=results;
+  assert.equal(typeof first.reply.result.connection,'string');
+  const census=await join('census');
+  assert.ok(census.reply.result);
+  const censusRoom=await(await fetch(`http://127.0.0.1:7883/v1/projects/${census.grant.project}/rooms/${room}`,{headers:{authorization:`Bearer ${secret}`}})).json();
+  assert.equal(censusRoom.participants,5,'concurrent first joins converge on one room');
+});
+
+// A consumed proof stays single-use when admissions overlap: replaying the
+// first join's grant on a fresh socket must not admit a second connection.
+test('concurrent lane keeps grant single-use',async(t)=>{
+  const original=process.env.CONTROL_URL;
+  const proxy=createServer(async(req,res)=>{
+    let body='';for await(const c of req)body+=c;
+    if(req.url?.endsWith('/admit'))await new Promise(r=>setTimeout(r,150));
+    const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1','content-type':'application/json'},body});
+    res.statusCode=response.status;res.end(await response.text());
+  });
+  let app:Awaited<ReturnType<typeof start>>|undefined;const sockets:WebSocket[]=[];
+  t.after(async()=>{for(const ws of sockets)ws.terminate();try{await app?.close();}finally{try{await closeHttp(proxy);}finally{if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;}}});
+  await new Promise<void>(r=>proxy.listen(8071,'127.0.0.1',r));process.env.CONTROL_URL='http://127.0.0.1:8071';
+  app=await start({port:7884,rtcPort:50184,testParticipantLimit:64,testAdmissionConcurrency:4});
+  const secret=fixture.alpha.secret,room='single-use-'+randomUUID();
+  const grant=await(await fetch('http://127.0.0.1:7884/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject:'once'})})).json();
+  const joinWith=async()=>{
+    const ws=new WebSocket('ws://127.0.0.1:7884/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));
+    return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));});
+  };
+  const [first,second]=await Promise.all([joinWith(),joinWith()]);
+  const admitted=[first,second].filter(m=>m.result),rejected=[first,second].filter(m=>m.error);
+  assert.equal(admitted.length,1,'exactly one concurrent attach consumes the proof');
+  assert.equal(rejected.length,1);
+  assert.equal(rejected[0].error.code,'grant_replayed');
+  assert.ok(admitted[0].result);
+});

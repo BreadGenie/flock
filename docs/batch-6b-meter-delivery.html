@@ -1,0 +1,7 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;background:transparent;color:var(--foreground);font-family:var(--font-sans)}
+figure{margin:0 0 12px}figcaption{font-weight:600;margin-bottom:8px}svg{display:block;width:100%;height:140px;font:16px var(--font-sans)}
+p{font-size:13px;color:var(--muted-foreground);line-height:1.5;margin:8px 0}
+</style></head><body><figure><figcaption>Maximum pending checkpoints</figcaption><svg role="img" aria-label="Maximum pending checkpoints" viewBox="0 0 520 140"><text x="0" y="20" fill="var(--foreground)">Serial HTTP: 103</text><rect x="0" y="30" width="500.00" height="22" rx="4" fill="var(--chart-1)"/><text x="0" y="86" fill="var(--foreground)">Ordered batch: 44</text><rect x="0" y="96" width="213.59" height="22" rx="4" fill="var(--chart-2)"/></svg></figure><figure><figcaption>Maximum observed head age</figcaption><svg role="img" aria-label="Maximum observed head age" viewBox="0 0 520 140"><text x="0" y="20" fill="var(--foreground)">Serial HTTP: 5.39 s</text><rect x="0" y="30" width="500.00" height="22" rx="4" fill="var(--chart-1)"/><text x="0" y="86" fill="var(--foreground)">Ordered batch: 1.82 s</text><rect x="0" y="96" width="168.30" height="22" rx="4" fill="var(--chart-2)"/></svg></figure><p>Read-only spool observations during three direct/relay pairs before and after the fix.
+The original loop failed two relay acceptance waits; the fixed loop passed all six cases.
+Head age uses checkpoint window timestamps, which include whole-second rounding.</p></body></html>

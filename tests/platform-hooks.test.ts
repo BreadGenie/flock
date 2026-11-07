@@ -1,0 +1,54 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID,createHmac,timingSafeEqual} from 'node:crypto';
+import {createServer} from 'node:http';
+import {WebSocket} from 'ws';
+import {start} from '../packages/server/src/index.js';
+test('room precreation is idempotent and lifecycle webhook delivery is signed and retryable',async()=>{
+ const app=await start({port:0,rtcPort:50155});const base=`http://127.0.0.1:${(app.server.address() as any).port}`;
+ const events:any[]=[],keys:string[]=[];let fail=true;const secret=randomUUID()+randomUUID();
+ let releaseReceiver!:()=>void,started!:()=>void;
+ const blocked=new Promise<void>(r=>releaseReceiver=r),attempted=new Promise<void>(r=>started=r);
+ const secrets=[secret];
+ const receiver=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const timestamp=String(req.headers['x-jetbridge-timestamp']);if(!Number.isFinite(Number(timestamp)) || Math.abs(Date.now()/1000-Number(timestamp))>=300 || !secrets.some(key=>{const expected=createHmac('sha256',key).update(timestamp+'.'+body).digest('hex'),actual=String(req.headers['x-jetbridge-signature']);return actual.length===expected.length && timingSafeEqual(Buffer.from(actual),Buffer.from(expected));})){res.writeHead(401);res.end();return;}if(fail){started();await blocked;res.writeHead(503);res.end();return;}keys.push(String(req.headers['x-jetbridge-key-id']));events.push(JSON.parse(body));res.end('ok');});
+ await new Promise<void>(r=>receiver.listen(0,'127.0.0.1',r));
+ const post=async(path:string,b:any)=>{const r=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify(b)});return {...await r.json(),httpStatus:r.status};};
+ const sockets:WebSocket[]=[];
+ async function socket(){const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));let id=0;return {ws,rpc:(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const key=++id,t=setTimeout(()=>reject(Error(method+' timeout')),5000);const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===key){clearTimeout(t);ws.off('message',on);resolve(m);}};ws.on('message',on);ws.send(JSON.stringify({id:key,method,data}));})};}
+ const room='platform-'+randomUUID();
+ try{
+  assert.equal((await post('/v1/webhooks',{url:`http://127.0.0.1:${(receiver.address() as any).port}`,secret,operation_id:randomUUID()})).httpStatus,200);
+  const request={room,external_id:room,settings:{meeting_type:'restricted'},operation_id:randomUUID()};
+  const first=await post('/v1/rooms/ensure',request);assert.equal(first.httpStatus,200);assert.deepEqual(await post('/v1/rooms/ensure',request),first);
+  const selected=await post('/v1/sessions/ensure',{room,operation_id:randomUUID()});assert.equal(selected.httpStatus,200);
+  await Promise.race([attempted,new Promise((_,reject)=>setTimeout(()=>reject(Error('Delivery never reached receiver')),5000))]);
+  const host=await socket();
+  const hg=await post('/v1/grants',{room,subject:'host',role:'host',session:selected.session,incarnation:selected.incarnation});
+  const started=performance.now();assert.ok((await host.rpc('join',hg)).result);assert.ok(performance.now()-started<2500,'Receiver downtime blocked admission');releaseReceiver();
+  const denied=await socket(),dg=await post('/v1/grants',{room,subject:'denied',role:'guest',session:selected.session,incarnation:selected.incarnation});
+  assert.equal((await denied.rpc('enterLobby',dg)).result.status,'waiting');
+  assert.ok((await host.rpc('decideLobby',{entries:(await host.rpc('lobbySnapshot')).result.waiting,decision:'deny',operation_id:randomUUID()})).result);
+  const guest=await socket(),gg=await post('/v1/grants',{room,subject:'guest',role:'guest',session:selected.session,incarnation:selected.incarnation});
+  assert.equal((await guest.rpc('enterLobby',gg)).result.status,'waiting');
+  const entry=(await host.rpc('lobbySnapshot')).result.waiting;
+  assert.ok((await host.rpc('decideLobby',{entries:entry,decision:'admit',operation_id:randomUUID()})).result);
+  assert.ok((await guest.rpc('join',gg)).result);
+  await guest.rpc('leave');await host.rpc('leave');
+  await post('/v1/sessions/end',{room,session:selected.session,operation_id:randomUUID()});
+  await new Promise(r=>setTimeout(r,1500));assert.equal(events.length,0);
+  const rotated=randomUUID()+randomUUID();secrets.push(rotated);
+  const configured=await post('/v1/webhooks',{url:`http://127.0.0.1:${(receiver.address() as any).port}`,secret:rotated});assert.equal(configured.httpStatus,200);
+  const stale=String(Math.floor(Date.now()/1000)-600),body='{}';
+  assert.equal((await fetch(`http://127.0.0.1:${(receiver.address() as any).port}`,{method:'POST',body,headers:{'x-jetbridge-timestamp':stale,'x-jetbridge-signature':createHmac('sha256',rotated).update(stale+'.'+body).digest('hex')}})).status,401);
+  fail=false;
+  for(let i=0;i<40 && !events.length;i++)await new Promise(r=>setTimeout(r,250));
+  for(let i=0;i<80 && !events.some(e=>e.type==='room_ended');i++)await new Promise(r=>setTimeout(r,250));
+  assert.deepEqual(events.map(e=>e.type),['room_started','participant_joined','lobby_waiting','lobby_denied','lobby_waiting','lobby_admitted','participant_joined','participant_left','participant_left','room_ended']);
+  assert.deepEqual(events.map(e=>e.sequence),[1,2,3,4,5,6,7,8,9,10]);
+  assert.ok(keys.every(key=>key===configured.key_id));
+  assert.equal(events.find(e=>e.subject==='guest').guest,true);
+  assert.equal(events[0]?.type,'room_started');assert.equal(events[0]?.room,room);assert.ok(events[0]?.id);
+ }finally{releaseReceiver();for(const ws of sockets)ws.terminate();await post('/v1/webhooks',{url:null,operation_id:randomUUID()});receiver.closeAllConnections();await new Promise<void>(r=>receiver.close(()=>r()));await app.close();}
+});

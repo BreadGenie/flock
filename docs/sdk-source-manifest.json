@@ -1,0 +1,131 @@
+{
+  "observed_date": "2026-10-30",
+  "suite_head": "39940b786092554e9632c1391d1e0636c0ef77d8",
+  "scope": "Referenced working-tree files; no runtime validation",
+  "files": [
+    {
+      "path": "/home/t3code/projects/suite/.scratch/meet-sdks/spec.md",
+      "sha256": "85bc2e6c37cfc121fde16df25ee93f4bed886f6e8a937ca70dd0baaa5becc056"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/components/UpcomingMeetings.vue",
+      "sha256": "d478477deba74d4093b661201f39980adee498acba8d1be4a039de56ec7a6478"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/useBackgroundEffects.ts",
+      "sha256": "01cde515b8fbdf792c610317bf3ce1b713b1ef50e9e92281bf1951b4cbbe5f1c"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/useCaptions.ts",
+      "sha256": "356e0184183e323865874f86c8af47cf012da4bdba36105815b76ea1d85659ae"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/useChat.ts",
+      "sha256": "bae260913a045b53fdbd7a9da5d5f7ddb7f50713def48b287a3ea3e8ae02681a"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/useNoiseCancellation.ts",
+      "sha256": "b50f82eb22eab98dbee85a9b7ef17f50934f0751fb91dd9ccbc2c596ab364b05"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/usePoll.ts",
+      "sha256": "53870d5b36edc238409c14213dfbac4e84d18098c97ae8b2e7cf8dc0063c00c8"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/useRaiseHand.ts",
+      "sha256": "9addd354c16714770af3a0553acbad045db5375fd98f0b7e9fd53415c9c2f76c"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/useReactions.ts",
+      "sha256": "ed04ff579fa3e27007571aafaf2251ab55b65fa21c13b316a39ae11a00022f9e"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/composables/useRecording.ts",
+      "sha256": "0ff94138d0b2bdaefc918e3f53953dabfd457c6ef8894b370961397153ba789c"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/pages/Meeting.vue",
+      "sha256": "7ea5ca8a09319b6f6df02d0c97882205b980ed77f4ed5587f82a6a86a79fc59f"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/utils/diagnostics/problemReport.ts",
+      "sha256": "58d8ee78686142d7c8536118b071912fc96ba24f343c6b534dd2569f961ea860"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/utils/identity/DeviceIdentityProvider.ts",
+      "sha256": "7bda81d0ebee356dbc1cc89f4751aa71100a8a751b902dfacc16d09c341b614b"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/utils/media/EpochProtocolProvider.ts",
+      "sha256": "51b46e5d6e2c7d2dfe781f62c8d29a03c415d70b16a3576498b66e3faa993942"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/utils/sfu/MeetingSnapshotReconciler.ts",
+      "sha256": "bd7ad96a96d6da94ff0bb40d5e930946799b66daa459013e19a4afb22f3a3279"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/utils/sfu/ParticipantConnectionRecovery.ts",
+      "sha256": "75d0ac35c8eba7e1b71c5a66d718b4fb95f6e14aa52ed689ee4948f5fc0eec69"
+    },
+    {
+      "path": "/home/t3code/projects/suite/frontend/src/apps/meet/utils/telemetry/ClientTelemetry.ts",
+      "sha256": "9fbdf25beb3ce63f442bfbb22862dea6c925802a9bc57529cc42ebcef6fd538a"
+    },
+    {
+      "path": "/home/t3code/projects/suite/specs/meet/002-batch-transcription.md",
+      "sha256": "c8c9b6d56a517db658b185ebe80fa40f92bd2f0d3abad52b53fd4a31ea4dc6ad"
+    },
+    {
+      "path": "/home/t3code/projects/suite/specs/meet/003-capture-artifact-delivery.md",
+      "sha256": "3e6e0862b150dbb5e2ea786df8ed2bbcec01151d7648e452cc48648175cb0e05"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/CONTEXT.md",
+      "sha256": "6e19fd736ead6993e0a236b94a0362a6d47b25f054a3bbcc51e6a773995ca674"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/api/meeting.py",
+      "sha256": "97898b5adfb70bfe142d6dd73a5b93c8c8701d3d0f8d31e14641779c6ba63c94"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/api/recording.py",
+      "sha256": "1ce4d9fcdc67be531e7d93712856ce7d6771b71d5a2b62482ceaa63c3e24b26c"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/api/schedule.py",
+      "sha256": "f1bedfec5a1fa1abfef5cc63d381a0cd9bf82f8b4cc5abfc8d72f80a5fce74d3"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/api/transcription.py",
+      "sha256": "e1a3089bf00cb28b5edd3770e1b89bb27c375632829198f3481f22b1994ac86b"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/docs/adr/0011-project-the-recorded-shared-stage.md",
+      "sha256": "75989a4bec92186c2b06a015c47bf69323b30fa6c17a2693d14668e8258519fc"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/docs/adr/0013-queued-self-hosted-transcription.md",
+      "sha256": "ab4aa06e501650124b5f890ad7e33c5391a58185fcaec9df6264445997a862f1"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/doctype/meet_room/meet_room.py",
+      "sha256": "ce538655d3062b8a8167eaeb62bbdf414ef29de39408d1f4d7305e931b56cdfb"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/recorder-server/src/CaptureWorker.ts",
+      "sha256": "58998a03b1acf93cd49bc554c257943ba14df689ec42114f0ae630ff1681bab5"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/sfu-server/src/stt/SttClient.ts",
+      "sha256": "46a825b6da5d86ada8594b4b8b72028fed8a04f19a3c6cedf46aa2a03e4cf792"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/sfu-server/src/transcription/SourceCapture.ts",
+      "sha256": "89ac66722baec669726601e6d1ceb6137f0ec6424ca7c3ebf01a85db94cca252"
+    },
+    {
+      "path": "/home/t3code/projects/suite/suite/meet/transcription/artifacts.py",
+      "sha256": "848245f3fd4f0e6017ec7696d7d67bbf1b5191e7a9c3c256540d8c3dce022ddf"
+    }
+  ]
+}

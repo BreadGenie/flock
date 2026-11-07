@@ -1,0 +1,13 @@
+{
+  "name": "@jetbridge/server",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@jetbridge/live-speech": "0.1.0",
+    "mediasoup": "3.31.0",
+    "@jetbridge/processing-protocol": "0.1.0",
+    "ws": "8.18.3"
+  }
+}

@@ -1,0 +1,120 @@
+import {AuthError} from '../auth.js';
+import type {CaptionStatus,CaptionText} from '@jetbridge/processing-protocol';
+
+type Speaker={connection:string;subject:string;displayName:string};
+export type CaptionSource={id:string;speaker:()=>Speaker|undefined};
+export type CaptionEvent=
+ | {type:'subscription';enabled:boolean}
+ | {type:'status';producerId:string;status:CaptionStatus}
+ | {type:'text';caption:CaptionText&Speaker&{producerId:string}};
+export type CaptionEvents={text:(value:CaptionText)=>void;status:(value:CaptionStatus)=>void};
+type Subscription={stop:()=>void;status:CaptionStatus};
+type Options<S>={
+ encrypted?:boolean;
+ available?:boolean;
+ sources:()=>Iterable<S>;
+ authorized:(connection:string)=>boolean;
+ deliver:(connection:string,event:CaptionEvent)=>void;
+ process:(source:S,events:CaptionEvents)=>()=>void;
+ demand?:(enabled:boolean)=>void;
+};
+
+/** All callbacks are fenced to the current attempt and current room authority. */
+export class CaptionRoom<S extends CaptionSource> {
+ private subscribers=new Set<string>();
+ private streams=new Map<string,Subscription>();
+ private timer?:NodeJS.Timeout;
+ private closed=false;
+
+ constructor(private options:Options<S>){}
+
+ toggle(connection:string,enabled:boolean){
+  if(this.closed||!this.options.authorized(connection))throw new AuthError('action_denied','use_captions');
+  if(enabled&&this.options.encrypted)throw new AuthError('captions_encrypted','Captions are unavailable in encrypted sessions');
+  if(enabled&&this.options.available===false)throw new AuthError('captions_unavailable','Caption processing is unavailable');
+  if(enabled){
+   const first=!this.subscribers.size;
+   this.subscribers.add(connection);
+   if(first)this.options.demand?.(true);
+   this.options.deliver(connection,{type:'subscription',enabled:true});
+   for(const [producerId,stream] of this.streams)this.options.deliver(connection,{type:'status',producerId,status:stream.status});
+   this.timer??=setInterval(()=>this.reconcile(),500).unref();
+  }else this.remove(connection);
+  this.reconcile();
+  return {enabled};
+ }
+
+ remove(connection:string,notify=true){
+  if(!this.subscribers.delete(connection))return;
+  if(notify)this.options.deliver(connection,{type:'subscription',enabled:false});
+  if(!this.subscribers.size){
+   clearInterval(this.timer);this.timer=undefined;
+   this.options.demand?.(false);
+   for(const id of this.streams.keys())this.stop(id);
+  }
+ }
+
+ authorityChanged(connection:string){
+  if(!this.options.authorized(connection))this.remove(connection);
+ }
+
+ hasAuthorizedSubscribers(){
+  for(const id of this.subscribers)if(this.options.authorized(id))return true;
+  return false;
+ }
+
+ reconcile(){
+  for(const connection of this.subscribers)this.authorityChanged(connection);
+  if(!this.subscribers.size)return;
+  const desired=new Map<string,S>();
+  for(const source of this.options.sources())if(source.speaker())desired.set(source.id,source);
+  for(const id of this.streams.keys())if(!desired.has(id))this.stop(id,true);
+  for(const [id,source] of desired){
+   if(!this.subscribers.size)break;
+   if(!this.streams.has(id))this.start(source);
+  }
+ }
+
+ private start(source:S){
+  const {id}=source;
+  const stream:Subscription={status:'connecting',stop:()=>{}};
+  this.streams.set(id,stream);
+  const status=(value:CaptionStatus)=>{
+   if(this.streams.get(id)!==stream)return;
+   stream.status=value;
+   this.broadcast({type:'status',producerId:id,status:value});
+  };
+  status('connecting');
+  if(this.streams.get(id)!==stream)return;
+  try{
+   stream.stop=this.options.process(source,{
+    status,
+    text:value=>{
+     if(this.streams.get(id)!==stream)return;
+     const speaker=source.speaker();
+     if(speaker)this.broadcast({type:'text',caption:{...value,...speaker,producerId:id}});
+    },
+   });
+  }catch{status('unavailable');}
+ }
+
+ private broadcast(event:CaptionEvent){
+  for(const connection of this.subscribers){
+   this.authorityChanged(connection);
+   if(this.subscribers.has(connection))this.options.deliver(connection,event);
+  }
+ }
+
+ private stop(id:string,notify=false){
+  const stream=this.streams.get(id);
+  if(!stream)return;
+  this.streams.delete(id);
+  stream.stop();
+  if(notify)this.broadcast({type:'status',producerId:id,status:'closed'});
+ }
+
+ close(){
+  this.closed=true;
+  for(const connection of this.subscribers)this.remove(connection,false);
+ }
+}

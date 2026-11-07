@@ -1,0 +1,196 @@
+import {randomUUID} from 'node:crypto';
+import {access,mkdir,readFile,readdir,rm} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {once} from 'node:events';
+import {chromium,type Browser,type Page} from '@playwright/test';
+import {WebSocket} from 'ws';
+import {Segments,finalize} from './media.js';
+
+type Status={live:boolean;collect:boolean;ended_ms:number|null;stop_reason:string|null;remaining_ms:number};
+type Job=Status&{run:string;attempt:string;credential:string;capture:string;url:string;allowance:number;
+ min_free:number;started_ms:number;project:string};
+const data=resolve(process.env.JETBRIDGE_DATA_DIR??'.dev/data');
+const control=new URL(process.env.CONTROL_URL??'http://127.0.0.1:8020');
+if(control.protocol!=='http:'||control.hostname!=='127.0.0.1')throw Error('Recording worker needs loopback control');
+const key=(await readFile(join(data,'processing-workers','recording'),'utf8')).trim();
+const worker=randomUUID().replaceAll('-','');
+const assets=resolve('.dev/recording-renderer');
+const bundle=await readFile(join(assets,'renderer.js'),'utf8');
+const html=await readFile(new URL('./renderer.html',import.meta.url),'utf8');
+const tools={ffmpeg:resolve(process.env.FFMPEG_PATH??'.dev/captions/bin/ffmpeg'),
+ ffprobe:resolve(process.env.FFPROBE_PATH??'.dev/captions/bin/ffprobe')};
+await Promise.all([access(tools.ffmpeg),access(tools.ffprobe)]);
+const browserOptions={args:['--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling',
+ '--disable-renderer-backgrounding','--disable-background-media-suspend']};
+let browser=await chromium.launch(browserOptions);
+let stopping=false;
+const shutdown=()=>{stopping=true;};
+process.once('SIGTERM',shutdown);
+process.once('SIGINT',shutdown);
+
+async function call(action:string,payload:Record<string,unknown>={}){
+ const response=await fetch(new URL('/internal/v1/recording-'+action,control),{
+  method:'POST',headers:{authorization:'Bearer '+key,'x-jetbridge-protocol':'1','content-type':'application/json'},
+  body:JSON.stringify({...payload,pool:'recording',worker}),signal:AbortSignal.timeout(1800),
+ });
+ if(!response.ok)throw Error('recording_control_'+response.status);
+ return response.json();
+}
+
+function connect(job:Job){
+ const url=new URL(job.url);
+ if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||url.pathname!=='/signal')throw Error('recording_gateway');
+ const ws=new WebSocket(url,{
+  headers:{'X-Jetbridge-Recorder-Run':job.run,'X-Jetbridge-Recorder-Attempt':job.attempt,'X-Jetbridge-Recorder-Credential':job.credential},
+  handshakeTimeout:2000,maxPayload:256*1024,
+ });
+ const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}>();
+ let next=0;
+ const disconnect=()=>{
+  for(const request of pending.values()){clearTimeout(request.timer);request.reject(Error('renderer_disconnected'));}
+  pending.clear();
+ };
+ ws.on('close',disconnect);
+ ws.on('error',disconnect);
+ ws.on('message',raw=>{
+  const {id,result,error}=JSON.parse(raw.toString());
+  const request=pending.get(id);
+  if(!request)return;
+  pending.delete(id);
+  clearTimeout(request.timer);
+  if(error)request.reject(Error(error));
+  else request.resolve(result);
+ });
+ return {ws,request:(method:string,data:unknown)=>new Promise((resolve,reject)=>{
+  if(ws.readyState!==WebSocket.OPEN){reject(Error('renderer_disconnected'));return;}
+  const id=++next;
+  const timer=setTimeout(()=>{pending.delete(id);reject(Error('renderer_timeout'));},3500);
+  pending.set(id,{resolve,reject,timer});
+  ws.send(JSON.stringify({id,method,data}));
+ })};
+}
+
+async function renderer(job:Job,segments:Segments){
+ if(!browser.isConnected())browser=await chromium.launch(browserOptions);
+ const context=await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:'block'});
+ const connection=connect(job);
+ const linked=once(connection.ws,'open');
+ void linked.catch(()=>{});
+ try{
+  const projectUrls=process.env.JETBRIDGE_RECORDING_RENDERERS_FILE;
+  const custom=projectUrls?JSON.parse(await readFile(projectUrls,'utf8'))[job.project]:undefined;
+  const url=new URL(custom??'http://127.0.0.1/jetbridge-recorder');
+  if(url.username||url.password||!(url.protocol==='https:' || url.protocol==='http:'&&url.hostname==='127.0.0.1'))
+   throw Error('renderer_origin');
+  await context.route('**/*',route=>{
+   const next=new URL(route.request().url());
+   if(!custom&&next.href===url.href)return route.fulfill({contentType:'text/html',body:html});
+   return custom&&next.origin===url.origin?route.continue():route.abort();
+  });
+  const page=await context.newPage();
+  const main=(source:{page:Page;frame:Page['mainFrame'] extends ()=>infer F?F:never})=>{
+   if(source.page!==page||source.frame!==page.mainFrame()||new URL(page.url()).origin!==url.origin)
+    throw Error('renderer_origin');
+  };
+  await page.exposeBinding('recorderRequest',(source,method,data)=>{main(source);return connection.request(method,data);});
+  await page.exposeBinding('recorderSegment',(source,segment)=>{main(source);return segments.write(segment);});
+  await page.goto(url.href,{timeout:3500,waitUntil:'load'});
+  await Promise.race([linked,delay(3500).then(()=>{throw Error('recording_gateway_timeout');})]);
+  await page.addScriptTag({content:bundle});
+  await page.evaluate(()=>window.jetbridgeCapture.start());
+  return {
+   failure:async()=>connection.ws.readyState!==WebSocket.OPEN?'recorder_disconnected':
+    page.evaluate(()=>window.jetbridgeCapture.failure()).catch(()=> 'renderer_disconnected'),
+   stop:()=>page.evaluate(()=>window.jetbridgeCapture.stop()),
+   close:async()=>{connection.ws.terminate();await context.close();},
+  };
+ }catch(error){
+  connection.ws.terminate();
+  await context.close();
+  throw error;
+ }
+}
+
+async function work(job:Job){
+ const fence={run:job.run,attempt:job.attempt,credential:job.credential};
+ let status:Status=job, lastLease=performance.now()+job.remaining_ms;
+ const abort=new AbortController();
+ const heartbeat=(async()=>{
+  while(!abort.signal.aborted){
+   try{
+    await delay(400,undefined,{signal:abort.signal});
+    const began=performance.now();
+    status=await call('heartbeat',fence);
+    lastLease=began+status.remaining_ms;
+   }catch{
+    if(performance.now()>=lastLease)abort.abort();
+   }
+  }
+ })();
+ const directory=join(data,'recordings',job.capture);
+ const segments=new Segments(directory,job.allowance,job.min_free);
+ let capture:Awaited<ReturnType<typeof renderer>>|undefined;
+ let partial=!job.collect;
+ let tookMedia=false;
+ try{
+  await mkdir(directory,{recursive:true,mode:0o700});
+  if(job.collect){
+   capture=await renderer(job,segments);
+   await call('ready',fence);
+   tookMedia=true;
+   while(status.live&&!stopping&&!abort.signal.aborted){
+    const failure=await capture.failure();
+    if(failure){
+     // The gateway may observe host stop before our next status poll.
+     await delay(500);
+     partial=status.live;
+     if(partial)console.log('Recording collection interrupted ('+failure+')');
+     break;
+    }
+    await delay(250);
+   }
+   if(stopping||!status.ended_ms)partial=true;
+   await capture.stop().catch(()=>{partial=true;});
+   await capture.close();
+   capture=undefined;
+  }
+  if(abort.signal.aborted)return;
+  const recovered=await segments.recover();
+  if(!recovered){
+   await call('finish',fence);
+   console.log('Recording outcome: failed (no committed media)');
+   return;
+  }
+  // Unpublished output from an expired attempt is expendable. The committed
+  // source remains available for every valid finalization retry.
+  for(const file of await readdir(directory))if(/^[0-9a-f]{32}\.mp4(?:\.tmp)?$/.test(file))await rm(join(directory,file),{force:true});
+  const duration=await finalize(segments.source,join(directory,job.attempt+'.mp4'),tools,job.allowance,abort.signal);
+  partial||=status.stop_reason==='service_restart'||status.stop_reason==='source_interrupted';
+  const relativeEnd=Math.min(14_400_000,Math.max(0,(status.ended_ms??Date.now())-job.started_ms));
+  partial||=relativeEnd-duration>2000;
+  const gaps=partial?[{start_ms:Math.min(relativeEnd,duration),end_ms:relativeEnd,reason:'source_interrupted'}]:[];
+  const outcome=await call('finish',{...fence,duration_ms:duration,partial,gaps});
+  console.log('Recording outcome: '+outcome.state);
+ }catch(error){
+  const detail=error instanceof Error?error.message.match(/recording_[a-z_0-9]+|renderer_[a-z_]+|projection_[a-z_]+/)?.[0]:undefined;
+  if(!abort.signal.aborted)await call('finish',{...fence,retry:tookMedia||!job.collect}).catch(()=>{});
+  console.log('Recording attempt interrupted'+(detail?' ('+detail+')':''));
+ }finally{
+  abort.abort();
+  await heartbeat;
+  await capture?.close().catch(()=>{});
+ }
+}
+
+console.log('Recording worker ready');
+while(!stopping){
+ try{
+  const job:Job|null=await call('claim');
+  if(job)await work(job);
+  else await delay(350);
+ }catch{
+  await delay(1000);
+ }
+}
+await browser.close();

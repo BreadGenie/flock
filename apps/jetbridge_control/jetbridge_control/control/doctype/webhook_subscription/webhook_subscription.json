@@ -1,0 +1,31 @@
+{
+  "doctype": "DocType",
+  "name": "Webhook Subscription",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "project",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "url",
+      "label": "url",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "secret",
+      "label": "secret",
+      "fieldtype": "Long Text"
+    },
+    {
+      "fieldname": "key_id",
+      "label": "key_id",
+      "fieldtype": "Data"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

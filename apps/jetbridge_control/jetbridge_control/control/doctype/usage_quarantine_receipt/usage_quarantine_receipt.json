@@ -1,0 +1,85 @@
+{
+  "doctype": "DocType",
+  "name": "Usage Quarantine Receipt",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "Project",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "options": "Project"
+    },
+    {
+      "fieldname": "session",
+      "label": "Session",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "options": "Session"
+    },
+    {
+      "fieldname": "connection",
+      "label": "Connection",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "options": "Connection Intent"
+    },
+    {
+      "fieldname": "checkpoint_identity",
+      "label": "Checkpoint Identity",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "payload",
+      "label": "Payload",
+      "fieldtype": "Long Text",
+      "reqd": 1
+    },
+    {
+      "fieldname": "payload_digest",
+      "label": "Payload Digest",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "request_digest",
+      "label": "Request Digest",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "rejection_reason",
+      "label": "Rejection Reason",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "operator_identity",
+      "label": "Operator Identity",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "operator_reason",
+      "label": "Operator Reason",
+      "fieldtype": "Small Text",
+      "reqd": 1
+    },
+    {
+      "fieldname": "periods",
+      "label": "Periods",
+      "fieldtype": "Small Text",
+      "reqd": 1
+    },
+    {
+      "fieldname": "recovery_evidence",
+      "label": "Recovery Evidence",
+      "fieldtype": "Long Text"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

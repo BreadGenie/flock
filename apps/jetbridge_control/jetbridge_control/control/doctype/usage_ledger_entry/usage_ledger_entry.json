@@ -1,0 +1,102 @@
+{
+  "doctype": "DocType",
+  "name": "Usage Ledger Entry",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "Project",
+      "fieldtype": "Link",
+      "options": "Project",
+      "reqd": 1
+    },
+    {
+      "fieldname": "session",
+      "label": "Session",
+      "fieldtype": "Link",
+      "options": "Session",
+      "reqd": 1
+    },
+    {
+      "fieldname": "leg_type",
+      "label": "Leg Type",
+      "fieldtype": "Select",
+      "options": "direct\nturn\nsfu_egress\nduration\ncaption\ntranscription\nrecording",
+      "reqd": 1
+    },
+    {
+      "fieldname": "execution_generation",
+      "label": "Execution Generation",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "usage_generation",
+      "label": "Usage Generation",
+      "fieldtype": "Link",
+      "options": "Usage Generation",
+      "reqd": 1
+    },
+    {
+      "fieldname": "sequence",
+      "label": "Sequence",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "quantity",
+      "label": "Quantity",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "unit",
+      "label": "Unit",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "window_start",
+      "label": "Window Start",
+      "fieldtype": "Datetime",
+      "reqd": 1
+    },
+    {
+      "fieldname": "window_end",
+      "label": "Window End",
+      "fieldtype": "Datetime",
+      "reqd": 1
+    },
+    {
+      "fieldname": "connection",
+      "label": "Connection",
+      "fieldtype": "Link",
+      "options": "Connection Intent"
+    },
+    {
+      "fieldname": "cumulative",
+      "label": "Cumulative",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "period",
+      "label": "Period",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "disposition",
+      "label": "Disposition",
+      "fieldtype": "Select",
+      "options": "measured\nwaived"
+    },
+    {
+      "fieldname": "reason",
+      "label": "Reason",
+      "fieldtype": "Data"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

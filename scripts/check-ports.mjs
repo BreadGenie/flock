@@ -1,0 +1,29 @@
+import {availableParallelism} from 'node:os';
+import {workerPortPlan} from '../packages/server/dist/execution.js';
+import net from 'node:net';
+import dgram from 'node:dgram';
+const env=process.env;
+const publicMode=env.JETBRIDGE_PROFILE==='public';
+const turn=env.CHECK_TURN==='1';
+const turnIP=env.TURN_LISTEN_IP ?? (publicMode?'172.16.0.2':'127.0.0.1');
+const ports=workerPortPlan(Number(env.RTC_PORT),Number(env.JETBRIDGE_WORKERS??Math.max(1,availableParallelism()-1)));
+const bindings=[['tcp',env.SERVER_PORT,'127.0.0.1'],['tcp',env.DEMO_PORT,'127.0.0.1'],...ports.map(port=>['udp',port,env.RTC_LISTEN_IP??'127.0.0.1'])];
+if(turn){
+ bindings.push(['tcp',env.TURN_PORT,turnIP],['udp',env.TURN_PORT,turnIP],['tcp',env.TURN_TLS_PORT,turnIP],['tcp',env.TURN_CLI_PORT??5766,'127.0.0.1']);
+ const lo=Number(env.TURN_MIN_PORT??50200), hi=Number(env.TURN_MAX_PORT??50400);
+ if(lo>hi || hi-lo>10000) throw Error('Invalid TURN relay range');
+ for(let p=lo;p<=hi;p++)bindings.push(['udp',p,turnIP]);
+}
+if(publicMode)bindings.push(['tcp',env.TUNNEL_METRICS_PORT??7890,'127.0.0.1']);
+const held=[];
+try {
+ for(const [kind,value,ip] of bindings){
+   const port=Number(value);
+   if(!Number.isInteger(port)||port<1024||port>65535)throw Error(`Invalid unprivileged port: ${value}`);
+   const socket=kind==='tcp'?net.createServer():dgram.createSocket('udp4');
+   held.push(socket);
+   await new Promise((resolve,reject)=>{socket.once('error',reject);if(kind==='tcp')socket.listen(port,ip,resolve);else socket.bind(port,ip,resolve);});
+ }
+} finally {
+ for(const socket of held)try{socket.close();}catch{}
+}
