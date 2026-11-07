@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"hash/crc32"
-	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/pion/ice/v4"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
@@ -293,15 +291,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "require room, 1..1000 receivers/burst, positive hold and nonnegative warmup")
 		os.Exit(1)
 	}
-	sock, err := net.ListenPacket("udp4", "0.0.0.0:0")
-	if err != nil {
-		panic(err)
-	}
-	defer sock.Close()
-	mux := ice.NewUDPMuxDefault(ice.UDPMuxParams{UDPConn: sock})
-	defer mux.Close()
 	settings := webrtc.SettingEngine{}
-	settings.SetICEUDPMux(mux)
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings))
 	var wg sync.WaitGroup

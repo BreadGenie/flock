@@ -8,8 +8,10 @@ cache, build cache and executable stay under `.dev/scale-batch-2/`.
 Go/Pion was chosen over Rust/webrtc-rs because its ICE UDP mux, WebRTC transport,
 RTP depacketizers and sample builder provide the required receive path in one
 stack. This choice is an implementation decision, not a measured language speed
-comparison. One process owns all receivers; one UDP socket is shared by their
-independent ICE/DTLS/SRTP associations. Each participant uses one receive transport
+comparison. One process owns all receivers, with a distinct UDP socket for each independent
+ICE/DTLS/SRTP association. A shared client socket cannot distinguish several DTLS
+associations toward the same mediasoup server tuple; the two-receiver smoke
+rejects that earlier mux design. Each participant uses one receive transport
 and one PeerConnection with one recvonly transceiver per subscribed publication.
 
 The CLI is the external seam:
@@ -32,11 +34,12 @@ currently scoped to Opus/VP8, IPv4 and this test profile. It is not an SDK repla
 
 JSON output reports mint/join/ready timings, signaling-method durations, first RTP
 from mint start, packet/byte/payload/timestamp progression, sequence discontinuities,
-SSRC, complete VP8 samples, keyframes and dimensions. Hold frame/packet deltas start
+SSRC, RTP progression by VP8 temporal layer, complete VP8 samples, keyframes and
+frame counts/fps per delivered resolution. Hold frame/packet deltas start
 after the last receiver joins. VP8 sample assembly checks depacketization rather
 than decoding pixels; it cannot attest visual quality. Sequence discontinuities
 include reordering and are not equivalent to permanent loss. There is no exact
-sender sequence correlation, all-layer selection control, audio decode/energy
+sender sequence correlation, forced spatial-layer selection control, audio decode/energy
 proof or congestion-controller qualification. A successful exit proves the encoded
 progress checks only; the caller must evaluate reported hold fps/dimensions and
 loss against the workload. It must not treat exit zero as a capacity qualification.

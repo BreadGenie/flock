@@ -376,8 +376,7 @@ export async function start(
                 case "rosterDeltas": result=room.roster.deltas(b.cursor,Math.max(1,Math.min(64,Number.isSafeInteger(b.limit)?b.limit:64)));break;
                 case "renew": {
                   const before = bootMs();
-                  if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
-                const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
+                  const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
                   if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
                   if (JSON.stringify([...g.actions].sort()) !== JSON.stringify([...peer.grant.actions].sort())) {
                     for (const p of peer.producers.values()) for (const other of room.peers)
