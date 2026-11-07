@@ -1,14 +1,19 @@
 import {test,expect} from '@playwright/test';
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {readFileSync} from 'node:fs';
+const cycles=Number(process.env.RENEWAL_CYCLES??2);
+if(!Number.isSafeInteger(cycles)||cycles<2||cycles>30)throw Error('RENEWAL_CYCLES must be from 2 to 30');
 const relay=process.env.RENEWAL_ICE!=='all';
-test(`${relay?'forced relay':'direct'} keeps both media directions through two authority and credential renewals`,async({browser})=>{
- test.setTimeout(65000);
+test(`${relay?'forced relay':'direct'} keeps both media directions through ${cycles===2?'two':cycles} authority and credential renewals`,async({browser})=>{
+ test.setTimeout(Math.max(65000,cycles*10000));
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  await observeReceiveEpochs(context);
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='renewal-'+Date.now();
+ const holdInitial=process.env.RENEWAL_HOLD_INITIAL_VIDEO==='1';let heldId:number|undefined,releaseHeld:(()=>void)|undefined,readyHeld!:()=>void;const heldReady=new Promise<void>(r=>readyHeld=r);
  const pages=[await context.newPage(),await context.newPage()];
+ let phase='setup';const traces:any[][]=[[],[]];const methods=[new Map<number,string>(),new Map<number,string>()];
+ const record=(i:number,value:any)=>{traces[i].push(value);if(traces[i].length>160)traces[i].shift();};
  const allocations=[new Set<number>(),new Set<number>()];
  const connections=[new Set<string>(),new Set<string>()];
  const epochs=[0,0]; const usernames=[new Set<string>(),new Set<string>()];
@@ -21,19 +26,31 @@ test(`${relay?'forced relay':'direct'} keeps both media directions through two a
   });
   await p.routeWebSocket('**/signal',socket=>{
    const server=socket.connectToServer();const renews=new Set<number>();
-   socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='renew')renews.add(m.id);server.send(raw);});
-   server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.result?.connection)connections[i].add(m.result.connection);if(m.result?.iceServers?.[0])usernames[i].add(m.result.iceServers[0].username);if(renews.has(m.id)&&m.result)epochs[i]++;socket.send(raw);});
+   socket.onMessage(raw=>{const m=JSON.parse(String(raw));methods[i].set(m.id,m.method);if(holdInitial&&i===1&&m.method==='produce'&&m.data.kind==='video'&&heldId===undefined)heldId=m.id;record(i,{at:Date.now(),request:m.method,id:m.id,transport:m.data?.transportId,producer:m.data?.producerId,consumer:m.data?.consumerId,kind:m.data?.kind});if(m.method==='renew')renews.add(m.id);server.send(raw);});
+   server.onMessage(raw=>{const m=JSON.parse(String(raw));record(i,{at:Date.now(),response:methods[i].get(m.id),id:m.id,event:m.event,error:m.error?.code,result:m.result?{id:m.result.id,producerId:m.result.producerId,kind:m.result.kind}:undefined,data:m.data?{id:m.data.id,producerId:m.data.producerId,selected:m.data.selected,expected:m.data.expected,kind:m.data.kind}:undefined});if(m.result?.connection)connections[i].add(m.result.connection);if(m.result?.iceServers?.[0])usernames[i].add(m.result.iceServers[0].username);if(renews.has(m.id)&&m.result)epochs[i]++;if(holdInitial&&i===1&&heldId!==undefined&&m.id===heldId&&!releaseHeld){releaseHeld=()=>socket.send(raw);readyHeld();return;}socket.send(raw);});
   });
   await p.goto('http://127.0.0.1:7881?recovery=1&ice='+(relay?'relay':'all')+'&turn='+(process.env.TEST_TURN??'udp'));
   await p.locator('#room').fill(room);await p.locator('#subject').fill('p'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
  }
+ if(holdInitial)await heldReady;
+ // UI clicks start asynchronous capture; they do not establish the call. Keep
+ // this renewal proof's precondition explicit. The legacy opt-in reproduces
+ // the separate pending-capture lifecycle defect recorded in issue 30.
+ const unsettled=process.env.RENEWAL_UNSETTLED_STARTUP==='1';
+ if(!unsettled){
+  releaseHeld?.();
+  for(const p of pages)await p.evaluate(async()=>{await Promise.all([(window as any).jetbridge.publishMic(),(window as any).jetbridge.publishCamera()]);});
+  for(const p of pages)await expect.poll(async()=>(await sampleInbound(p)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
+ }
  // Exercise two real renewals without scheduling a third reconstruction inside
  // a fixed-identity media proof. Automatic scheduling is covered separately.
- for(let cycle=1;cycle<=2;cycle++){
-  await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.renew())));
+ for(let cycle=1;cycle<=cycles;cycle++){
+  phase='renew-'+cycle;const renewal=Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.renew())));
+  if(holdInitial&&unsettled&&cycle===1){await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(1);const inventory=await pages[1].evaluate(()=>(window as any).jetbridge.mediaInventory());console.log('RENEWAL_CAPTURE_ORDER_PROOF',JSON.stringify({heldId,epochs,inventory}));releaseHeld!();}
+  await renewal;
   await expect.poll(()=>Math.min(...epochs),{timeout:20000}).toBeGreaterThanOrEqual(cycle);
   for(const [i,p] of pages.entries()){
-   const sample=()=>sampleInbound(p);
+   phase='cycle-'+cycle+'-receiver-'+i;const sample=()=>sampleInbound(p);
    await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
    const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);
    const pairs=await p.evaluate(async()=> (window as any).jetbridge.selectedCandidates());
@@ -42,5 +59,10 @@ test(`${relay?'forced relay':'direct'} keeps both media directions through two a
  }
  for(let i=0;i<2;i++){expect(connections[i].size).toBe(1);expect(allocations[i].size).toBeGreaterThanOrEqual(4);}
  expect(usernames[0].size).toBeGreaterThanOrEqual(3);expect(usernames[1].size).toBeGreaterThanOrEqual(3);
+ console.log('RENEWAL_COMPLETE_PROOF',JSON.stringify({cycles,epochs,connections:connections.map(v=>v.size),relayPorts:allocations.map(v=>v.size),credentials:usernames.map(v=>v.size)}));
+ }catch(error){
+  const evidence=[];
+  for(const p of pages)try{evidence.push({stats:await sampleInbound(p),...await p.evaluate(async()=>({inventory:await(window as any).jetbridge.mediaInventory(),diagnostics:JSON.parse(await(window as any).jetbridge.exportDiagnostics()),publications:(window as any).jetbridge.getPublications(),events:document.querySelector('#events')?.textContent}))});}catch(e){evidence.push({error:String(e)});}
+  console.error('RENEWAL_FAILURE_PROOF',JSON.stringify({phase,epochs,traces,evidence}));throw error;
  }finally{await context.close();}
 });

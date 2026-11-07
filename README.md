@@ -13,7 +13,7 @@ Build pinned native dependencies without sudo (logs/builds stay in `.dev/`):
 cat .dev/public-url
 ```
 
-Open the printed HTTPS URL from two browsers, use the same room and different subjects, Join, Camera and Mic. Direct media targets **103.48.90.246 UDP 50000**. Append `?ice=relay&turn=udp` or `?ice=relay&turn=tcp` to force TURN. TLS uses `turn=tls` but the generated self-signed certificate is not suitable for ordinary browser trust. The tunnel carries demo/signaling only; media still needs reachable inbound ports. This is a public synthetic demo with open alpha admission: anyone knowing its URL can request a demo grant. Use synthetic media and stop it when finished.
+Open the printed HTTPS URL from two browsers, use the same room and different subjects, Join, Camera and Mic. Direct media targets **103.48.90.246 UDP 50000 + home Worker index** (50000–50002 with the default three Workers on this four-core host). Append `?ice=relay&turn=udp` or `?ice=relay&turn=tcp` to force TURN. TLS uses `turn=tls` but the generated self-signed certificate is not suitable for ordinary browser trust. The tunnel carries demo/signaling only; media still needs reachable inbound ports. This is a public synthetic demo with open alpha admission: anyone knowing its URL can request a demo grant. Use synthetic media and stop it when finished.
 
 `./scripts/dev.sh start` keeps the loopback media profile and starts TURN if built. SDK clients can use `new Call({iceTransportPolicy:'relay', turnTransport:'udp'})`; iceServers arrive only in authenticated join responses. Diagnostics: `await window.jetbridge.selectedCandidates()` and `await window.jetbridge.inboundStats()`.
 Media lifecycle, opt-in recovery and renewal: [SDK lifecycle](docs/stability-sdk-lifecycle.md). Qualification: [stability batch A evidence](docs/stability-batch-a-evidence.md).
@@ -55,14 +55,15 @@ Configuration is inherited by `scripts/dev.sh`:
 | ------------------------------- | --------------------------------------------- |
 | `SERVER_PORT`                   | 7880 (loopback HTTP/WebSocket)                |
 | `DEMO_PORT`                     | 7881 (loopback demo backend/static page)      |
-| `RTC_PORT`                      | 50000 (one UDP WebRtcServer)                  |
-| `RTC_MIN_PORT` / `RTC_MAX_PORT` | 50001 / 50100 (unused auxiliary worker range) |
+| `RTC_PORT`                      | 50000 (Worker 0; other Workers use base + index) |
+| `JETBRIDGE_WORKERS`             | available CPU cores minus one, minimum one |
+| `RTC_MIN_PORT` / `RTC_MAX_PORT` | 51000 / 51999 (internal loopback pipe sockets) |
 | `RTC_LISTEN_IP`                 | 127.0.0.1                                     |
 | `RTC_ANNOUNCED_IP`              | 127.0.0.1                                     |
 | `JETBRIDGE_DATA_DIR`            | repository `.dev/data`                        |
 | `JETBRIDGE_CREDENTIALS`         | data directory `backend-alpha.json`           |
 
-Keep the ports distinct. The single WebRtcServer provides ICE candidates on `RTC_PORT`; no worker ephemeral RTC listeners are allocated. The worker's unused auxiliary range is 50001–50100. Changing public addresses alone does not qualify a remote call; HTTPS/WSS, NAT and firewall qualification for the public profile is recorded separately in the TURN/public evidence.
+Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its assigned base-plus-index port; make every configured endpoint port reachable. Production endpoint ports reject the TURN relay range 50200–50400 and isolated fixture block 50090–50199. Internal demand-owned pipes bind loopback sockets in the auxiliary range. Participant reservations choose the least-loaded healthy Worker; the default leaves a core for signaling/control and does not establish capacity. The production two-participant cap remains in place. See [same-host execution](docs/decisions/0010-same-host-execution-shards.md) and [batch 5 evidence](docs/scale-batch-5-evidence.md). Changing public addresses alone does not qualify a remote call; HTTPS/WSS, NAT and firewall qualification for the public profile is recorded separately in the TURN/public evidence.
 
 The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
 

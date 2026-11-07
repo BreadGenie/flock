@@ -100,3 +100,16 @@ _Avoid_: Received tracks, Participant Roster
 **Counter Origin**:
 The observation point and counter family used for a media-health baseline, such as SDK sender RTP, SFU Producer ingress, or native receiver decode. Changing origins starts a fresh baseline; comparing their totals does not establish a counter reset or packet loss.
 _Avoid_: Publication Activation, accepted usage
+
+**Home Worker**:
+The execution owner to which a Participant Connection's live media resources are assigned.
+_Avoid_: Media Session, participant identity
+
+**Execution Shard**:
+One independently leased portion of a Media Session's execution.
+_Avoid_: Room, Media Session
+
+
+**Execution Cohort**:
+Execution Shards that share one coordination authority for a Media Session.
+_Avoid_: Execution Assignment generation, Home Worker

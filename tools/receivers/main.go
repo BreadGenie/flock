@@ -451,9 +451,9 @@ func main() {
 			}
 			timings["joinReplyMs"] = float64(time.Since(begin).Microseconds()) / 1000
 			sources := list(joined["producers"])
-            visible:=[]any{};selected:=[]any{};audioCount:=0
-            for _,raw:=range sources{source:=obj(raw);if source["kind"]=="video"{if len(visible)>=25{continue};visible=append(visible,M{"producerId":source["id"],"spatialLayer":2,"temporalLayer":2})}else{if audioCount>=3{continue};audioCount++};selected=append(selected,raw)}
-            if _,e=s.call("setReceiverDemand",M{"revision":1,"visible":visible,"pins":[]any{}});e!=nil{bad(e);return};sources=selected
+            visible:=[]any{};pins:=[]any{};selected:=[]any{};audioCount:=0
+            for _,raw:=range sources{source:=obj(raw);if source["kind"]=="video"{if source["source"]=="screen"{pins=append(pins,M{"producerId":source["id"],"spatialLayer":0,"temporalLayer":0})}else{if len(visible)>=25{continue};visible=append(visible,M{"producerId":source["id"],"spatialLayer":2,"temporalLayer":2})}}else{if audioCount>=3{continue};audioCount++};selected=append(selected,raw)}
+            if _,e=s.call("setReceiverDemand",M{"revision":1,"visible":visible,"pins":pins});e!=nil{bad(e);return};sources=selected
             if len(sources) == 0 {
 				bad(fmt.Errorf("no publications"))
 				return

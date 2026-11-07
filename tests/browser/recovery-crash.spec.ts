@@ -7,7 +7,7 @@ test('isolated gateway crash honors takeover margin then restores bidirectional 
  const base='http://127.0.0.1:7894';const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  let child:ChildProcess|undefined;let refused=0;
  const launch=async()=>{
-  child=spawn(process.execPath,['packages/server/dist/index.js'],{env:{...process.env,SERVER_PORT:'7894',RTC_PORT:'50101'},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['packages/server/dist/index.js','--fixture-ports'],{env:{...process.env,SERVER_PORT:'7894',RTC_PORT:'50101'},stdio:['ignore','pipe','pipe']});
   await new Promise<void>((resolve,reject)=>{child!.stdout!.on('data',s=>{if(String(s).includes('signaling ready'))resolve();});child!.once('exit',()=>reject(new Error('Isolated gateway exited during startup')));child!.stderr!.on('data',s=>process.stderr.write(s));});
  };
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const pages=[await context.newPage(),await context.newPage()];

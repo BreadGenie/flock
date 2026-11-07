@@ -187,3 +187,50 @@ def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
         # Retire only this synthetic command even when the regression is reproduced.
         for g in ('owner','next'):receipt(dict(id=row['id'],generation=g))
         frappe.db.commit()
+
+
+def test_independent_shard_leases_exclude_competing_owners_only_on_the_same_shard():
+    from jetbridge_control.authority.enforcement import retire
+    p='shards-'+uuid.uuid4().hex
+    insert('Project',p,status='active',resource_version=0)
+    g=issue(p,dict(room='room',subject='alice'))
+    c=consume(dict(token=g['token'],project=p,room='room',protocol=1))
+    first=dict(project=p,session=c['session'],generation='shard-a-owner',node_id='host',worker_id='worker-a',shard_id='a',execution_protocol=2,cohort_id='coordinator')
+    second={**first,'generation':'shard-b-owner','worker_id':'worker-b','shard_id':'b'}
+    assert lease(first)['shard_id']=='a'
+    assert lease(second)['shard_id']=='b'
+    with pytest.raises(ControlError,match='replacement_unavailable'):
+        lease({**first,'generation':'competing'})
+    with pytest.raises(ControlError) as wrong_shard:
+        lease({**first,'shard_id':'b'})
+    assert wrong_shard.value.code=='scope_mismatch'
+    with pytest.raises(ControlError,match='replacement_unavailable'):
+        lease(dict(project=p,session=c['session'],generation='legacy',node_id='host',worker_id='legacy'))
+    activate(dict(project=p,connection=c['connection'],generation=first['generation']))
+    retire(first)
+    assert lease(second)['generation']==second['generation']
+    assert lease({**first,'generation':'replacement'})['shard_id']=='a'
+    with pytest.raises(ControlError,match='generation_retired'): lease(first)
+
+
+def test_new_coordinator_cannot_bypass_takeover_by_choosing_an_unused_shard(monkeypatch):
+    from jetbridge_control.authority import enforcement
+    from datetime import datetime, timezone
+    p='cohort-'+uuid.uuid4().hex
+    insert('Project',p,status='active',resource_version=0)
+    g=issue(p,dict(room='room',subject='alice'))
+    c=consume(dict(token=g['token'],project=p,room='room',protocol=1))
+    old=dict(project=p,session=c['session'],generation='old-one',node_id='host',worker_id='worker-one',shard_id='1',execution_protocol=2,cohort_id='old-coordinator')
+    lease(old)
+    second={**old,'generation':'old-two','worker_id':'worker-two','shard_id':'2'}
+    lease(second)
+    new={**old,'generation':'new-zero','worker_id':'worker-zero','shard_id':'0','cohort_id':'new-coordinator'}
+    with pytest.raises(ControlError,match='replacement_unavailable'):lease(new)
+    now=time.time()
+    for generation,expiry in [('old-one',now-10),('old-two',now+10)]:
+        frappe.db.set_value('Execution Assignment',digest([p,c['session'],generation]),'lease_expires_at',datetime.fromtimestamp(expiry,timezone.utc).replace(tzinfo=None))
+    monkeypatch.setattr(enforcement.time,'time',lambda:now+14.9)
+    with pytest.raises(ControlError,match='replacement_unavailable'):lease(new)
+    monkeypatch.setattr(enforcement.time,'time',lambda:now+15.1)
+    assert lease(new)['generation']=='new-zero'
+    with pytest.raises(ControlError,match='generation_retired'):lease(old)

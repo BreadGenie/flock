@@ -1,6 +1,6 @@
 import {Device} from 'mediasoup-client';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-window.startProbe=async({room,publisher=false,publisherSubject='publisher'})=>{
+window.startProbe=async({room,publisher=false,publisherSubject='publisher',microphone=true,camera=true,screen=false,microphoneGain=1})=>{
  const endpoints=[],times=[],caps=new Map();let capTail=Promise.resolve();
  const applyCap=(source,d)=>{capTail=capTail.then(async()=>{if(!source.closed&&caps.get(source.id)?.revision===d.revision)await source.setMaxSpatialLayer(d.spatialLayer);}).catch(console.error);return capTail;};
  async function endpoint(subject,publish=false){
@@ -19,13 +19,17 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher'})=>{
   transport.on('connect',({dtlsParameters},ok,fail)=>{request('connectTransport',{transportId:transport.id,dtlsParameters}).then(ok,fail);});
   const endpoint={ws,transport,request,device,consumers:[],elements:[],index:Number(subject.split('-')[1])};endpoints.push(endpoint);
   if(publish){
-   transport.on('produce',({kind,rtpParameters},ok,fail)=>{request('produce',{transportId:transport.id,kind,rtpParameters,source:kind==='video'?'camera':'mic'}).then(ok,fail);});
-   const context=new AudioContext(),osc=context.createOscillator(),destination=context.createMediaStreamDestination();osc.frequency.value=440;osc.connect(destination);osc.start();await context.resume();
+   transport.on('produce',({kind,rtpParameters,appData},ok,fail)=>{request('produce',{transportId:transport.id,kind,rtpParameters,source:kind==='video'?(appData.source??'camera'):'mic'}).then(ok,fail);});
+   const context=new AudioContext(),osc=context.createOscillator(),destination=context.createMediaStreamDestination();osc.frequency.value=440;const gain=context.createGain();gain.gain.value=microphoneGain;osc.connect(gain).connect(destination);osc.start();await context.resume();
    endpoint.audio=context;endpoint.osc=osc;
    const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;const ctx=canvas.getContext('2d');let frame=0;
    endpoint.timer=setInterval(()=>{ctx.fillStyle=`hsl(${frame++%360} 80% 50%)`;ctx.fillRect(0,0,1280,720);ctx.fillStyle='white';ctx.fillRect(frame%1200,100,80,80);},1000/30);
    const video=canvas.captureStream(30).getVideoTracks()[0];
-   endpoint.sources=[await transport.produce({track:destination.stream.getAudioTracks()[0]}),await transport.produce({track:video,encodings:[{rid:'q',scaleResolutionDownBy:4,maxBitrate:120000},{rid:'h',scaleResolutionDownBy:2,maxBitrate:500000},{rid:'f',scaleResolutionDownBy:1,maxBitrate:1800000}]})];
+   endpoint.sources=[];
+   if(microphone)endpoint.sources.push(await transport.produce({track:destination.stream.getAudioTracks()[0]}));
+   if(camera)endpoint.sources.push(await transport.produce({track:video,encodings:[{rid:'q',scaleResolutionDownBy:4,maxBitrate:120000},{rid:'h',scaleResolutionDownBy:2,maxBitrate:500000},{rid:'f',scaleResolutionDownBy:1,maxBitrate:1800000}]}));
+   if(!camera){clearInterval(endpoint.timer);video.stop();}
+   if(screen){const display=document.createElement('canvas');display.width=1920;display.height=1080;const drawing=display.getContext('2d');let n=0;endpoint.screenTimer=setInterval(()=>{drawing.fillStyle='white';drawing.fillRect(0,0,1920,1080);drawing.fillStyle='black';drawing.font='24px sans-serif';for(let row=0;row<35;row++)drawing.fillText('Jetbridge workload '+n+' row '+row+' publication '+subject,20,row*30+30);n++;},1000/15);endpoint.sources.push(await transport.produce({track:display.captureStream(15).getVideoTracks()[0],encodings:[{maxBitrate:4000000}],appData:{source:'screen'}}));} 
    for(const p of endpoint.sources){const d=caps.get(p.id);if(d&&p.kind==='video')await applyCap(p,d);}
    endpoint.renewal=setInterval(async()=>{
     if(ws.readyState!==WebSocket.OPEN){clearInterval(endpoint.renewal);return;}
@@ -57,6 +61,6 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher'})=>{
   async join(offset,count){await Promise.all(Array.from({length:count},(_,j)=>endpoint('receiver-'+(offset+j))));return times;},
   sample,
   async senderStats(){const source=endpoints.find(e=>e.sources);return source?Promise.all(source.sources.map(async p=>({producer:p.id,stats:[...(await p.getStats()).values()].filter(s=>s.type==='outbound-rtp')}))):[];},
-  async close(){for(const e of endpoints){e.transport.close();e.ws.close();clearInterval(e.timer);clearInterval(e.renewal);e.osc?.stop();await e.audio?.close();for(const el of e.elements)el.remove();}}
+  async close(){for(const e of endpoints){e.transport.close();e.ws.close();clearInterval(e.timer);clearInterval(e.screenTimer);clearInterval(e.renewal);e.osc?.stop();await e.audio?.close();for(const el of e.elements)el.remove();}}
  };
 };
