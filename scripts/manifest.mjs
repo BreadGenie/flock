@@ -114,7 +114,7 @@ const manifest = {
     worker: {
       version: "3.19.19",
       license: "ISC",
-      patches: ["native/mediasoup/0001-native-deadlines.patch"],
+      patches: ["native/mediasoup/0001-native-deadlines.patch", "native/mediasoup/0002-udp-send-queue.patch"],
       sha256: sha("node_modules/mediasoup/worker/out/Release/mediasoup-worker"),
     },
   },

@@ -1,0 +1,521 @@
+// Receive-only Jetbridge wire client. No browser, media server, or fake RTP path.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
+	"hash/crc32"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/pion/rtp/codecs"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
+)
+
+type M = map[string]any
+
+func obj(v any) M {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return M{}
+}
+func str(v any) string {
+	if f, ok := v.(float64); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return fmt.Sprint(v)
+}
+func list(v any) []any { a, _ := v.([]any); return a }
+
+var output sync.Mutex
+
+func emit(v any) { output.Lock(); defer output.Unlock(); json.NewEncoder(os.Stdout).Encode(v) }
+
+type signal struct {
+	ws        *websocket.Conn
+	id        int
+	durations M
+}
+
+func (s *signal) call(method string, data any) (M, error) {
+	started := time.Now()
+	defer func() {
+		if s.durations != nil {
+			s.durations[method+"Ms"] = float64(time.Since(started).Microseconds()) / 1000
+		}
+	}()
+	s.id++
+	if err := s.ws.WriteJSON(M{"id": s.id, "method": method, "data": data}); err != nil {
+		return nil, err
+	}
+	s.ws.SetReadDeadline(time.Now().Add(35 * time.Second))
+	for {
+		var m M
+		if err := s.ws.ReadJSON(&m); err != nil {
+			return nil, err
+		}
+		if m["id"] == float64(s.id) {
+			if m["error"] != nil {
+				return nil, fmt.Errorf("%s: %v", method, m["error"])
+			}
+			return obj(m["result"]), nil
+		}
+	}
+}
+
+type layerProgress struct {
+	Packets          uint64 `json:"packets"`
+	TimestampChanges uint64 `json:"timestampChanges"`
+	lastTS           uint32
+}
+type resolutionProgress struct {
+	CompleteFrames uint64  `json:"completeFrames"`
+	HoldFrames     uint64  `json:"holdFrames"`
+	HoldFps        float64 `json:"holdFps"`
+	baseline       uint64
+}
+
+const transportCCURI = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
+
+var feedbackCounters sync.Map
+
+type feedbackFactory struct{}
+type feedbackObserver struct {
+	interceptor.NoOp
+	emitted atomic.Uint64
+}
+
+func (feedbackFactory) NewInterceptor(id string) (interceptor.Interceptor, error) {
+	f := &feedbackObserver{}
+	feedbackCounters.Store(id, f)
+	return f, nil
+}
+func (f *feedbackObserver) BindRTCPWriter(next interceptor.RTCPWriter) interceptor.RTCPWriter {
+	return interceptor.RTCPWriterFunc(func(packets []rtcp.Packet, a interceptor.Attributes) (int, error) {
+		n, e := next.Write(packets, a)
+		if e == nil && n > 0 {
+			for _, p := range packets {
+				if _, ok := p.(*rtcp.TransportLayerCC); ok {
+					f.emitted.Add(1)
+				}
+			}
+		}
+		return n, e
+	})
+}
+
+type health struct {
+	sync.Mutex
+	feedback            *feedbackObserver
+	twccID              uint8
+	TWCCNegotiated      bool   `json:"twccNegotiated"`
+	TWCCPackets         uint64 `json:"twccPackets"`
+	TWCCFeedbackEmitted uint64 `json:"twccFeedbackEmitted"`
+	pc                  *webrtc.PeerConnection
+	ConnectionState     string                         `json:"connectionState"`
+	ICEState            string                         `json:"iceState"`
+	Temporal            map[uint8]*layerProgress       `json:"temporalLayers"`
+	Resolutions         map[string]*resolutionProgress `json:"resolutions"`
+	Receiver            int                            `json:"receiver"`
+	HoldPackets         uint64                         `json:"holdPackets"`
+	HoldFrames          uint64                         `json:"holdFrames"`
+	HoldFps             float64                        `json:"holdFps"`
+	basePackets         uint64
+	baseFrames          uint64
+	Kind                string  `json:"kind"`
+	Producer            string  `json:"producer"`
+	Packets             uint64  `json:"packets"`
+	Bytes               uint64  `json:"bytes"`
+	PayloadChanges      uint64  `json:"payloadChanges"`
+	TimestampChanges    uint64  `json:"timestampChanges"`
+	SequenceGaps        uint64  `json:"sequenceGaps"`
+	Frames              uint64  `json:"completeFrames"`
+	Keyframes           uint64  `json:"keyframes"`
+	Width               int     `json:"width"`
+	Height              int     `json:"height"`
+	FirstMs             float64 `json:"firstMs"`
+	SSRC                uint32  `json:"ssrc"`
+	lastSeq             uint16
+	lastTS              uint32
+	lastCRC             uint32
+}
+
+func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrtc.PeerConnection, []*health, error) {
+	hs := []*health{}
+	bySSRC := map[uint32]*health{}
+	t, err := s.call("createTransport", M{"direction": "recv"})
+	if err != nil {
+		return nil, hs, err
+	}
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		return nil, hs, err
+	}
+	var feedback *feedbackObserver
+	for _, stat := range pc.GetStats() {
+		if p, ok := stat.(webrtc.PeerConnectionStats); ok {
+			if f, ok := feedbackCounters.Load(p.ID); ok {
+				feedback = f.(*feedbackObserver)
+			}
+		}
+	}
+	if feedback == nil {
+		pc.Close()
+		return nil, hs, fmt.Errorf("feedback observer missing")
+	}
+	fail := func(e error) (*webrtc.PeerConnection, []*health, error) { pc.Close(); return nil, hs, e }
+	for _, src := range sources {
+		source := obj(src)
+		kind := str(source["kind"])
+		media := webrtc.RTPCodecTypeAudio
+		if kind == "video" {
+			media = webrtc.RTPCodecTypeVideo
+		}
+		if _, err = pc.AddTransceiverFromKind(media, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+			return fail(err)
+		}
+	}
+	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		h := bySSRC[uint32(track.SSRC())]
+		if h == nil {
+			return
+		}
+		kind := h.Kind
+		builder := samplebuilder.New(128, &codecs.VP8Packet{}, 90000)
+		for {
+			p, _, e := track.ReadRTP()
+			if e != nil {
+				return
+			}
+			h.Lock()
+			if h.Packets == 0 {
+				h.FirstMs = float64(time.Since(start).Microseconds()) / 1000
+				h.SSRC = p.SSRC
+			} else {
+				if p.Timestamp != h.lastTS {
+					h.TimestampChanges++
+				}
+				if p.SequenceNumber != h.lastSeq+1 {
+					h.SequenceGaps++
+				}
+				if crc32.ChecksumIEEE(p.Payload) != h.lastCRC {
+					h.PayloadChanges++
+				}
+			}
+			h.Packets++
+			if len(p.GetExtension(h.twccID)) >= 2 {
+				h.TWCCPackets++
+			}
+			h.Bytes += uint64(len(p.Payload))
+			h.lastSeq = p.SequenceNumber
+			h.lastTS = p.Timestamp
+			h.lastCRC = crc32.ChecksumIEEE(p.Payload)
+			if kind == "video" {
+				descriptor := &codecs.VP8Packet{}
+				if _, e := descriptor.Unmarshal(p.Payload); e == nil {
+					layer := h.Temporal[descriptor.TID]
+					if layer == nil {
+						layer = &layerProgress{}
+						h.Temporal[descriptor.TID] = layer
+					}
+					if layer.Packets > 0 && layer.lastTS != p.Timestamp {
+						layer.TimestampChanges++
+					}
+					layer.Packets++
+					layer.lastTS = p.Timestamp
+				}
+				builder.Push(p)
+				for sample := builder.Pop(); sample != nil; sample = builder.Pop() {
+					h.Frames++
+					b := sample.Data
+					if len(b) >= 10 && b[0]&1 == 0 && b[3] == 0x9d && b[4] == 1 && b[5] == 0x2a {
+						h.Keyframes++
+						h.Width = (int(b[6]) | int(b[7])<<8) & 16383
+						h.Height = (int(b[8]) | int(b[9])<<8) & 16383
+					}
+					if h.Width > 0 && h.Height > 0 {
+						key := fmt.Sprintf("%dx%d", h.Width, h.Height)
+						r := h.Resolutions[key]
+						if r == nil {
+							r = &resolutionProgress{}
+							h.Resolutions[key] = r
+						}
+						r.CompleteFrames++
+					}
+				}
+			}
+			h.Unlock()
+		}
+	})
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		return fail(err)
+	}
+	if err = pc.SetLocalDescription(offer); err != nil {
+		return fail(err)
+	}
+	caps := M{"codecs": []any{M{"kind": "audio", "mimeType": "audio/opus", "preferredPayloadType": 111, "clockRate": 48000, "channels": 2, "parameters": M{}, "rtcpFeedback": []any{}}, M{"kind": "video", "mimeType": "video/VP8", "preferredPayloadType": 96, "clockRate": 90000, "parameters": M{}, "rtcpFeedback": []any{M{"type": "nack"}, M{"type": "nack", "parameter": "pli"}, M{"type": "ccm", "parameter": "fir"}}}}, "headerExtensions": []any{}}
+	twccID := 0
+	for _, line := range strings.Split(offer.SDP, "\r\n") {
+		if strings.HasPrefix(line, "a=extmap:") && strings.Contains(line, transportCCURI) {
+			twccID, _ = strconv.Atoi(strings.Split(strings.TrimPrefix(strings.Fields(line)[0], "a=extmap:"), "/")[0])
+			break
+		}
+	}
+	if twccID == 0 {
+		return fail(fmt.Errorf("Pion offer has no transport-cc extension"))
+	}
+	for _, v := range list(caps["codecs"]) {
+		c := obj(v)
+		c["rtcpFeedback"] = append(list(c["rtcpFeedback"]), M{"type": "transport-cc"})
+	}
+	caps["headerExtensions"] = []any{M{"kind": "audio", "uri": transportCCURI, "preferredId": twccID, "preferredEncrypt": false, "direction": "recvonly"}, M{"kind": "video", "uri": transportCCURI, "preferredId": twccID, "preferredEncrypt": false, "direction": "recvonly"}}
+	// Pion's local offer supplies the endpoint fingerprint; server is ICE-lite/passive DTLS.
+	fingerprint := ""
+	for _, line := range strings.Split(offer.SDP, "\r\n") {
+		if strings.HasPrefix(line, "a=fingerprint:sha-256 ") {
+			fingerprint = strings.TrimPrefix(line, "a=fingerprint:sha-256 ")
+			break
+		}
+	}
+	_, err = s.call("connectTransport", M{"transportId": t["id"], "dtlsParameters": M{"role": "client", "fingerprints": []any{M{"algorithm": "sha-256", "value": fingerprint}}}})
+	if err != nil {
+		return fail(err)
+	}
+	ip := obj(t["iceParameters"])
+	dtls := obj(t["dtlsParameters"])
+	fp := obj(list(dtls["fingerprints"])[0])
+	lines := []string{"v=0", "o=- 0 0 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=ice-lite"}
+	mids := []string{}
+	for i := range sources {
+		mids = append(mids, strconv.Itoa(i))
+	}
+	lines = append(lines, "a=group:BUNDLE "+strings.Join(mids, " "))
+	consumers := []M{}
+	for i, src := range sources {
+		source := obj(src)
+		kind := str(source["kind"])
+		c, err := s.call("consume", M{"transportId": t["id"], "producerId": source["id"], "rtpCapabilities": caps})
+		if err != nil {
+			return fail(err)
+		}
+		consumers = append(consumers, c)
+		rp := obj(c["rtpParameters"])
+		codec := obj(list(rp["codecs"])[0])
+		pt := str(codec["payloadType"])
+		enc := obj(list(rp["encodings"])[0])
+		ssrc := str(enc["ssrc"])
+		lines = append(lines, "m="+kind+" 9 UDP/TLS/RTP/SAVPF "+pt, "c=IN IP4 0.0.0.0", "a=mid:"+strconv.Itoa(i), "a=sendonly", "a=rtcp-mux", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive")
+		rtpmap := "opus/48000/2"
+		if kind == "video" {
+			rtpmap = "VP8/90000"
+		}
+		lines = append(lines, "a=rtpmap:"+pt+" "+rtpmap, "a=ssrc:"+ssrc+" cname:jetbridge", "a=ssrc:"+ssrc+" msid:jetbridge "+str(c["id"]), "a=msid:jetbridge "+str(c["id"]))
+		for _, v := range list(codec["rtcpFeedback"]) {
+			fb := obj(v)
+			line := "a=rtcp-fb:" + pt + " " + str(fb["type"])
+			if p, ok := fb["parameter"].(string); ok && p != "" {
+				line += " " + p
+			}
+			lines = append(lines, line)
+		}
+		negotiatedID := 0
+		for _, v := range list(rp["headerExtensions"]) {
+			e := obj(v)
+			lines = append(lines, "a=extmap:"+str(e["id"])+" "+str(e["uri"]))
+			if e["uri"] == transportCCURI {
+				negotiatedID = int(e["id"].(float64))
+			}
+		}
+		if kind == "video" && negotiatedID != twccID {
+			return fail(fmt.Errorf("server transport-cc mismatch offerId=%d actualId=%d extensions=%v", twccID, negotiatedID, rp["headerExtensions"]))
+		}
+
+		for _, v := range list(t["iceCandidates"]) {
+			a := obj(v)
+			lines = append(lines, fmt.Sprintf("a=candidate:%v 1 %v %v %v %v typ host", a["foundation"], a["protocol"], str(a["priority"]), a["ip"], str(a["port"])))
+		}
+		lines = append(lines, "a=end-of-candidates")
+		h := &health{feedback: feedback, twccID: uint8(negotiatedID), TWCCNegotiated: negotiatedID > 0, pc: pc, Kind: kind, Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
+		hs = append(hs, h)
+		bySSRC[uint32(enc["ssrc"].(float64))] = h
+	}
+	lines = append(lines, "")
+	if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: strings.Join(lines, "\r\n")}); err != nil {
+		return fail(err)
+	}
+	for _, c := range consumers {
+		_, err = s.call("resume", M{"consumerId": c["id"]})
+		if err != nil {
+			return fail(err)
+		}
+		if s.durations["firstConsumerReadyMs"] == nil {
+			s.durations["firstConsumerReadyMs"] = float64(time.Since(start).Microseconds()) / 1000
+		}
+	}
+	return pc, hs, nil
+}
+func main() {
+	base := flag.String("url", "http://127.0.0.1:7898", "grant/signaling host")
+	room := flag.String("room", "", "publisher room")
+	n := flag.Int("n", 1, "receivers")
+	width := flag.Int("burst", 20, "concurrent joins")
+	warmup := flag.Duration("warmup", 3*time.Second, "settle before hold baseline")
+	hold := flag.Duration("hold", 10*time.Second, "media hold after final join")
+	flag.Parse()
+	if *n < 1 || *n > 1000 || *width < 1 || *width > 1000 || *hold <= 0 || *warmup < 0 || *room == "" {
+		fmt.Fprintln(os.Stderr, "require room, 1..1000 receivers/burst, positive hold and nonnegative warmup")
+		os.Exit(1)
+	}
+	settings := webrtc.SettingEngine{}
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	media := &webrtc.MediaEngine{}
+	if err := media.RegisterDefaultCodecs(); err != nil {
+		panic(err)
+	}
+	// Match the pinned router's MID/RID/repair/absolute-send-time/TWCC ID order.
+	// Only negotiated extensions are emitted in the answer.
+	if err := webrtc.ConfigureSimulcastExtensionHeaders(media); err != nil {
+		panic(err)
+	}
+	for _, kind := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeAudio, webrtc.RTPCodecTypeVideo} {
+		if err := media.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time"}, kind); err != nil {
+			panic(err)
+		}
+	}
+	registry := &interceptor.Registry{}
+	registry.Add(feedbackFactory{})
+	if err := webrtc.RegisterDefaultInterceptors(media, registry); err != nil {
+		panic(err)
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(media), webrtc.WithInterceptorRegistry(registry))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, *width)
+	var mu sync.Mutex
+	closers := []func(){}
+	paths := []*health{}
+	failures := 0
+	for i := 0; i < *n; i++ {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			start := time.Now()
+			timings := M{}
+			bad := func(e error) { mu.Lock(); failures++; mu.Unlock(); emit(M{"receiver": i, "error": e.Error()}) }
+			body, _ := json.Marshal(M{"room": *room, "subject": fmt.Sprintf("native-%d", i), "actions": []string{"subscribe"}})
+			client := http.Client{Timeout: 35 * time.Second}
+			resp, e := client.Post(*base+"/grant", "application/json", bytes.NewReader(body))
+			if e != nil {
+				bad(e)
+				return
+			}
+			var grant M
+			e = json.NewDecoder(resp.Body).Decode(&grant)
+			resp.Body.Close()
+			if e != nil {
+				bad(e)
+				return
+			}
+			timings["grantMs"] = float64(time.Since(start).Microseconds()) / 1000
+			ws, _, e := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(*base, "http")+"/signal", nil)
+			if e != nil {
+				bad(e)
+				return
+			}
+			s := &signal{ws: ws, durations: M{}}
+			mu.Lock()
+			closers = append(closers, func() { ws.Close() })
+			mu.Unlock()
+			grant["protocol"] = 1
+			begin := time.Now()
+			joined, e := s.call("join", grant)
+			if e != nil {
+				bad(e)
+				return
+			}
+			timings["joinReplyMs"] = float64(time.Since(begin).Microseconds()) / 1000
+			sources := list(joined["producers"])
+			if len(sources) == 0 {
+				bad(fmt.Errorf("no publications"))
+				return
+			}
+			{
+				pc, hs, e := receive(api, s, sources, start)
+				if e != nil {
+					bad(e)
+					return
+				}
+				mu.Lock()
+				for _, h := range hs {
+					h.Receiver = i
+				}
+				paths = append(paths, hs...)
+				closers = append(closers, func() { pc.Close() })
+				mu.Unlock()
+			}
+			timings["readyMs"] = float64(time.Since(start).Microseconds()) / 1000
+			emit(M{"receiver": i, "timings": timings, "wire": s.durations, "serverTiming": joined["scaleTiming"]})
+			// Drain signaling events so roster traffic cannot cause artificial slow-consumer closure.
+			go func() {
+				ws.SetReadDeadline(time.Time{})
+				for {
+					if _, _, e := ws.ReadMessage(); e != nil {
+						return
+					}
+				}
+			}()
+		}(i)
+	}
+	wg.Wait()
+	time.Sleep(*warmup)
+	for _, h := range paths {
+		h.Lock()
+		h.basePackets = h.Packets
+		h.baseFrames = h.Frames
+		for _, r := range h.Resolutions {
+			r.baseline = r.CompleteFrames
+		}
+		h.Unlock()
+	}
+	holdStart := time.Now()
+	time.Sleep(*hold)
+	for _, h := range paths {
+		h.Lock()
+		h.TWCCFeedbackEmitted = h.feedback.emitted.Load()
+		h.ConnectionState = h.pc.ConnectionState().String()
+		h.ICEState = h.pc.ICEConnectionState().String()
+		h.HoldPackets = h.Packets - h.basePackets
+		h.HoldFrames = h.Frames - h.baseFrames
+		h.HoldFps = float64(h.HoldFrames) / time.Since(holdStart).Seconds()
+		for _, r := range h.Resolutions {
+			r.HoldFrames = r.CompleteFrames - r.baseline
+			r.HoldFps = float64(r.HoldFrames) / time.Since(holdStart).Seconds()
+		}
+		emit(h)
+		if h.HoldPackets < 2 || (h.Kind == "video" && h.HoldFrames < 2) || h.Packets < 2 || h.TimestampChanges == 0 || h.PayloadChanges == 0 || (h.Kind == "video" && (h.Frames < 2 || h.Keyframes == 0)) {
+			failures++
+		}
+		h.Unlock()
+	}
+	for _, close := range closers {
+		close()
+	}
+	emit(M{"requested": *n, "paths": len(paths), "failures": failures})
+	if failures > 0 {
+		os.Exit(2)
+	}
+}

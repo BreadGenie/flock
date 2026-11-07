@@ -31,8 +31,8 @@ export async function start(
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
-  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1000)
-    throw new Error("testParticipantLimit must be an integer from 2 to 1000");
+  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1004)
+    throw new Error("testParticipantLimit must be an integer from 2 to 1004");
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
@@ -231,16 +231,29 @@ export async function start(
                   "unsupported_protocol",
                   "Only protocol 1 is supported",
                 );
+              const admissionStarted=performance.now();
+              const scaleTiming:{queueMs:number;consume?:unknown;activate?:unknown}={queueMs:0};
               const admissionKey=roomKey(String(b.project),String(b.room));
               const reserved=reservations.get(admissionKey)??0;
               const available=participantLimit-(rooms.get(admissionKey)?.peers.size??0);
               // Keep one validation lane in a full Room for fresh replacement proofs.
               // Native capacity is still checked after authenticated attachment replacement.
-              if(reserved>=Math.max(1,available))throw new AuthError("room_busy","Admission queue full; retry with jitter");
+              if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
               let consumed:Grant|undefined;
+              let queueExpired=false;
+              let queueTimer:NodeJS.Timeout|undefined;
+              // Only a still-queued request can expire here. Once consumption
+              // starts, preserve its unambiguous commit/activation outcome.
+              const queueDeadline=new Promise<never>((_,reject)=>{
+                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},5000);
+              });
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
-                const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() });
+                clearTimeout(queueTimer);
+                if(queueExpired || ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
+                scaleTiming.queueMs=performance.now()-admissionStarted;
+                if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
+                const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() }, timing=>{scaleTiming.consume=timing;});
                 consumed=g;
                 const key = roomKey(g.project, g.room);
                 room = rooms.get(key);
@@ -284,7 +297,7 @@ export async function start(
                 // cleanup may remove the empty router; allocate on the next fresh proof.
                 if (room.router.closed) throw new AuthError("retry_required","Previous attachment retired; request fresh grant");
                 if (room.peers.size >= participantLimit) throw new AuthError("room_full","This slice supports two participants");
-                await store.call("activate", {project:g.project,connection:g.connection,generation:room.generation});
+                await store.call("activate", {project:g.project,connection:g.connection,generation:room.generation},timing=>{scaleTiming.activate=timing;});
                 if (ws.readyState !== WebSocket.OPEN) {
                   if (!room.peers.size) {
                     room.router.close();
@@ -314,6 +327,7 @@ export async function start(
                 );
                 result = {
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
+                  ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,
                   iceServers: turnCredentials(g),
                   rtpCapabilities: room.router.rtpCapabilities,
@@ -338,7 +352,7 @@ export async function start(
                 if(admissions.get(admissionKey)===settled)admissions.delete(admissionKey);
               });
               admissions.set(admissionKey,settled);
-              try {await join;} catch(e) {
+              try {await Promise.race([join,queueDeadline]);} catch(e) {
                 if(consumed&&!peer) await store.call("release-connection",{project:consumed.project,connection:consumed.connection}).catch(err=>console.error("Connection release pending",err.code));
                 throw e;
               }

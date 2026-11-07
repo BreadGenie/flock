@@ -2,12 +2,15 @@
 import hmac
 import json
 import os
+from time import perf_counter
 from pathlib import Path
 import frappe
 from jetbridge_control.authority import grants, enforcement
 from jetbridge_control.authority.operations import ControlError, digest
 
 def application(environ, start_response):
+    started = perf_counter()
+    lock_ms = 0.0
     status = '200 OK'
     try:
         fleet = Path(os.environ['JETBRIDGE_DATA_DIR'], 'fleet-secret').read_text().strip()
@@ -22,6 +25,7 @@ def application(environ, start_response):
             raise ControlError('invalid_request')
         b = json.loads(environ['wsgi.input'].read(length) or '{}')
         frappe.init(site='control.localhost', sites_path=os.getcwd())
+        frappe.local.project_lock_ms = 0.0
         frappe.connect()
         frappe.db.sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         path = environ['PATH_INFO']
@@ -72,6 +76,7 @@ def application(environ, start_response):
         traceback.print_exc()
         status, result = '500 Internal Server Error', dict(code='control_unavailable')
     finally:
+        lock_ms = getattr(frappe.local, 'project_lock_ms', 0.0)
         frappe.destroy()
-    start_response(status, [('Content-Type','application/json')])
+    start_response(status, [('Content-Type','application/json'), ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}')])
     return [json.dumps(result).encode()]

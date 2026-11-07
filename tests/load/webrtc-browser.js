@@ -1,6 +1,6 @@
 import {Device} from 'mediasoup-client';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-window.startProbe=async({room,publisher=false})=>{
+window.startProbe=async({room,publisher=false,publisherSubject='publisher'})=>{
  const endpoints=[],times=[];
  async function endpoint(subject,publish=false){
   const started=performance.now();
@@ -25,6 +25,15 @@ window.startProbe=async({room,publisher=false})=>{
    endpoint.timer=setInterval(()=>{ctx.fillStyle=`hsl(${frame++%360} 80% 50%)`;ctx.fillRect(0,0,1280,720);ctx.fillStyle='white';ctx.fillRect(frame%1200,100,80,80);},1000/30);
    const video=canvas.captureStream(30).getVideoTracks()[0];
    endpoint.sources=[await transport.produce({track:destination.stream.getAudioTracks()[0]}),await transport.produce({track:video,encodings:[{rid:'q',scaleResolutionDownBy:4,maxBitrate:120000},{rid:'h',scaleResolutionDownBy:2,maxBitrate:500000},{rid:'f',scaleResolutionDownBy:1,maxBitrate:1800000}]})];
+   endpoint.renewal=setInterval(async()=>{
+    if(ws.readyState!==WebSocket.OPEN){clearInterval(endpoint.renewal);return;}
+    try{
+     const fresh=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:['subscribe','publish_audio','publish_video','publish_screen']})})).json();
+     if(!fresh.token)throw Error('publisher grant renewal rejected');
+     await request('renew',fresh);console.log('PUBLISHER_AUTHORITY_RENEWED',subject);
+    }catch(error){console.error('PUBLISHER_AUTHORITY_RENEWAL_FAILED',String(error));}
+   },120000);
+
   }else{
    for(const source of (endpoints.find(e=>e.sources)?.sources??joined.producers)){
     const params=await request('consume',{transportId:transport.id,producerId:source.id,rtpCapabilities:device.rtpCapabilities});
@@ -41,11 +50,11 @@ window.startProbe=async({room,publisher=false})=>{
   const report=await c.getStats();const inbound=[...report.values()].find(s=>s.type==='inbound-rtp');
   return {producer:c.producerId,kind:c.kind,...inbound};
  }))})));
- if(publisher)await endpoint('publisher',true);
+ if(publisher)await endpoint(publisherSubject,true);
  window.controller={
   async join(offset,count){await Promise.all(Array.from({length:count},(_,j)=>endpoint('receiver-'+(offset+j))));return times;},
   sample,
   async senderStats(){const source=endpoints.find(e=>e.sources);return source?Promise.all(source.sources.map(async p=>({producer:p.id,stats:[...(await p.getStats()).values()].filter(s=>s.type==='outbound-rtp')}))):[];},
-  async close(){for(const e of endpoints){e.transport.close();e.ws.close();clearInterval(e.timer);e.osc?.stop();await e.audio?.close();for(const el of e.elements)el.remove();}}
+  async close(){for(const e of endpoints){e.transport.close();e.ws.close();clearInterval(e.timer);clearInterval(e.renewal);e.osc?.stop();await e.audio?.close();for(const el of e.elements)el.remove();}}
  };
 };

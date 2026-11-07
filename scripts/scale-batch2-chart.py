@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+rows=json.loads(Path('docs/scale-batch-2-summary.json').read_text())
+points=[dict(publishers=r['observations']['publishers'],receivers=r['observations']['requested'],ready=r['summary']['joinMs']['readyMs']['p95']/1000,fps=r['summary']['media']['videoHoldFps']['p50'],advancing=r['observations']['receiversAllPathsAdvancing'],artifact=r['summary']['artifact']) for r in rows if 'storm' not in r['summary']['artifact']]
+html='''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{font-family:var(--font-sans,sans-serif);color:var(--foreground,currentColor);margin:0}main{max-width:100%}.controls{display:flex;gap:20px;flex-wrap:wrap;font-size:13px;margin:4px 0 16px}label{display:flex;gap:6px;align-items:center}figure{margin:0 0 14px}figcaption{font-size:14px;font-weight:600}svg{width:100%;height:245px;display:block;overflow:visible}svg text{fill:var(--muted-foreground,currentColor);font-size:11px;font-family:var(--font-mono,monospace)}.grid{stroke:var(--border,currentColor);opacity:.4}.note{font-size:12px;line-height:1.5;color:var(--muted-foreground,currentColor)}.one{color:var(--chart-1,currentColor)}.three{color:var(--chart-2,currentColor)}
+</style></head><body><main>
+<div class="controls"><label class="one"><input type="checkbox" value="1" checked>1 publisher · local</label><label class="three"><input type="checkbox" value="3" checked>3 publishers · 2 local + 1 generator</label></div>
+<figure><figcaption>Join to consumer-ready ACK · p95 seconds</figcaption><svg id="ready" viewBox="0 0 700 245" aria-label="Join p95 versus requested receivers"></svg></figure>
+<figure><figcaption>Complete VP8 frames · median frames/s</figcaption><svg id="fps" viewBox="0 0 700 245" aria-label="Median depacketized video frames per second versus receivers"></svg></figure>
+<p class="note">Hover points for values and path counts. Missing media contributes zero FPS. Ready ACK does not imply first RTP. At 1000 receivers, the one-publisher video was 320×180; near-30 FPS does not establish 720p quality. Dashed reference lines show the requested 3-second join and 30-fps capture targets. Source backoff and failed handshakes make the larger rows failed qualifications.</p>
+</main><script>
+const data=DATA;
+function draw(id,max,target){const el=document.getElementById(id),x=n=>58+(n-100)/900*606,y=v=>204-v/max*175;let s='';for(let v=0;v<=max;v+=id==='ready'?1:10){s+=`<line class="grid" x1="58" y1="${y(v)}" x2="664" y2="${y(v)}"/><text x="45" y="${y(v)+4}" text-anchor="end">${v}</text>`}for(const n of [100,250,500,1000])s+=`<text x="${x(n)}" y="224" text-anchor="middle">${n}</text>`;s+=`<text x="362" y="242" text-anchor="middle">requested receivers</text><line x1="58" y1="${y(target)}" x2="664" y2="${y(target)}" stroke="var(--warning,currentColor)" stroke-dasharray="3 5"/>`;for(const p of [1,3]){if(!document.querySelector(`input[value="${p}"]`).checked)continue;const a=data.filter(d=>d.publishers===p).sort((a,b)=>a.receivers-b.receivers),color=`var(--chart-${p===1?1:2},currentColor)`;s+=`<path d="${a.map((d,i)=>(i?'L':'M')+x(d.receivers)+','+y(d[id])).join(' ')}" fill="none" stroke="${color}" stroke-width="2.5" ${p===3?'stroke-dasharray="7 4"':''}/>`;for(const d of a)s+=`<circle cx="${x(d.receivers)}" cy="${y(d[id])}" r="4" fill="${color}"><title>${p} publisher(s), ${d.receivers} receivers: ${d[id].toFixed(3)} ${id==='ready'?'seconds':'fps'}; ${d.advancing}/${d.receivers} receivers had every selected path advance. ${d.artifact}</title></circle>`}el.innerHTML=s}
+function render(){draw('ready',6,3);draw('fps',35,30)}document.querySelectorAll('input').forEach(e=>e.addEventListener('change',render));render();
+</script></body></html>'''.replace('DATA',json.dumps(points))
+Path('docs/scale-batch-2-chart.html').write_text(html)
+print('WROTE docs/scale-batch-2-chart.html')

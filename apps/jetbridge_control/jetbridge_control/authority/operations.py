@@ -3,6 +3,7 @@ Project row lock serializes commands, including first-use operation identities.
 """
 import hashlib
 import json
+from time import perf_counter
 import frappe
 
 class ControlError(Exception):
@@ -20,7 +21,11 @@ def insert(kind, name, **fields):
     return frappe.get_doc(dict(doctype=kind, name=name, **fields)).insert(ignore_permissions=True)
 
 def lock(project):
-    rows = frappe.db.sql('select resource_version from `tabProject` where name=%s for update', project)
+    started = perf_counter()
+    try:
+        rows = frappe.db.sql('select resource_version from `tabProject` where name=%s for update', project)
+    finally:
+        frappe.local.project_lock_ms = getattr(frappe.local, 'project_lock_ms', 0.0) + (perf_counter() - started) * 1000
     if not rows:
         raise ControlError('scope_mismatch')
     return rows[0][0] or 0
