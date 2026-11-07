@@ -24,7 +24,7 @@ tar -xzf - -C "$work"
 cp "$work/.dev/scale-batch-2/receivers" "$work/receivers"
 chmod 700 "$work/receivers"
 if [[ ${REMOTE_PUBLISHERS:-0} == 1 ]];then
- python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",17898)); s.close(); print("PUBLISHER_LOOPBACK_PORT_FREE")' 
+ python3 -c 'import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",17898)); s.close(); print("PUBLISHER_LOOPBACK_PORT_FREE")' 
  if ! docker image inspect "$image" >/dev/null 2>&1;then owned_image=1;docker pull "$image";fi
  docker image inspect --format '{{json .RepoDigests}}' "$image"
  container=$(basename "$work")

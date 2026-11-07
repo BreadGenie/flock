@@ -12,7 +12,8 @@ run(){
  local status=$?
  echo "ROW_DONE publishers=$p remotePublishers=$remote n=$n burst=$burst exit=$status artifact=$out"
  if rg -q '^PRESSURE_STOP|^COMPETING_MEET_STOP|^WORKER_RSS_STOP|^RuntimeError: Admission probe exceeded pressure' "$out";then echo UNSAFE_PROFILE_STOP;return 3;fi
+ if [[ $status != 0 && $status != 2 ]];then echo SETUP_FAILURE_STOP;return 3;fi
  return 0
 }
-for n in 100 250 500 1000;do run 3 "$n" 20 "grid-split-p3-n$n" 1 || exit 3;done
-run 1 1000 100 storm-p1-n1000-b100 0 || exit 3
+for n in 100 250 500 1000;do run 3 "$n" 20 "grid-split-v2-p3-n$n" 1 || exit 3;done
+run 1 1000 100 storm-final-p1-n1000-b100 0 || exit 3

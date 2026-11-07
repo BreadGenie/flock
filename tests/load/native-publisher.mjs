@@ -5,6 +5,7 @@ const base=process.env.PUBLISHER_URL??'http://127.0.0.1:7898';
 const room=await(await fetch(base+'/room')).text(),pages=[];
 for(let i=0;i<Number(process.env.PUBLISHERS??1);i++){
  const page=await browser.newPage();pages.push(page);
+ page.on('console',m=>{if(m.text().startsWith('PUBLISHER_AUTHORITY'))console.log(m.text())});
  page.on('pageerror',e=>console.error(String(e)));
  await page.goto(base);await page.waitForFunction(()=>typeof window.startProbe==='function');
  await page.evaluate(({room,i})=>window.startProbe({room,publisher:true,publisherSubject:'publisher-'+i}),{room,i:i+Number(process.env.PUBLISHER_OFFSET??0)});
