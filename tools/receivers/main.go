@@ -396,7 +396,7 @@ func main() {
 			r.HoldFps = float64(r.HoldFrames) / time.Since(holdStart).Seconds()
 		}
 		emit(h)
-		if h.Packets < 2 || h.TimestampChanges == 0 || h.PayloadChanges == 0 || (h.Kind == "video" && (h.Frames < 2 || h.Keyframes == 0)) {
+		if h.HoldPackets < 2 || (h.Kind == "video" && h.HoldFrames < 2) || h.Packets < 2 || h.TimestampChanges == 0 || h.PayloadChanges == 0 || (h.Kind == "video" && (h.Frames < 2 || h.Keyframes == 0)) {
 			failures++
 		}
 		h.Unlock()
