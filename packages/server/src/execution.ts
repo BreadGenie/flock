@@ -112,7 +112,7 @@ export class ExecutionPool{
  }
  async snapshot(){return Promise.all(this.slots.map(async(s,index)=>{
   const udp=await udpObservation(s.port,this.options.receive,this.options.send);
-  const base={index,pid:s.worker.pid,port:s.port,participants:s.load,available:!s.dead&&!s.worker.closed,udp};
+  const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,available:!s.dead&&!s.worker.closed,udp};
   try{
    const [usage,dumps]=await Promise.all([s.worker.getResourceUsage(),Promise.all([...this.inventory].filter(shard=>shard.worker===s.worker&&!shard.router.closed).map(shard=>shard.router.dump()))]);
    const at=performance.now(),total=usage.ru_utime+usage.ru_stime,previous=this.cpu.get(s.worker.pid);this.cpu.set(s.worker.pid,{at,total});

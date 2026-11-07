@@ -27,7 +27,11 @@ def application(environ, start_response):
         frappe.init(site='control.localhost', sites_path=os.getcwd())
         frappe.local.project_lock_ms = 0.0
         frappe.connect()
-        frappe.db.sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        # Cold framework initialization can read metadata before request dispatch.
+        # Discard that pre-request transaction and BEGIN with the session profile;
+        # no policy callback or request mutation has run at this point.
+        frappe.db.rollback()
         path = environ['PATH_INFO']
         if path == '/internal/v1/issue-grant':
             result = grants.issue(grants.backend(b.get('backend_authorization')), b['request'])
