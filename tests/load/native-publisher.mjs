@@ -1,11 +1,13 @@
 import {chromium} from 'playwright';
 const browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required','--disable-dev-shm-usage']});
-const page=await browser.newPage();
 const base=process.env.PUBLISHER_URL??'http://127.0.0.1:7898';
-page.on('pageerror',e=>console.error(String(e)));
-await page.goto(base);await page.waitForFunction(()=>typeof window.startProbe==='function');
-const room=await(await fetch(base+'/room')).text();
-await page.evaluate(room=>window.startProbe({room,publisher:true}),room);
-console.log('PUBLISHER_READY',room);
-const timer=setInterval(async()=>{try{console.log('PUBLISHER_STATS',JSON.stringify(await page.evaluate(()=>window.controller.senderStats())))}catch{}},5000);
+const room=await(await fetch(base+'/room')).text(),pages=[];
+for(let i=0;i<Number(process.env.PUBLISHERS??1);i++){
+ const page=await browser.newPage();pages.push(page);
+ page.on('pageerror',e=>console.error(String(e)));
+ await page.goto(base);await page.waitForFunction(()=>typeof window.startProbe==='function');
+ await page.evaluate(({room,i})=>window.startProbe({room,publisher:true,publisherSubject:'publisher-'+i}),{room,i});
+}
+console.log('PUBLISHER_READY',room,'publishers',pages.length);
+const timer=setInterval(async()=>{try{console.log('PUBLISHER_STATS',JSON.stringify(await Promise.all(pages.map(page=>page.evaluate(()=>window.controller.senderStats())))))}catch{}},5000);
 for(const sig of ['SIGTERM','SIGINT'])process.on(sig,async()=>{clearInterval(timer);await browser.close();process.exit()});

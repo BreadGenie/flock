@@ -1,6 +1,6 @@
 import {Device} from 'mediasoup-client';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-window.startProbe=async({room,publisher=false})=>{
+window.startProbe=async({room,publisher=false,publisherSubject='publisher'})=>{
  const endpoints=[],times=[];
  async function endpoint(subject,publish=false){
   const started=performance.now();
@@ -41,7 +41,7 @@ window.startProbe=async({room,publisher=false})=>{
   const report=await c.getStats();const inbound=[...report.values()].find(s=>s.type==='inbound-rtp');
   return {producer:c.producerId,kind:c.kind,...inbound};
  }))})));
- if(publisher)await endpoint('publisher',true);
+ if(publisher)await endpoint(publisherSubject,true);
  window.controller={
   async join(offset,count){await Promise.all(Array.from({length:count},(_,j)=>endpoint('receiver-'+(offset+j))));return times;},
   sample,

@@ -19,6 +19,8 @@ client=$!
  while kill -0 "$client" 2>/dev/null;do
   echo GENERATOR_RESOURCE
   cat /proc/pressure/{cpu,memory};cat /proc/"$client"/{stat,status} 2>/dev/null || true
+  cat /proc/net/udp
+  cat /proc/net/dev
   if ! python3 -c 'from pathlib import Path; import sys; p=lambda k:float(Path("/proc/pressure/"+k).read_text().split("avg10=")[1].split()[0]);sys.exit(p("cpu")>50 or p("memory")>0.1)';then echo PRESSURE_STOP;kill "$client";exit 3;fi
   sleep 1
  done

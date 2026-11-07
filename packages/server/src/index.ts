@@ -237,7 +237,7 @@ export async function start(
               const available=participantLimit-(rooms.get(admissionKey)?.peers.size??0);
               // Keep one validation lane in a full Room for fresh replacement proofs.
               // Native capacity is still checked after authenticated attachment replacement.
-              if(reserved>=Math.max(1,available))throw new AuthError("room_busy","Admission queue full; retry with jitter");
+              if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
               let consumed:Grant|undefined;
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
