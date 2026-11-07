@@ -96,3 +96,7 @@ _Avoid_: Media Session, logical publication
 **Publication Inventory**:
 The offered Publications available to a participant, independently of which ones its Receiver Demand selects.
 _Avoid_: Received tracks, Participant Roster
+
+**Counter Origin**:
+The observation point and counter family used for a media-health baseline, such as SDK sender RTP, SFU Producer ingress, or native receiver decode. Changing origins starts a fresh baseline; comparing their totals does not establish a counter reset or packet loss.
+_Avoid_: Publication Activation, accepted usage

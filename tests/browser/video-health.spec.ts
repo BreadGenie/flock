@@ -5,14 +5,14 @@ for(const mode of ['stopped','encoder','never','missing','transport','permanent'
  test.setTimeout(90000);
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  await observeReceiveEpochs(context);
- const a=await context.newPage(),b=await context.newPage();let hideSourceStats=false;
- await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(hideSourceStats&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
+ const a=await context.newPage(),b=await context.newPage();let hideSourceStats=false,hideIngress=false;
+ await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if((hideSourceStats||hideIngress)&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
  try{
   await a.addInitScript(({mode,firefox})=>{
    const w=window as any;w.senders=[];w.blockVideo=mode==='never';
    const owners=new WeakMap<RTCRtpSender,RTCPeerConnection>();w.senderOwners=owners;let first:RTCPeerConnection|undefined;
    const stats=RTCRtpSender.prototype.getStats;
-   RTCRtpSender.prototype.getStats=function(){return w.hideSourceStats&&this.track?.kind==='video'?Promise.resolve(new Map() as any):stats.call(this);};
+   RTCRtpSender.prototype.getStats=async function(){if(w.hideSourceStats&&this.track?.kind==='video')return new Map() as any;const report=await stats.call(this);return w.counterOffset&&this.track?.kind==='video'?new Map([...report].map(([id,r]:[string,any])=>[id,r.type==='outbound-rtp'?{...r,packetsSent:r.packetsSent+1000000}:r])):report;};
    const replace=RTCRtpSender.prototype.replaceTrack;
    RTCRtpSender.prototype.replaceTrack=function(track){if(mode==='never'&&track)w.blockVideo=false;return replace.call(this,w.blockVideo&&track?.kind==='video'&&(mode==='permanent'||owners.get(this)===first)?null:track);};
    const local=RTCPeerConnection.prototype.setLocalDescription;
@@ -41,7 +41,8 @@ for(const mode of ['stopped','encoder','never','missing','transport','permanent'
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const originalSend=inventory.transports.find((t:any)=>t.direction==='send').id;const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
   if(mode!=="never")await a.evaluate(async()=>{(window as any).staticVideo=true;});
-  await a.evaluate(async({mode,firefox})=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='video'&&w.senderOwners.get(s)?.connectionState!=='closed');if(!sender){if(mode==='never')return;throw Error('No native video sender');}w.hasFault=true;if(firefox||mode==='encoder'||mode==='missing'){const params=sender.getParameters();params.encodings.forEach(e=>e.active=false);await sender.setParameters(params);}else await sender.replaceTrack(null);if(mode==='transport'||mode==='permanent')w.blockVideo=true;},{mode,firefox:browser.browserType().name()==='firefox'});
+  await a.evaluate(async({mode,firefox})=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='video'&&w.senderOwners.get(s)?.connectionState!=='closed');if(!sender){if(mode==='never')return;throw Error('No native video sender');}w.hasFault=true;w.counterOffset=mode==='encoder';if(firefox||mode==='encoder'||mode==='missing'){const params=sender.getParameters();params.encodings.forEach(e=>e.active=false);await sender.setParameters(params);}else await sender.replaceTrack(null);if(mode==='transport'||mode==='permanent')w.blockVideo=true;},{mode,firefox:browser.browserType().name()==='firefox'});
+  hideIngress=mode==='encoder';
   const unaffected=async()=>{
     const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);
     for(const [page,old] of [[a,x],[b,y.filter((s:any)=>s.kind!=='video')]] as const){
@@ -51,6 +52,9 @@ for(const mode of ['stopped','encoder','never','missing','transport','permanent'
   };
   if(mode!=="never")for(let i=0;i<7;i++)await unaffected();
   if(mode!=="never")expect(await a.evaluate(()=>(window as any).jetbridge.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
+  // Different counter origins need not share an offset. Expose one genuine
+  // native counter with a deliberate observation offset, then restore SFU ingress.
+  if(mode==='encoder'){const values=await a.evaluate(()=>(window as any).jetbridge.mediaHealth());expect(values.find((p:any)=>p.id===affected.producerId).packets).toBeGreaterThan(1000000);console.log('COUNTER_ORIGIN_OFFSET_OBSERVED');hideIngress=false;await a.evaluate(()=>{(window as any).counterOffset=false;});}
   if(mode==='missing'){hideSourceStats=true;await a.evaluate(()=>{(window as any).hideSourceStats=true;});}
   await a.evaluate(async()=>{(window as any).staticVideo=false;});
   if(mode==='missing'){

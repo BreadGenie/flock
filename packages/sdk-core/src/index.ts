@@ -110,7 +110,7 @@ export class Call {
   private serverPackets = new Map<string,number>();
   private healthTimer?: ReturnType<typeof setTimeout>;
   private healthEpoch = 0;
-  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; reported?:boolean; reset?:boolean; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
+  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
   private transportRepairs = new Set<string>();
   private mediaIce: {iceServers:RTCIceServer[];iceTransportPolicy?:"all"|"relay"} = {iceServers:[]};
@@ -191,7 +191,7 @@ export class Call {
       const r=sourceCounters(rows,"outbound-rtp");
       const active=this.sourceActive(p);
       const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
-      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active);
+      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active,typeof ingress==="number"?"ingress":"sender");
       if(!path || path.flat<3 || path.attempts>=4 || this.publications.get(source)!==p)continue;
       path.flat=0;path.state="recovering";path.attempts++;
       this.recordHealth(p.id,["replace_track","restart_send_ice","republish","replace_send_transport"][path.attempts-1]);
@@ -286,9 +286,11 @@ export class Call {
     for(const [id,meter] of this.videoMeters)if(![...this.publications.values()].some(p=>p.id===id)){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(id);}
     for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
   }
-  private observeHealth(id:string, packets:number|undefined, eligible:boolean) {
+  private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver") {
     let path=this.healthPaths.get(id);
     if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
+    // Sender egress and SFU ingress do not share a counter baseline.
+    if(path.counterOrigin!==counterOrigin){path.counterOrigin=counterOrigin;path.packets=undefined;path.reset=false;path.flat=0;path.moving=0;}
     path.expectedActivity=eligible?"active":"unknown";
     if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;
     if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
