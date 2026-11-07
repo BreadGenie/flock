@@ -9,10 +9,10 @@ image=mcr.microsoft.com/playwright@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688
 original_nofile=$(ulimit -Sn)
 printf 'NOFILE_BEFORE=%s HARD=%s\n' "$original_nofile" "$(ulimit -Hn)"
 work=$(mktemp -d /tmp/jetbridge-batch5.XXXXXX)
+printf '%s\n' "$SOURCE_SHA" > "$work/.jetbridge-batch5-source"
 cleanup(){ status=$?;trap - EXIT;[[ -z ${client:-} ]] || kill "$client" 2>/dev/null || true;[[ -z ${monitor:-} ]] || wait "$monitor" || true;wait || true;if [[ -f "$work/receivers.jsonl" ]];then cat "$work/receivers.jsonl";fi;if [[ -f "$work/receivers.stderr" ]];then cat "$work/receivers.stderr";fi;if [[ -n "$container" ]];then docker logs "$container" || true;docker rm -f "$container" || true;fi;if [[ $owned_image == 1 ]];then docker image rm "$image" || true;fi;[[ "$work" == /tmp/jetbridge-batch5.* && "$(cat "$work/.jetbridge-batch5-source")" == "$SOURCE_SHA" ]] || { echo OWNERSHIP_CHECK_FAILED;exit 1; };rm -rf "$work";echo OWNED_WORK_REMOVED;ulimit -Sn "$original_nofile";printf 'NOFILE_AFTER=%s\n' "$(ulimit -Sn)";sysctl net.core.rmem_max net.core.wmem_max;docker ps -a --no-trunc;docker images -q | wc -l;ls /tmp;printf 'REMOTE_EXIT=%s\n' "$status";exit "$status"; }
 trap cleanup EXIT
 printf 'OWNED_WORK=%s\n' "$work"
-printf '%s\n' "$SOURCE_SHA" > "$work/.jetbridge-batch5-source"
 ulimit -Sn 8192
 printf 'NOFILE_RUN=%s\n' "$(ulimit -Sn)"
 sysctl net.core.rmem_max net.core.wmem_max
@@ -26,7 +26,7 @@ cp "$work/.dev/scale-batch-2/receivers" "$work/receivers"
 chmod 700 "$work/receivers"
 if [[ ${REMOTE_PUBLISHERS:-0} -gt 0 ]];then
  python3 -c 'import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",17898)); s.close(); print("PUBLISHER_LOOPBACK_PORT_FREE")' 
- if ! docker image inspect "$image" >/dev/null 2>&1;then owned_image=1;docker pull "$image";fi
+ if ! docker image inspect "$image" >/dev/null 2>&1;then owned_image=1;docker pull "$image";printf '%s\n' "$SOURCE_SHA" > "$work/.jetbridge-batch5-owned-image";fi
  docker image inspect --format '{{json .RepoDigests}}' "$image"
  container=$(basename "$work")
  docker run -d --name "$container" --network host --memory=2g --shm-size=256m -v "$work:/work:ro" -w /work -e PUBLISHERS="$REMOTE_PUBLISHERS" -e PUBLISHER_OFFSET="${PUBLISHER_OFFSET:-2}" -e WORKLOAD_PROFILE="${WORKLOAD_PROFILE:-baseline}" -e PUBLISHER_URL=http://127.0.0.1:17898 "$image" bash -c 'node tests/load/native-publisher-proxy.mjs & proxy=$!; trap "kill $proxy 2>/dev/null || true" EXIT; node tests/load/native-publisher.mjs'

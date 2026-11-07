@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Own and bound the entire admission probe process group, including its native Worker."""
-import json, os, signal, subprocess, time, sys, threading, builtins, urllib.request
+import json, os, signal, subprocess, time, sys, threading, builtins, urllib.request, re, shlex, hashlib
 from pathlib import Path
 
 def pressure():
@@ -24,12 +24,19 @@ def processes(root):
 
 # One writer owns stdout. Copy complete child lines while serializing samples.
 output_lock = threading.Lock()
+owned_remote_rows=set()
+remote_ready=threading.Event()
+source_sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
 def print(*args, **kwargs):
     with output_lock:
         builtins.print(*args, **kwargs)
 def forward(stream):
     for line in stream:
         with output_lock:
+            if line.startswith('OWNED_WORK='):
+                work=line.strip().split('=',1)[1]
+                if re.fullmatch(r'/tmp/jetbridge-batch5\.[A-Za-z0-9]+',work):owned_remote_rows.add(work)
+            if re.match(r'^PUBLISHER_READY .* publishers 1\s*$',line):remote_ready.set()
             sys.stdout.write(line)
             sys.stdout.flush()
 
@@ -58,6 +65,8 @@ try:
         except (FileNotFoundError,IndexError):
             rss = None
         print(json.dumps({'probeSupervisorPid': child.pid, 'network': {name:Path('/proc/net/'+name).read_text() for name in ('dev','snmp','udp')}, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid), 'elapsedSeconds': time.monotonic()-started, 'controlProcesses': processes(int(Path('.dev/control-bench/control.pid').read_text())), 'databaseProcesses': processes(int(Path('.dev/control-bench/mariadb.pid').read_text()))}), flush=True)
+        if os.environ.get('PROBE_ABORT_AFTER_REMOTE_READY')=='1' and remote_ready.is_set():
+            raise RuntimeError('Injected remote readiness abort')
         if os.environ.get('PROBE_QUIET_MEET') == '1':
             for proc in Path('/proc').iterdir():
                 if not proc.name.isdigit(): continue
@@ -90,5 +99,15 @@ finally:
     health_stop.set()
     if health_reader: health_reader.join(timeout=3)
     reader.join(timeout=5)
+    if os.environ.get('PROBE_REMOTE_CLEANUP')=='1':
+        cleaner=Path('scripts/scale-batch-5-clean-remote.py').read_text()
+        print('REMOTE_CLEANER_SHA256',hashlib.sha256(cleaner.encode()).hexdigest(),flush=True)
+        for work in sorted(owned_remote_rows):
+            remote='python3 - '+shlex.quote(work)+' '+shlex.quote(source_sha)
+            result=subprocess.run(['ssh','-F','/dev/null','-i',str(Path.home()/'.ssh/runway-experiments-20261010'),'-o','IdentitiesOnly=yes','root@103.48.90.155',remote],input=cleaner,text=True,capture_output=True,timeout=30)
+            print(result.stdout,end='',flush=True)
+            if result.stderr:print(result.stderr,end='',flush=True)
+            print('REMOTE_CLEANUP_EXIT='+str(result.returncode),flush=True)
+            if result.returncode:raise RuntimeError('Owned remote row cleanup failed')
     if reader.is_alive():
         raise RuntimeError("Collector output did not drain")

@@ -19,11 +19,11 @@ for workers in 1 2 4;do
   log="$root/grid-w$workers-p3-n$receivers.log"
   [[ ! -e "$log" && ! -e "$log.gz" ]] || { echo "Refusing to overwrite $log";exit 1; }
   quiet "w$workers-n$receivers" || exit 1
-  ./scripts/scale-evidence.sh "$log" env JETBRIDGE_WORKERS="$workers" N="$receivers" PUBLISHERS=3 REMOTE_PUBLISHERS=1 LOCAL_PUBLISHERS=2 BURST=20 PROBE_QUIET_MEET=1 PROBE_WORKER_RSS_KIB=524288 PROBE_DEADLINE_SECONDS=600 PROBE_WORKER_HEALTH_URL=http://127.0.0.1:7899/health python3 scripts/scale-admission.py ./scripts/scale-batch-5-row.sh
+  ./scripts/scale-evidence.sh "$log" env JETBRIDGE_WORKERS="$workers" N="$receivers" PUBLISHERS=3 REMOTE_PUBLISHERS=1 LOCAL_PUBLISHERS=2 BURST=20 PROBE_QUIET_MEET=1 PROBE_WORKER_RSS_KIB=524288 PROBE_DEADLINE_SECONDS=600 PROBE_REMOTE_CLEANUP=1 PROBE_WORKER_HEALTH_URL=http://127.0.0.1:7899/health python3 scripts/scale-admission.py ./scripts/scale-batch-5-row.sh
   status=$?
   printf 'GRID_ROW workers=%s receivers=%s exit=%s sha=%s artifact=%s\n' "$workers" "$receivers" "$status" "$sha" "$log.gz"
   controlled=0
-  if rg -q 'Admission probe exceeded pressure/deadline budget|Native worker exceeded regression RSS budget|PUBLISHER_STARTUP_PRESSURE_STOP|PRESSURE_STOP' "$log";then controlled=1;fi
+  if rg -q '^RuntimeError: Admission probe exceeded pressure/deadline budget|^RuntimeError: Native worker exceeded regression RSS budget|^PUBLISHER_STARTUP_PRESSURE_STOP|^PRESSURE_STOP' "$log";then controlled=1;fi
   gzip -n "$log"
   [[ $status == 0 || $status == 2 || $controlled == 1 ]] || exit "$status"
  done
