@@ -6,6 +6,10 @@ test('hidden camera keeps base upload and a pin restores full demand through the
  await context.addInitScript(()=>{const Native=window.RTCPeerConnection;(window as any).testConnections=[];window.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);(window as any).testConnections.push(this);}};});
  const a=await context.newPage(),b=await context.newPage();
  try{
+  // RTP report ordering is unspecified. Preserve real counters while placing a
+  // non-advancing encoding first, so the test does not depend on random SSRCs.
+  const previous=new Map<string,number[]>();
+  await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));for(const p of m.result?.producers??[]){if(!p.stats)continue;const old=previous.get(p.id),values=p.stats.map((s:any)=>s.packetsReceived);previous.set(p.id,values);if(old)p.stats=p.stats.map((s:any,i:number)=>({s,delta:values[i]-old[i]})).sort((a:any,b:any)=>a.delta-b.delta).map((v:any)=>v.s);}socket.send(JSON.stringify(m));});});
   const room='video-demand-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){
    await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7869/signal'}}));
@@ -21,7 +25,11 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const began=Date.now();await b.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.length).toBe(0);
   await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length,{timeout:5000}).toBe(1);
-  console.log('LAYER_DOWNSHIFT_MS',Date.now()-began,JSON.stringify(await encodings()));
+  const downshiftObservedMs=Date.now()-began;
+  await a.waitForTimeout(6500);
+  const hiddenReport=JSON.parse(await a.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
+  expect(hiddenReport.recovery.filter((r:any)=>r.action==='replace_track')).toHaveLength(0);
+  console.log('LAYER_DOWNSHIFT_MS',downshiftObservedMs,JSON.stringify(await encodings()));
   await b.evaluate(async(id)=>(window as any).jetbridge.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),id);
   await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length).toBe(3);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===id&&s.framesDecoded>0)).toBe(true);

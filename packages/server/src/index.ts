@@ -582,6 +582,8 @@ export async function start(
                   if(c.kind==='video'){const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);}
                   if(!selected(room,peer,c.producerId,c.kind)){c.close();throw new AuthError('policy_paused','Demand changed');}
                   peer.consumers.set(c.id, c);
+                  const receiver=peer;
+                  c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});
                   c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
                   c.on("producerclose", () => {
                     peer!.consumers.delete(c.id);
@@ -634,7 +636,7 @@ export async function start(
                   result = {
                     transports:[...peer.transports].map(([id,t])=>({id,direction:t.direction})),
                     producers:[...peer.producers.values()].map(p=>({id:p.id,kind:p.kind})),
-                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused,preferredLayers:c.preferredLayers,currentLayers:c.currentLayers})),
+                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused,closed:c.closed,preferredLayers:c.preferredLayers,currentLayers:c.currentLayers})),
                   };
                   break;
                 case "closeConsumer": {

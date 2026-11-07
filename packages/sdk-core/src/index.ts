@@ -42,6 +42,15 @@ const authCodes = new Set([
   "subject_banned",
   "room_ended",
 ]);
+function sourceCounters(rows:any[],type:string){
+  const reports=rows.filter(r=>r.type===type&&!r.isRemote);
+  const result:Record<string,number|undefined>={};
+  for(const field of ['packetsSent','bytesSent','packetsReceived','bytesReceived','framesEncoded','framesDecoded','totalAudioEnergy']){
+    const values=reports.map(r=>r[field]).filter((v):v is number=>typeof v==='number'&&Number.isFinite(v));
+    result[field]=values.length?values.reduce((a,b)=>a+b,0):undefined;
+  }
+  return result;
+}
 export class Call {
   constructor(private readonly options: {
     iceTransportPolicy?: "all" | "relay";
@@ -178,9 +187,9 @@ export class Call {
     for(const [source,p] of this.publications){
       const rows=await this.boundedStats(p);
       if(generation!==this.generation)return;
-      const r=rows.find(r=>r.type==="outbound-rtp"&&!r.isRemote);
+      const r=sourceCounters(rows,"outbound-rtp");
       const active=this.sourceActive(p);
-      const ingress=evidence?.producers.find((v:any)=>v.id===p.id)?.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
+      const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
       const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active);
       if(!path || path.flat<3 || path.attempts>=4 || this.publications.get(source)!==p)continue;
       path.flat=0;path.state="recovering";path.attempts++;
@@ -862,7 +871,7 @@ export class Call {
       media.push(...[...this.consumers].map(([id,c])=>({direction:"recv",source:undefined as any,producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c})));
       return Promise.all(media.slice(0,32).map(async entry=>{
         const rows=await this.boundedStats(entry.media);
-        const r=rows.find(r=>r.type===(entry.direction==="send"?"outbound-rtp":"inbound-rtp")&&!r.isRemote);
+        const r=entry.direction==="send"?sourceCounters(rows,"outbound-rtp"):rows.find(r=>r.type==="inbound-rtp"&&!r.isRemote);
         const counters:Record<string,number|null>={};
         for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
         return {direction:entry.direction,source:entry.source,producerId:entry.producerId,consumerId:entry.consumerId,kind:entry.kind,
