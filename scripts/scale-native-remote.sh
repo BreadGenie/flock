@@ -11,6 +11,7 @@ docker ps -a --no-trunc
 docker images -q | wc -l
 ls /tmp
 cat /proc/net/{dev,snmp}
+python3 -c 'import urllib.request; print("DIRECT_HTTP_ROOM", urllib.request.urlopen("http://103.48.90.246:7898/room", timeout=5).read().decode())'
 cat > "$work/receivers"
 chmod 700 "$work/receivers"
 "$work/receivers" -url http://103.48.90.246:7898 -room "$ROOM" -n "$N" -burst "$BURST" -hold 10s &

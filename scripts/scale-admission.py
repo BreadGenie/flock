@@ -33,6 +33,15 @@ try:
         except (FileNotFoundError,IndexError):
             rss = None
         print(json.dumps({'probeSupervisorPid': child.pid, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid), 'elapsedSeconds': time.monotonic()-started, 'controlProcesses': processes(int(Path('.dev/control-bench/control.pid').read_text())), 'databaseProcesses': processes(int(Path('.dev/control-bench/mariadb.pid').read_text()))}), flush=True)
+        if os.environ.get('PROBE_QUIET_MEET') == '1':
+            for proc in Path('/proc').iterdir():
+                if not proc.name.isdigit(): continue
+                try:
+                    command = (proc/'cmdline').read_bytes().replace(b'\0', b' ')
+                    if b'e2e/meet' in command and (command.startswith(b'node ') or b'/node ' in command):
+                        print('COMPETING_MEET_STOP', proc.name, command.decode(errors='replace'), flush=True)
+                        raise RuntimeError('Competing Meet suite started during measurement')
+                except (FileNotFoundError, PermissionError, ProcessLookupError): pass
         if sample['memory'] > baseline['memory']+.1 or sample['cpu'] > 50 or time.monotonic()-started > float(os.environ.get('PROBE_DEADLINE_SECONDS','120')):
             raise RuntimeError('Admission probe exceeded pressure/deadline budget')
         time.sleep(1)

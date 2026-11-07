@@ -74,12 +74,25 @@ func (s *signal) call(method string, data any) (M, error) {
 	}
 }
 
+type layerProgress struct {
+	Packets          uint64 `json:"packets"`
+	TimestampChanges uint64 `json:"timestampChanges"`
+	lastTS           uint32
+}
+type resolutionProgress struct {
+	CompleteFrames uint64  `json:"completeFrames"`
+	HoldFrames     uint64  `json:"holdFrames"`
+	HoldFps        float64 `json:"holdFps"`
+	baseline       uint64
+}
 type health struct {
 	sync.Mutex
-	Receiver         int     `json:"receiver"`
-	HoldPackets      uint64  `json:"holdPackets"`
-	HoldFrames       uint64  `json:"holdFrames"`
-	HoldFps          float64 `json:"holdFps"`
+	Temporal         map[uint8]*layerProgress       `json:"temporalLayers"`
+	Resolutions      map[string]*resolutionProgress `json:"resolutions"`
+	Receiver         int                            `json:"receiver"`
+	HoldPackets      uint64                         `json:"holdPackets"`
+	HoldFrames       uint64                         `json:"holdFrames"`
+	HoldFps          float64                        `json:"holdFps"`
 	basePackets      uint64
 	baseFrames       uint64
 	Kind             string  `json:"kind"`
@@ -156,6 +169,19 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			h.lastTS = p.Timestamp
 			h.lastCRC = crc32.ChecksumIEEE(p.Payload)
 			if kind == "video" {
+				descriptor := &codecs.VP8Packet{}
+				if _, e := descriptor.Unmarshal(p.Payload); e == nil {
+					layer := h.Temporal[descriptor.TID]
+					if layer == nil {
+						layer = &layerProgress{}
+						h.Temporal[descriptor.TID] = layer
+					}
+					if layer.Packets > 0 && layer.lastTS != p.Timestamp {
+						layer.TimestampChanges++
+					}
+					layer.Packets++
+					layer.lastTS = p.Timestamp
+				}
 				builder.Push(p)
 				for sample := builder.Pop(); sample != nil; sample = builder.Pop() {
 					h.Frames++
@@ -164,6 +190,15 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 						h.Keyframes++
 						h.Width = (int(b[6]) | int(b[7])<<8) & 16383
 						h.Height = (int(b[8]) | int(b[9])<<8) & 16383
+					}
+					if h.Width > 0 && h.Height > 0 {
+						key := fmt.Sprintf("%dx%d", h.Width, h.Height)
+						r := h.Resolutions[key]
+						if r == nil {
+							r = &resolutionProgress{}
+							h.Resolutions[key] = r
+						}
+						r.CompleteFrames++
 					}
 				}
 			}
@@ -227,7 +262,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			lines = append(lines, fmt.Sprintf("a=candidate:%v 1 %v %v %v %v typ host", a["foundation"], a["protocol"], str(a["priority"]), a["ip"], str(a["port"])))
 		}
 		lines = append(lines, "a=end-of-candidates")
-		h := &health{Kind: kind, Producer: str(source["id"])}
+		h := &health{Kind: kind, Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
 		hs = append(hs, h)
 		bySSRC[uint32(enc["ssrc"].(float64))] = h
 	}
@@ -240,6 +275,9 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		if err != nil {
 			return fail(err)
 		}
+		if s.durations["firstConsumerReadyMs"] == nil {
+			s.durations["firstConsumerReadyMs"] = float64(time.Since(start).Microseconds()) / 1000
+		}
 	}
 	return pc, hs, nil
 }
@@ -248,8 +286,13 @@ func main() {
 	room := flag.String("room", "", "publisher room")
 	n := flag.Int("n", 1, "receivers")
 	width := flag.Int("burst", 20, "concurrent joins")
+	warmup := flag.Duration("warmup", 3*time.Second, "settle before hold baseline")
 	hold := flag.Duration("hold", 10*time.Second, "media hold after final join")
 	flag.Parse()
+	if *n < 1 || *n > 1000 || *width < 1 || *width > 1000 || *hold <= 0 || *warmup < 0 || *room == "" {
+		fmt.Fprintln(os.Stderr, "require room, 1..1000 receivers/burst, positive hold and nonnegative warmup")
+		os.Exit(1)
+	}
 	sock, err := net.ListenPacket("udp4", "0.0.0.0:0")
 	if err != nil {
 		panic(err)
@@ -328,7 +371,7 @@ func main() {
 				mu.Unlock()
 			}
 			timings["readyMs"] = float64(time.Since(start).Microseconds()) / 1000
-			emit(M{"receiver": i, "timings": timings, "wire": s.durations})
+			emit(M{"receiver": i, "timings": timings, "wire": s.durations, "serverTiming": joined["scaleTiming"]})
 			// Drain signaling events so roster traffic cannot cause artificial slow-consumer closure.
 			go func() {
 				ws.SetReadDeadline(time.Time{})
@@ -341,10 +384,14 @@ func main() {
 		}(i)
 	}
 	wg.Wait()
+	time.Sleep(*warmup)
 	for _, h := range paths {
 		h.Lock()
 		h.basePackets = h.Packets
 		h.baseFrames = h.Frames
+		for _, r := range h.Resolutions {
+			r.baseline = r.CompleteFrames
+		}
 		h.Unlock()
 	}
 	holdStart := time.Now()
@@ -354,6 +401,10 @@ func main() {
 		h.HoldPackets = h.Packets - h.basePackets
 		h.HoldFrames = h.Frames - h.baseFrames
 		h.HoldFps = float64(h.HoldFrames) / time.Since(holdStart).Seconds()
+		for _, r := range h.Resolutions {
+			r.HoldFrames = r.CompleteFrames - r.baseline
+			r.HoldFps = float64(r.HoldFrames) / time.Since(holdStart).Seconds()
+		}
 		emit(h)
 		if h.Packets < 2 || h.TimestampChanges == 0 || h.PayloadChanges == 0 || (h.Kind == "video" && (h.Frames < 2 || h.Keyframes == 0)) {
 			failures++

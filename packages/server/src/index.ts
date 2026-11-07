@@ -232,6 +232,7 @@ export async function start(
                   "Only protocol 1 is supported",
                 );
               const admissionStarted=performance.now();
+              const scaleTiming:{queueMs:number;consume?:unknown;activate?:unknown}={queueMs:0};
               const admissionKey=roomKey(String(b.project),String(b.room));
               const reserved=reservations.get(admissionKey)??0;
               const available=participantLimit-(rooms.get(admissionKey)?.peers.size??0);
@@ -241,8 +242,9 @@ export async function start(
               reservations.set(admissionKey,reserved+1);
               let consumed:Grant|undefined;
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
+                scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
-                const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() });
+                const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() }, timing=>{scaleTiming.consume=timing;});
                 consumed=g;
                 const key = roomKey(g.project, g.room);
                 room = rooms.get(key);
@@ -286,7 +288,7 @@ export async function start(
                 // cleanup may remove the empty router; allocate on the next fresh proof.
                 if (room.router.closed) throw new AuthError("retry_required","Previous attachment retired; request fresh grant");
                 if (room.peers.size >= participantLimit) throw new AuthError("room_full","This slice supports two participants");
-                await store.call("activate", {project:g.project,connection:g.connection,generation:room.generation});
+                await store.call("activate", {project:g.project,connection:g.connection,generation:room.generation},timing=>{scaleTiming.activate=timing;});
                 if (ws.readyState !== WebSocket.OPEN) {
                   if (!room.peers.size) {
                     room.router.close();
@@ -316,6 +318,7 @@ export async function start(
                 );
                 result = {
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
+                  ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,
                   iceServers: turnCredentials(g),
                   rtpCapabilities: room.router.rtpCapabilities,

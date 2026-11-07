@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-python3 scripts/scale-quiet.py
+if [[ ${NON_MEASUREMENT_SMOKE:-0} == 1 ]];then
+ [[ ${N:-1} -le 2 ]] || { echo "Smoke limited to two receivers";exit 2; }
+ echo NON_MEASUREMENT_SMOKE_COMPETING_WORKLOAD_ALLOWED
+else
+ python3 scripts/scale-quiet.py
+fi
 ss -lntup | rg ':7898|:7899|:50109' && exit 1
-export RTC_LISTEN_IP=172.16.0.2 RTC_ANNOUNCED_IP=103.48.90.246 PROBE_BIND=172.16.0.2 SCALE_TRACE=1 PUBLISHER_URL=http://172.16.0.2:7898
-# Bind a second HTTP listener on loopback for the local publisher without exposing the gateway.
+export RTC_LISTEN_IP=172.16.0.2 RTC_ANNOUNCED_IP=103.48.90.246 PROBE_BIND=0.0.0.0 SCALE_TRACE=1 PUBLISHER_URL=http://127.0.0.1:7898
+# Bind only the owned probe HTTP port; the gateway stays on loopback.
 # native-host explicitly accepts only loopback and the named generator.
 node_modules/.bin/tsx tests/load/native-host.ts > .dev/scale-batch-2/host.log 2>&1 &
 host=$!
