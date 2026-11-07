@@ -20,12 +20,26 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const sample=()=>b.evaluate(async()=>(window as any).jetbridge.inboundStats());
   await expect.poll(async()=>(await sample()).some((s:any)=>s.framesDecoded>0)).toBe(true);
   const id=(await sample())[0].producerId;
-  const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters)=>({active:e.active,scale:e.scaleResolutionDownBy})));
+  const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters)=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid})));
   expect(await encodings()).toHaveLength(3);
   const began=Date.now();await b.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.length).toBe(0);
   await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length,{timeout:5000}).toBe(1);
   const downshiftObservedMs=Date.now()-began;
+  const sourceStats=()=>a.evaluate(async()=>{
+    const senders=(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video');
+    return (await Promise.all(senders.map(async(s:RTCRtpSender)=>{const report=await s.getStats();return [...report.values()].filter((r:any)=>r.type==='outbound-rtp'&&(r.kind??r.mediaType)==='video'&&!/rtx$/i.test(report.get(r.codecId)?.mimeType??'')).map((r:any)=>({rid:r.rid,ssrc:r.ssrc,bytes:r.bytesSent,frames:r.framesEncoded,width:r.frameWidth,height:r.frameHeight}));}))).flat();
+  });
+  const uploadBefore=await sourceStats();await a.waitForTimeout(1200);const uploadAfter=await sourceStats();
+  expect(uploadBefore).toHaveLength(3);expect(uploadAfter).toHaveLength(3);
+  let advancing=0;
+  for(const before of uploadBefore){
+    const after=uploadAfter.find((r:any)=>r.ssrc===before.ssrc);expect(after).toBeTruthy();
+    if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);}
+    else {expect(after.bytes).toBe(before.bytes);expect(after.frames).toBe(before.frames);}
+  }
+  expect(advancing).toBe(1);
+  console.log('BASE_ONLY_UPLOAD',JSON.stringify({before:uploadBefore,after:uploadAfter}));
   await a.waitForTimeout(6500);
   const hiddenReport=JSON.parse(await a.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
   expect(hiddenReport.recovery.filter((r:any)=>r.action==='replace_track')).toHaveLength(0);
