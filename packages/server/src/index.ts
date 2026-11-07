@@ -575,8 +575,10 @@ export async function start(
                     )
                   )
                     throw new Error("Already subscribed");
-                  if(source.producers.get(b.producerId)!.kind==='audio')for(const [id,warm] of peer.consumers)if(warm.kind==='audio'&&!selected(room,peer,warm.producerId,'audio')){
-                    warm.close();peer.consumers.delete(id);send(ws,{event:'receiverEvicted',data:{producerId:warm.producerId}});
+                  if(source.producers.get(b.producerId)!.kind==='audio'&&[...peer.consumers.values()].filter(c=>c.kind==='audio').length>=3){
+                    const warm=[...peer.consumers.values()].find(c=>c.kind==='audio'&&!selected(room!,peer!,c.producerId,'audio'));
+                    if(!warm)throw new AuthError('policy_paused','No audio slot available');
+                    warm.close();peer.consumers.delete(warm.id);send(ws,{event:'receiverEvicted',data:{producerId:warm.producerId}});
                   }
                   const c = await t.transport.consume({
                     producerId: b.producerId,
@@ -584,8 +586,11 @@ export async function start(
                     paused: true,
                     appData: {transportId:t.transport.id},
                   });
-                  if(c.kind==='video'){const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);}
-                  if(!selected(room,peer,c.producerId,c.kind)){c.close();throw new AuthError('policy_paused','Demand changed');}
+                  try{
+                    if(c.kind==='video'){const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);}
+                    if(c.closed||t.transport.closed||!room.peers.has(peer)||!room.peers.has(source)||!source.producers.has(b.producerId)||source.producers.get(b.producerId)!.closed)throw new AuthError('scope_mismatch','Subscription obsolete');
+                    if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed');
+                  }catch(error){c.close();throw error;}
                   peer.consumers.set(c.id, c);
                   const receiver=peer;
                   c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});

@@ -24,7 +24,7 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
   console.log('SPEAKER_SWITCH_MS',Date.now()-began);
   const quietBegan=Date.now();
-  await pages[3].evaluate(async()=>{(window as any).speakerGain.gain.value=0;const s=(window as any).testSenders.find((s:RTCRtpSender)=>s.track?.kind==='audio');await s.replaceTrack(null);});
+  await pages[3].evaluate(async()=>{(window as any).speakerGain.gain.value=0;const s=(window as any).testSenders.find((s:RTCRtpSender)=>s.track?.kind==='audio');(window as any).detachedAudio={sender:s,track:s.track};await s.replaceTrack(null);});
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[0]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
   console.log('QUIETER_SPEAKER_SWITCH_MS',Date.now()-quietBegan);
   await receiver.waitForTimeout(5000);
@@ -34,9 +34,15 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   const chosen=(await sample()).find((s:any)=>s.producerId===ids[0]);
   await Promise.all(pages.slice(0,4).map(p=>p.evaluate(()=>{(window as any).speakerGain.gain.value=0;})));
   await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.filter((c:any)=>c.paused).length,{timeout:3000}).toBe(3);
+  await pages[3].evaluate(async()=>{const w=window as any;w.speakerGain.gain.value=.8;await w.detachedAudio.sender.replaceTrack(w.detachedAudio.track);});
+  await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
+  const pool=await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory());
+  expect(pool.consumers).toHaveLength(3);expect(pool.consumers.filter((c:any)=>c.paused)).toHaveLength(2);
+  console.log('WARM_POOL_AFTER_NEW_SPEAKER',JSON.stringify(pool.consumers));
   expect((await sample()).find((s:any)=>s.producerId===ids[0]).consumerId).toBe(chosen.consumerId);
+  const frozenChosen=(await sample()).find((s:any)=>s.producerId===ids[0]);
   await pages[0].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
-  await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[0]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>chosen.bytesReceived;},{timeout:1000,intervals:[25]}).toBe(true);
+  await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[0]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>frozenChosen.bytesReceived;},{timeout:1000,intervals:[25]}).toBe(true);
   console.log('WARM_POOL_REUSED',chosen.consumerId);
 
  }finally{await context.close();await app.close();}
