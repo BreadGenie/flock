@@ -48,6 +48,17 @@
       "label": "Status",
       "fieldtype": "Data",
       "reqd": 1
+    },
+    {
+      "fieldname": "shard_id",
+      "label": "Shard Id",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "execution_protocol",
+      "label": "Execution Protocol",
+      "fieldtype": "Int",
+      "default": "1"
     }
   ],
   "permissions": [],
