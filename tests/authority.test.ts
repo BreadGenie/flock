@@ -53,7 +53,7 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
  let child:any;
  const sockets:WebSocket[]=[];
  const launch=async()=>{
-  child=spawn(process.execPath,['packages/server/dist/index.js'],{env:{...process.env,SERVER_PORT:'7893',RTC_PORT:'50097'},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['packages/server/dist/index.js','--fixture-ports'],{env:{...process.env,SERVER_PORT:'7893',RTC_PORT:'50097'},stdio:['ignore','pipe','pipe']});
   child.stderr.pipe(process.stderr);
   await new Promise<void>((resolve,reject)=>{child.stdout.on('data',(s:Buffer)=>{if(s.toString().includes('signaling ready'))resolve();});child.once('exit',()=>reject(new Error('gateway exited')));});
  };

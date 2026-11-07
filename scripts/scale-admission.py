@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Own and bound the entire admission probe process group, including its native Worker."""
-import json, os, signal, subprocess, time, sys, threading, builtins
+import json, os, signal, subprocess, time, sys, threading, builtins, urllib.request
 from pathlib import Path
 
 def pressure():
@@ -37,6 +37,18 @@ baseline = pressure()
 child = subprocess.Popen(sys.argv[1:] or ['node_modules/.bin/tsx','tests/load/admission.ts'], start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 reader = threading.Thread(target=forward, args=(child.stdout,), daemon=True)
 reader.start()
+health_stop=threading.Event()
+def health_samples():
+    while not health_stop.is_set():
+        try:
+            with urllib.request.urlopen(os.environ['PROBE_WORKER_HEALTH_URL'],timeout=2) as response:
+                print(json.dumps({'workerHealth':json.load(response),'monotonic':time.monotonic()}),flush=True)
+        except Exception as error:
+            print(json.dumps({'workerHealthUnavailable':str(error),'monotonic':time.monotonic()}),flush=True)
+        health_stop.wait(1)
+health_reader=None
+if os.environ.get('PROBE_WORKER_HEALTH_URL'):
+    health_reader=threading.Thread(target=health_samples,daemon=True);health_reader.start()
 started = time.monotonic()
 try:
     while child.poll() is None:
@@ -75,6 +87,8 @@ finally:
         os.killpg(child.pid,signal.SIGKILL)
         child.wait()
 
+    health_stop.set()
+    if health_reader: health_reader.join(timeout=3)
     reader.join(timeout=5)
     if reader.is_alive():
         raise RuntimeError("Collector output did not drain")

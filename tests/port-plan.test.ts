@@ -9,3 +9,12 @@ test('test fixture ports stay outside the TURN relay range',()=>{
  const hits=files('tests').filter(f=>!f.endsWith('port-plan.test.ts')).flatMap(f=>[...readFileSync(f,'utf8').matchAll(/\b(50\d{3})\b/g)].map(m=>Number(m[1])).filter(p=>p>=turnMin&&p<=turnMax).map(p=>`${f}:${p}`));
  assert.deepEqual(hits,[]);
 });
+
+test('production Worker ports exclude TURN and the isolated fixture block',async()=>{
+ const {workerPortPlan}=await import('../packages/server/src/execution.js');
+ assert.deepEqual(workerPortPlan(50000,4),[50000,50001,50002,50003]);
+ assert.throws(()=>workerPortPlan(50199,2),/reserved/);
+ assert.throws(()=>workerPortPlan(50200,1),/reserved/);
+ assert.throws(()=>workerPortPlan(50089,2),/reserved/);
+ assert.throws(()=>workerPortPlan(65535,2),/invalid/);
+});
