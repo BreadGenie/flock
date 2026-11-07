@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test';
 test('hidden camera keeps base upload and a pin restores full demand through the packed SDK',async({browser})=>{
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
+ process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS="turn:127.0.0.1:3478?transport=udp";
  const app=await start({port:7869,rtcPort:50269});const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  await context.addInitScript(()=>{const Native=window.RTCPeerConnection;(window as any).testConnections=[];window.RTCPeerConnection=class extends Native{constructor(...args:ConstructorParameters<typeof RTCPeerConnection>){super(...args);(window as any).testConnections.push(this);}};});

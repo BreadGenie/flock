@@ -410,6 +410,8 @@ export class Call {
       } else if(m.event==='receiverEvicted'){
         const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);c.close();this.consumers.delete(id);this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
+        // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
+        // can reset unrelated Firefox receive reports and delay speaker reuse.
         const {producerId,selected,connection}=m.data;
         this.policySelection.set(producerId,selected);
         if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.track.enabled=true;}else {this.seenProducers.delete(producerId);this.queuePublication({id:producerId,connection,expected:true});}}

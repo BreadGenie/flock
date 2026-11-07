@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test';
 test('louder fourth microphone replaces a selected speaker within one second without deselection repairs',async({browser})=>{
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
+ process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS="turn:127.0.0.1:3478?transport=udp";
  const app=await start({port:7868,rtcPort:50268,testParticipantLimit:6,testFaults:true});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext();const pages=[];const consumeAttempts:string[]=[];let pauseAudio:(id:string)=>void=()=>{throw Error('No receiver socket');};
@@ -61,5 +62,5 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   console.log('AUDIO_REPAIR_DURING_VIDEO_DEMAND_MS',Date.now()-repairBegan);
 
 
- }finally{await context.close();await app.close();}
+ }catch(error){console.log('SPEAKER_FAILURE',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(async()=>({context:(window as any).speakerContext?.state,gain:(window as any).speakerGain?.gain.value,report:JSON.parse(await (window as any).jetbridge.exportDiagnostics())}))))));throw error;}finally{await context.close();await app.close();}
 });
