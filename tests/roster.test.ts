@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
+import {connect, type Socket} from 'node:net';
 import {start} from '../packages/server/src/index.js';
 
 test('roster pages are bounded and cursor deltas recover missed joins and leaves',async()=>{
- const app=await start({port:7896,rtcPort:50106,testParticipantLimit:4,testRtcTcp:true});
+ const app=await start({port:7896,rtcPort:30606,testParticipantLimit:4,testRtcTcp:true});
  const sockets:WebSocket[]=[];
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='roster-'+randomUUID();
@@ -58,12 +59,16 @@ test('concurrent admissions reserve room capacity and leave other rooms usable',
 
 test('signaling flood closes the connection with the defined slow-consumer policy',{timeout:3000},async()=>{
  const app=await start({port:7868,rtcPort:50117});
- const ws=new WebSocket('ws://127.0.0.1:7868/signal');
+ let socket:Socket;
+ const ws=new WebSocket('ws://127.0.0.1:7868/signal',{createConnection:options=>(socket=connect(options))});
  try{
   await new Promise(r=>ws.once('open',r));
   const closed=new Promise<any>(r=>ws.once('close',(code,reason)=>r({code,reason:String(reason)})));
-  // A single websocket frame can carry many messages in one event-loop turn.
-  for(let i=0;i<256;i++)ws.send(JSON.stringify({id:i,method:'unknown'}));
+  // Hold the public TCP socket corked across all frames: separate writes may
+  // otherwise drain between receive turns and never create a pending backlog.
+  socket!.cork();
+  try {for(let i=0;i<256;i++)ws.send(JSON.stringify({id:i,method:'unknown'}));}
+  finally {socket!.uncork();}
   assert.deepEqual(await closed,{code:4008,reason:'slow_consumer'});
  }finally{ws.terminate();await app.close();}
 });

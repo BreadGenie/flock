@@ -5,7 +5,7 @@ import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('test-profile join correlates queue, consume and activate timings; production omits them',async()=>{
  for(const measured of [true,false]){
-  const app=await start({port:7853,rtcPort:50253,...(measured?{testParticipantLimit:3}:{})});
+  const app=await start({port:7853,rtcPort:50122,...(measured?{testParticipantLimit:3}:{})});
   let ws:WebSocket|undefined;
   try{
    const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;

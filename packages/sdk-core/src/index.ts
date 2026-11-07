@@ -19,7 +19,9 @@ export class JetbridgeError extends Error {
 }
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
+export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
 export type Source = "camera" | "mic" | "screen";
+export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;}
 // Public closure codes are stable across gateway wire method names.
 const closureCodes: Record<string,string> = {
   remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended',
@@ -41,6 +43,15 @@ const authCodes = new Set([
   "subject_banned",
   "room_ended",
 ]);
+function sourceCounters(rows:any[],type:string){
+  const reports=rows.filter(r=>r.type===type&&!r.isRemote);
+  const result:Record<string,number|undefined>={};
+  for(const field of ['packetsSent','bytesSent','packetsReceived','bytesReceived','framesEncoded','framesDecoded','totalAudioEnergy']){
+    const values=reports.map(r=>r[field]).filter((v):v is number=>typeof v==='number'&&Number.isFinite(v));
+    result[field]=values.length?values.reduce((a,b)=>a+b,0):undefined;
+  }
+  return result;
+}
 export class Call {
   constructor(private readonly options: {
     iceTransportPolicy?: "all" | "relay";
@@ -99,7 +110,7 @@ export class Call {
   private serverPackets = new Map<string,number>();
   private healthTimer?: ReturnType<typeof setTimeout>;
   private healthEpoch = 0;
-  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; reported?:boolean; reset?:boolean; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
+  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
   private transportRepairs = new Set<string>();
   private mediaIce: {iceServers:RTCIceServer[];iceTransportPolicy?:"all"|"relay"} = {iceServers:[]};
@@ -177,10 +188,10 @@ export class Call {
     for(const [source,p] of this.publications){
       const rows=await this.boundedStats(p);
       if(generation!==this.generation)return;
-      const r=rows.find(r=>r.type==="outbound-rtp"&&!r.isRemote);
+      const r=sourceCounters(rows,"outbound-rtp");
       const active=this.sourceActive(p);
-      const ingress=evidence?.producers.find((v:any)=>v.id===p.id)?.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
-      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active);
+      const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
+      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active,typeof ingress==="number"?"ingress":"sender");
       if(!path || path.flat<3 || path.attempts>=4 || this.publications.get(source)!==p)continue;
       path.flat=0;path.state="recovering";path.attempts++;
       this.recordHealth(p.id,["replace_track","restart_send_ice","republish","replace_send_transport"][path.attempts-1]);
@@ -223,7 +234,8 @@ export class Call {
     }
     if(evidence){
       for(const producer of evidence.producers){
-        if(producer.connection===evidence.connection)continue;
+        if(producer.connection===evidence.connection||this.policyPaused.has(producer.id))continue;
+        if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
         const packets=producer.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
         const previous=this.serverPackets.get(producer.id);
         if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
@@ -264,7 +276,7 @@ export class Call {
       const current=new Set([...this.publications.values(),...this.consumers.values()].map(p=>p.id));
       for(const id of this.healthPaths.keys())if(!current.has(id))this.healthPaths.delete(id);
       const known=new Set<string>(evidence.producers.map((p:any)=>p.id));
-      for(const [id,c] of inventoryConsumers)if(!known.has(id)&&this.consumers.get(id)===c){
+      for(const [id,c] of inventoryConsumers)if(!known.has(id)&&!this.policyPaused.has(id)&&this.consumers.get(id)===c){
         this.consumers.delete(id);c.close();this.onTrackClosed?.(id);
         await this.request("closeConsumer",{consumerId:c.id});
       }
@@ -274,9 +286,11 @@ export class Call {
     for(const [id,meter] of this.videoMeters)if(![...this.publications.values()].some(p=>p.id===id)){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(id);}
     for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
   }
-  private observeHealth(id:string, packets:number|undefined, eligible:boolean) {
+  private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver") {
     let path=this.healthPaths.get(id);
     if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
+    // Sender egress and SFU ingress do not share a counter baseline.
+    if(path.counterOrigin!==counterOrigin){path.counterOrigin=counterOrigin;path.packets=undefined;path.reset=false;path.flat=0;path.moving=0;}
     path.expectedActivity=eligible?"active":"unknown";
     if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;
     if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
@@ -302,6 +316,7 @@ export class Call {
   private actions = new Set<string>();
   private desired = new Set<Source>();
   state: State = "idle";
+  onPublications?: (publications:readonly RemotePublication[])=>void;
   onParticipants?: (participants: import("./session.js").Participant[]) => void;
   onTrack?: (track: MediaStreamTrack, producerId: string, connection?: string) => void;
   onTrackClosed?: (producerId: string) => void;
@@ -323,12 +338,44 @@ export class Call {
     }
   >();
   private sourceTails = new Map<Source, Promise<void>>();
+  private announced=new Map<string,RemotePublication>();
+  getPublications():readonly RemotePublication[]{return Object.freeze([...this.announced.values()]);}
+  private registerPublications(rows:any[]){
+    let changed=false;
+    for(const p of rows){
+      if(typeof p?.id!=='string'||this.tombstones.has(p.id)||(p.kind!=='audio'&&p.kind!=='video'))continue;
+      const source:Source|undefined=['mic','camera','screen'].includes(p.source)?p.source:undefined;
+      const connection=typeof p.connection==='string'?p.connection:undefined,old=this.announced.get(p.id);
+      if(old&&old.kind===p.kind&&old.source===source&&old.connection===connection)continue;
+      this.announced.set(p.id,Object.freeze({id:p.id,kind:p.kind,source,connection}));changed=true;
+    }
+    if(changed)this.onPublications?.(this.getPublications());
+  }
+  private queuePublication(p:{id:string;connection?:string;expected?:boolean}){
+    if(this.tombstones.has(p.id)||(this.state==='joined'&&!this.actions.has('subscribe')))return;
+    const selected=this.policySelection.has(p.id)?this.policySelection.get(p.id):p.expected!==false;
+    if(!selected){this.policyPaused.add(p.id);this.buffered=this.buffered.filter(b=>b.id!==p.id);return;}
+    this.policyPaused.delete(p.id);
+    if(!this.recv||this.state!=='joined'){
+      if(!this.buffered.some(b=>b.id===p.id))this.buffered.push({...p,expected:true});
+    }else this.subscribe(p.id,p.connection);
+  }
   private publications = new Map<Source, types.Producer>();
   private sourceIntents = new Map<Source, symbol>();
   private publishing = new Map<Source, Promise<MediaStreamTrack>>();
+  private senderDemand=new Map<string,{revision:number;layer:number}>();
+  private senderDemandTail=Promise.resolve();
+  private exhaustedSubscriptions=new Set<string>();
+  private policySelection=new Map<string,boolean>();
+  private policyPaused=new Set<string>();
+  private demandRevision=0;
+  private nextDemandRevision=0;
+  private demandConfigured=false;
+  private visibleDemand:LayerDemand[]=[];
+  private pinnedDemand:LayerDemand[]=[];
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
-  private buffered: { id: string; connection?: string }[] = [];
+  private buffered: { id: string; connection?: string; expected?:boolean }[] = [];
   private change(state: State) {
     this.state = state;
     this.onStateChange?.(state);
@@ -359,9 +406,21 @@ export class Call {
               : new JetbridgeError(m.error.code, m.error.message),
           );
         else p.resolve(m.result);
+      } else if(m.event==='producerDemand'){
+        const d=m.data,old=this.senderDemand.get(d.producerId);
+        if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
+      } else if(m.event==='receiverEvicted'){
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);c.close();this.consumers.delete(id);this.onTrackClosed?.(id);}
+      } else if(m.event==='receiverPolicy'){
+        // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
+        // can reset unrelated Firefox receive reports and delay speaker reuse.
+        const {producerId,selected,connection}=m.data;
+        this.policySelection.set(producerId,selected);
+        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.track.enabled=true;}else {this.seenProducers.delete(producerId);this.queuePublication({id:producerId,connection,expected:true});}}
+        else {this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.track.enabled=false;else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
       } else if (m.event === "producer") {
-        if (!this.recv) this.buffered.push(m.data);
-        else this.subscribe(m.data.id,m.data.connection);
+        this.registerPublications([m.data]);
+        this.queuePublication(m.data);
       } else if (m.event === "rosterDelta") {
         const d=m.data;
         if(this.rosterSync){this.rosterDirty=true;return;}
@@ -374,7 +433,8 @@ export class Call {
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
       } else if (m.event === "producerClosed") {
-        this.tombstones.add(m.data.id);
+        this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);
+        if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
         this.consumers.delete(m.data.id);
@@ -431,7 +491,7 @@ export class Call {
       throw e;
     }
   }
-  private request(method: string, data: unknown = {}): Promise<any> {
+  private request(method: string, data: unknown = {},timeoutMs=10000): Promise<any> {
     if (this.socket?.readyState !== WebSocket.OPEN)
       return Promise.reject(
         new JetbridgeError("not_connected", "Connect first"),
@@ -441,11 +501,29 @@ export class Call {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new JetbridgeError("request_timeout", `${method} timed out`));
-      }, 10000);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.socket!.send(JSON.stringify({ id, method, data }));
     });
   }
+  private applySenderDemand(id:string){
+    const generation=this.generation;
+    this.senderDemandTail=this.senderDemandTail.then(async()=>{
+      const p=[...this.publications.values()].find(p=>p.id===id),d=this.senderDemand.get(id);
+      if(generation!==this.generation||!p||!d||p.rtpParameters.encodings?.length!==3)return;
+      try{await p.setMaxSpatialLayer(d.layer);}catch{try{await p.setMaxSpatialLayer(2);}catch{} }
+    });
+  }
+  async setReceiverDemand(revision:number,selection:{visible:LayerDemand[];pins?:LayerDemand[]}){
+    const generation=this.generation;
+    if(Number.isSafeInteger(revision))this.nextDemandRevision=Math.max(this.nextDemandRevision,revision);
+    const snapshot={visible:selection.visible.map(d=>({...d})),pins:(selection.pins??[]).map(d=>({...d}))};
+    const result=await this.request('setReceiverDemand',{revision,...snapshot});
+    if(generation!==this.generation)throw new JetbridgeError('obsolete_activation','Receiver demand superseded');
+    if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.demandConfigured=true;this.visibleDemand=snapshot.visible;this.pinnedDemand=snapshot.pins;}
+    return result;
+  }
+  setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
   async join(options: { token: string; project: string; room: string }) {
     if (this.state !== "connected")
       throw new JetbridgeError("invalid_state", "Connect before joining");
@@ -454,9 +532,26 @@ export class Call {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Join superseded");
     };
     try {
-      const joined = await this.request("join", { ...options, protocol: 1 });
+      const deadline=performance.now()+3000;
+      let joined:any,attempt=0;
+      for(;;){
+        check();
+        try{joined=await this.request("join",{...options,protocol:1,receiverDemandProtocol:1},Math.max(1,deadline-performance.now()));break;}
+        catch(e){
+          if(e instanceof JetbridgeError&&e.code==='request_timeout')throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
+          if(!(e instanceof JetbridgeError)||e.code!=='room_busy')throw e;
+          const remaining=deadline-performance.now();
+          if(remaining<=0)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
+          await new Promise(r=>setTimeout(r,Math.min(remaining,Math.min(800,50*2**Math.min(attempt++,5))*(0.5+Math.random()*0.5))));
+          if(performance.now()>=deadline)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
+        }
+      }
       check();
-      await this.prepareMedia(joined, generation);
+      let budgetTimer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new JetbridgeError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
+      }finally{clearTimeout(budgetTimer);}
+      if(performance.now()>deadline)throw new JetbridgeError('join_budget_exceeded','Join exceeded the 3 second budget');
       this.scheduleRenewal(joined.expires_at);
 
     } catch (e) {
@@ -468,7 +563,13 @@ export class Call {
     const check = () => {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Media setup superseded");
     };
+    check();this.registerPublications(joined.producers??[]);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
+    if(this.actions.size===0){
+      this.localConnection=joined.connection;
+      if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants??[]);
+      check();this.buffered=[];this.change('joined');return;
+    }
       const { Device } = await import("mediasoup-client");
       check();
       this.device = new Device();
@@ -508,20 +609,23 @@ export class Call {
           }).then(() => ok(), fail);
         });
       const send = this.send;
-      send?.on("produce", ({ kind, rtpParameters }, ok, fail) => {
+      send?.on("produce", ({ kind, rtpParameters, appData }, ok, fail) => {
         if (generation !== this.generation) return fail(new Error("Obsolete transport"));
         this.request("produce", {
           transportId: send.id,
           kind,
-          rtpParameters,
+          rtpParameters,source:appData.source,
         }).then(ok, fail);
       });
       this.localConnection=joined.connection;
       if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants ?? []);
-      this.change("joined");
-      for (const p of [...joined.producers, ...this.buffered])
-        this.subscribe(p.id,p.connection);
-      this.buffered = [];
+      if(this.demandConfigured)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
+      check();this.change("joined");
+      const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
+      for(const p of startup){
+        if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
+        this.queuePublication(p);
+      }
       await this.subscriptions;
       this.startHealth();
   }
@@ -550,9 +654,9 @@ export class Call {
     });
     if(direction==="send"){
       this.send=t;
-      t.on("produce",({kind,rtpParameters},ok,fail)=>{
+      t.on("produce",({kind,rtpParameters,appData},ok,fail)=>{
         if(generation!==this.generation)return fail(new Error("Obsolete transport"));
-        this.request("produce",{transportId:t.id,kind,rtpParameters}).then(ok,fail);
+        this.request("produce",{transportId:t.id,kind,rtpParameters,source:appData.source}).then(ok,fail);
       });
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
     }else{
@@ -654,10 +758,11 @@ export class Call {
     return result;
   }
   private subscribe(id: string, connection?: string) {
+    if(this.exhaustedSubscriptions.has(id))return;
     this.seenProducers.add(id);
     const generation = this.generation, recv = this.recv, device = this.device;
     const current = () => generation === this.generation && this.recv === recv &&
-      this.state === "joined" && !this.tombstones.has(id);
+      this.state === "joined" && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
     this.subscriptions = this.subscriptions.then(async () => {
       if (!current() || this.consumers.has(id) || !recv || !device) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
@@ -678,8 +783,9 @@ export class Call {
           return;
         } catch (e) {
           if (!current()) return;
+          if(e instanceof JetbridgeError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           const terminal = e instanceof AuthorizationError;
-          if (terminal || attempt === 2) { this.onError?.(e as Error); return; }
+          if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.onError?.(e as Error); return; }
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
@@ -724,9 +830,9 @@ export class Call {
     this.retained.delete(source);
     const stream = retained ? new MediaStream([retained]) :
       source === "screen"
-        ? await navigator.mediaDevices.getDisplayMedia({ video: true })
+        ? await navigator.mediaDevices.getDisplayMedia({ video: {width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:15,max:20}} })
         : await navigator.mediaDevices.getUserMedia({
-            video: source === "camera" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
+            video: source === "camera" ? ({width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30},...(deviceId?{deviceId:{exact:deviceId}}:{})}) : false,
             audio: source === "mic" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
           });
     const track = stream.getTracks()[0];
@@ -741,13 +847,15 @@ export class Call {
     await previous;
     try {
       if (!current()) throw new JetbridgeError("obsolete_capture", "Publication superseded");
-      const producer = await send.produce({ track, stopTracks:false });
+      const producer = await send.produce({ track, stopTracks:false,appData:{source},
+        ...(source==='camera'?{encodings:[{scaleResolutionDownBy:4,maxBitrate:120000},{scaleResolutionDownBy:2,maxBitrate:500000},{scaleResolutionDownBy:1,maxBitrate:1800000}]}:{}),
+      });
       if (!current()) {
         producer.close();
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
         throw new JetbridgeError("obsolete_capture", "Publication superseded");
       }
-      this.publications.set(source, producer);
+      this.publications.set(source, producer);this.applySenderDemand(producer.id);
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
         void this.unpublish(source).catch((e) => this.onError?.(e));
@@ -787,7 +895,7 @@ export class Call {
   /** Authoritative inventories owned by this Participant Connection. */
   mediaInventory(): Promise<{
     producers: {id:string;kind:string}[];
-    consumers: {id:string;producerId:string;paused:boolean}[];
+    consumers: {id:string;producerId:string;paused:boolean;preferredLayers?:{spatialLayer:number;temporalLayer?:number};currentLayers?:{spatialLayer:number;temporalLayer?:number}}[];
     transports: {id:string;direction:string}[];
   }> { return this.request("mediaInventory"); }
   /** Redacted JSON suitable for a user-initiated problem report. No DOM discovery. */
@@ -798,7 +906,7 @@ export class Call {
       media.push(...[...this.consumers].map(([id,c])=>({direction:"recv",source:undefined as any,producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c})));
       return Promise.all(media.slice(0,32).map(async entry=>{
         const rows=await this.boundedStats(entry.media);
-        const r=rows.find(r=>r.type===(entry.direction==="send"?"outbound-rtp":"inbound-rtp")&&!r.isRemote);
+        const r=entry.direction==="send"?sourceCounters(rows,"outbound-rtp"):rows.find(r=>r.type==="inbound-rtp"&&!r.isRemote);
         const counters:Record<string,number|null>={};
         for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
         return {direction:entry.direction,source:entry.source,producerId:entry.producerId,consumerId:entry.consumerId,kind:entry.kind,
@@ -897,6 +1005,8 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
+    if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
+    this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.transportRepairs.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();

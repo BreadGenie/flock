@@ -72,3 +72,31 @@ _Avoid_: Grant, active presence
 **Assignment Receipt**:
 An execution owner's acknowledgement of Service Enforcement for its targeted Participant Connections after an Application Moderation command.
 _Avoid_: Command acceptance, authority expiry
+
+**Visible Set**:
+The video publications a Participant Connection currently chooses to view, before personal pins.
+_Avoid_: Participant Roster, open cameras
+
+**Personal Pin**:
+A Participant Connection's explicit choice to retain a video publication in its Receiver Demand independently of its Visible Set.
+_Avoid_: Shared Stage, publication authority
+
+**Layer Demand**:
+The requested spatial and temporal quality of a video publication for a receiver.
+_Avoid_: Delivered layer, capture quality
+
+**Publication**:
+An audio or video source offered by a Participant Connection in a Media Session.
+_Avoid_: Receiver track, Participant Connection
+
+**Publication Activation**:
+One incarnation of a Publication, ending when that source closes or is replaced.
+_Avoid_: Media Session, logical publication
+
+**Publication Inventory**:
+The offered Publications available to a participant, independently of which ones its Receiver Demand selects.
+_Avoid_: Received tracks, Participant Roster
+
+**Counter Origin**:
+The observation point and counter family used for a media-health baseline, such as SDK sender RTP, SFU Producer ingress, or native receiver decode. Changing origins starts a fresh baseline; comparing their totals does not establish a counter reset or packet loss.
+_Avoid_: Publication Activation, accepted usage

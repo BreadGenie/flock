@@ -44,6 +44,7 @@ var output sync.Mutex
 func emit(v any) { output.Lock(); defer output.Unlock(); json.NewEncoder(os.Stdout).Encode(v) }
 
 type signal struct {
+ receiver int
 	ws        *websocket.Conn
 	id        int
 	durations M
@@ -66,7 +67,8 @@ func (s *signal) call(method string, data any) (M, error) {
 		if err := s.ws.ReadJSON(&m); err != nil {
 			return nil, err
 		}
-		if m["id"] == float64(s.id) {
+		if m["event"] == "consumerLayers" { emit(M{"receiver":s.receiver,"consumerLayers":m["data"]}) }
+        if m["id"] == float64(s.id) {
 			if m["error"] != nil {
 				return nil, fmt.Errorf("%s: %v", method, m["error"])
 			}
@@ -436,7 +438,7 @@ func main() {
 				bad(e)
 				return
 			}
-			s := &signal{ws: ws, durations: M{}}
+			s := &signal{ws: ws, receiver:i,durations: M{}}
 			mu.Lock()
 			closers = append(closers, func() { ws.Close() })
 			mu.Unlock()
@@ -449,7 +451,10 @@ func main() {
 			}
 			timings["joinReplyMs"] = float64(time.Since(begin).Microseconds()) / 1000
 			sources := list(joined["producers"])
-			if len(sources) == 0 {
+            visible:=[]any{};selected:=[]any{};audioCount:=0
+            for _,raw:=range sources{source:=obj(raw);if source["kind"]=="video"{if len(visible)>=25{continue};visible=append(visible,M{"producerId":source["id"],"spatialLayer":2,"temporalLayer":2})}else{if audioCount>=3{continue};audioCount++};selected=append(selected,raw)}
+            if _,e=s.call("setReceiverDemand",M{"revision":1,"visible":visible,"pins":[]any{}});e!=nil{bad(e);return};sources=selected
+            if len(sources) == 0 {
 				bad(fmt.Errorf("no publications"))
 				return
 			}
@@ -473,9 +478,9 @@ func main() {
 			go func() {
 				ws.SetReadDeadline(time.Time{})
 				for {
-					if _, _, e := ws.ReadMessage(); e != nil {
-						return
-					}
+                    var event M
+                    if e:=ws.ReadJSON(&event);e!=nil{return}
+                    if event["event"]=="consumerLayers"{emit(M{"receiver":i,"consumerLayers":event["data"]})}
 				}
 			}()
 		}(i)

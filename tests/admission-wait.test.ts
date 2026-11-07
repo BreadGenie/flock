@@ -14,7 +14,7 @@ test('queued join returns typed overload before socket timeout and leaves its pr
   const response=await fetch('http://127.0.0.1:8020'+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});res.statusCode=response.status;res.end(await response.text());
  });
  await new Promise<void>(r=>proxy.listen(8055,'127.0.0.1',r));process.env.CONTROL_URL='http://127.0.0.1:8055';
- const app=await start({port:7855,rtcPort:50255,testParticipantLimit:3});const sockets:WebSocket[]=[];let timer:NodeJS.Timeout|undefined;
+ const app=await start({port:7855,rtcPort:50124,testParticipantLimit:3});const sockets:WebSocket[]=[];let timer:NodeJS.Timeout|undefined;
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret,room='queue-wait-'+crypto.randomUUID();
  const mint=async(subject:string)=>(await(await fetch('http://127.0.0.1:7855/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json());
  const client=async()=>{const ws=new WebSocket('ws://127.0.0.1:7855/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));return {ws,request:(id:number,method:string,data:any)=>new Promise<any>(r=>{const listener=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){ws.off('message',listener);r(m)}};ws.on('message',listener);ws.send(JSON.stringify({id,method,data}))})}};

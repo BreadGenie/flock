@@ -1,3 +1,5 @@
+import {AudioSelection} from "./selection.js";
+import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {Roster,rosterReader} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
 import { randomUUID } from "node:crypto";
@@ -17,6 +19,8 @@ import { bootMs, deadlines, verifyNative } from "./authority/native.js";
 import { metering } from "./metering/gateway.js";
 type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
+  demand: ReceiverDemand;
+  demandProtocol:boolean;
   ws: WebSocket;
   grant: Grant;
   transports: Map<string, { transport: Transport; direction: string }>;
@@ -25,7 +29,7 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { roster: Roster; router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
+type Room = { videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; observer:mediasoup.types.AudioLevelObserver; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean } = {},
 ) {
@@ -73,8 +77,47 @@ export async function start(
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
     for(const other of room.peers)send(other.ws,{event:"rosterDelta",data});
   };
+  const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
+  const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===25)break;}return ids;})();
+  const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&peer.demand.allows(id,kind,()=>videoDefaults(room,peer)));
+  function reconcileVideo(room:Room){
+    const maximum=new Map<string,number>();
+    for(const receiver of room.peers)if(receiver.grant.actions.includes('subscribe')){
+      for(const request of receiver.demand.requests(()=>videoDefaults(room,receiver))){
+        const owner=room.videos.get(request.producerId);
+        if(owner&&owner!==receiver&&room.peers.has(owner))maximum.set(request.producerId,Math.max(maximum.get(request.producerId)??0,request.spatialLayer));
+      }
+    }
+    for(const [id,owner] of room.videos){
+      room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
+    }
+  }
+  function reconcileAudio(room:Room){
+    const owners=new Map<string,Peer>();
+    for(const p of room.peers)for(const producer of p.producers.values())if(producer.kind==='audio'&&!producer.closed&&!producer.paused)owners.set(producer.id,p);
+    const now=performance.now(),ranked=room.audio.rank([...owners.keys()],now).slice(0,4);
+    for(const peer of room.peers){
+      const previous=room.audioSlots.get(peer.grant.connection)??[];
+      if(!peer.grant.actions.includes('subscribe')){room.audioSlots.delete(peer.grant.connection);room.audio.forget(peer.grant.connection);continue;}
+      const candidates=[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer);
+      const next=!peer.demandProtocol&&participantLimit===2?[...owners.keys()].filter(id=>owners.get(id)!==peer).slice(0,3):room.audio.select(peer.grant.connection,candidates,performance.now());
+      room.audioSlots.set(peer.grant.connection,[...next]);
+      for(const id of previous)if(!next.includes(id)){
+        // Expectation changes before native closure and before any readiness continuation.
+        for(const c of peer.consumers.values())if(c.producerId===id)void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});
+        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
+      }
+      for(const id of next)if(!previous.includes(id)){
+        const owner=owners.get(id);
+        for(const c of peer.consumers.values())if(c.producerId===id&&c.appData.ready&&!c.appData.testPaused)void c.resume().catch(()=>{});
+        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,connection:owner?.grant.connection,selected:true}});
+      }
+    }
+  }
   function cleanup(peer: Peer, room: Room, preserve = false) {
     if (!room.peers.delete(peer)) return;
+    room.audio.forget(peer.grant.connection);room.audioSlots.delete(peer.grant.connection);
+    for(const id of peer.producers.keys()){room.audio.remove(id);room.publisherDemand.remove(id);room.videos.delete(id);}
     notifyParticipants(room,peer,true);
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     // Fault entries are receiver-owned, including publications owned by another peer.
@@ -86,8 +129,9 @@ export async function start(
         send(other.ws, { event: "producerClosed", data: { id: p.id } });
     }
     for (const { transport } of peer.transports.values()) transport.close();
+    reconcileAudio(room);reconcileVideo(room);
     if (!room.peers.size && !preserve) {
-      room.router.close();
+      clearInterval(room.audioTimer);room.publisherDemand.close();room.router.close();
       void worker.dump().then(() => store.call("retire", {project:room.project,session:room.session,generation:room.generation})).catch(() => {});
       rooms.delete(roomKey(peer.grant.project, peer.grant.room));
     }
@@ -274,10 +318,20 @@ export async function start(
                       },
                     ],
                   });
-                  room = { roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
+                  const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
+                  room = { videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),observer,audioSlots:new Map(),audioTimer:undefined as any,roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
+                  const currentRoom=room;
+                  observer.on('volumes',rows=>{
+                    currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());
+                    reconcileAudio(currentRoom);
+                  });
+                  // Consume level windows immediately. An independent selection clock adds
+                  // a phase wait both before and after the challenger hold. The sweep
+                  // remains necessary to expire silent sources without level events.
+                  currentRoom.audioTimer=setInterval(()=>reconcileAudio(currentRoom),200);currentRoom.audioTimer.unref();
                   try { await ownerLease(room); }
                   catch (e) {
-                    router.close();
+                    clearInterval(room.audioTimer);room.publisherDemand.close();router.close();
                     room = undefined;
                     if (e instanceof AuthError && ['replacement_unavailable','fence_required'].includes(e.code)) {
                       clearTimeout(authDeadline);
@@ -300,13 +354,14 @@ export async function start(
                 await store.call("activate", {project:g.project,connection:g.connection,generation:room.generation},timing=>{scaleTiming.activate=timing;});
                 if (ws.readyState !== WebSocket.OPEN) {
                   if (!room.peers.size) {
-                    room.router.close();
+                    clearInterval(room.audioTimer);room.publisherDemand.close();room.router.close();
                     rooms.delete(key);
                   }
                   throw new Error("Socket closed");
                 }
 
                 peer = {
+                  demand:new ReceiverDemand(),demandProtocol:b.receiverDemandProtocol===1,
                   ws,
                   authority: bootMs() + (g.exp * 1000 - Date.now()) - 100,
                   grant: g,
@@ -314,7 +369,7 @@ export async function start(
                   producers: new Map(),
                   consumers: new Map(),
                 };
-                room.peers.add(peer);
+                room.peers.add(peer);reconcileAudio(room);reconcileVideo(room);
                 notifyParticipants(room,peer);
                 readRoster=rosterReader(room.roster,g.connection);
                 clearTimeout(authDeadline);
@@ -328,17 +383,13 @@ export async function start(
                 result = {
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
-                  rosterProtocol:1,
+                  rosterProtocol:1,receiverDemandProtocol:1,
                   iceServers: turnCredentials(g),
                   rtpCapabilities: room.router.rtpCapabilities,
                   producers: [...room.peers].flatMap((p) =>
                     p === peer
                       ? []
-                      : [...p.producers.values()].map((producer) => ({
-                          id: producer.id,
-                          kind: producer.kind,
-                          connection: p.grant.connection,
-                        })),
+                      : [...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)})),
                   ),
                   expires_at: g.exp,
                   actions: g.actions,
@@ -403,8 +454,8 @@ export async function start(
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     iceServers:turnCredentials(g),rtpCapabilities:room.router.rtpCapabilities,
-                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,
-                    producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].map(producer=>({id:producer.id,connection:p.grant.connection}))),
+                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,
+                    producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),
                   };
                   break;
                 }
@@ -473,16 +524,42 @@ export async function start(
                   const p = await t.transport.produce({
                     kind: b.kind,
                     rtpParameters: b.rtpParameters,
+                    appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
                   });
-                  peer.producers.set(p.id, p);
+                  peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
+                  const publicationRoom=room;
+                  p.observer.on('close',()=>{publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);});
+                  if(p.kind==='audio'){await room.observer.addProducer({producerId:p.id});reconcileAudio(room);}
                   for (const other of room.peers)
                     if (other !== peer)
                       send(other.ws, {
                         event: "producer",
-                        data: { id: p.id, kind: p.kind, connection: peer.grant.connection },
+                        data: {...describePublication(p,peer),expected:selected(room,other,p.id,p.kind)},
                       });
+                  reconcileVideo(room);
                   result = { id: p.id };
                   break;
+                }
+                case "setReceiverDemand": {
+                  requireAction("subscribe");
+                  const previousVideo=new Map([...peer.demand.requests(()=>videoDefaults(room!,peer!))].filter(r=>room!.videos.has(r.producerId)&&room!.videos.get(r.producerId)!==peer).map(r=>[r.producerId,r]));
+                  if(peer.demand.replace(b.revision,b.visible,b.pins)){
+                    for(const [id,c] of peer.consumers){
+                      if(c.kind!=='video')continue;
+                      if(!selected(room,peer,c.producerId,c.kind)){
+                        c.close();peer.consumers.delete(id);
+                        send(ws,{event:"receiverPolicy",data:{producerId:c.producerId,selected:false,revision:peer.demand.revision}});
+                      }else if(c.kind==='video'){
+                        const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer))await c.setPreferredLayers(layer);
+                      }
+                    }
+                    for(const request of peer.demand.requests(()=>videoDefaults(room!,peer!))){
+                      const owner=room.videos.get(request.producerId);
+                      if(owner&&owner!==peer&&!previousVideo.has(request.producerId))send(ws,{event:"receiverPolicy",data:{producerId:request.producerId,connection:owner.grant.connection,selected:true,revision:peer.demand.revision}});
+                    }
+                  }
+                  reconcileVideo(room);
+                  result={revision:peer.demand.revision};break;
                 }
                 case "consume": {
                   requireAction("subscribe");
@@ -502,19 +579,33 @@ export async function start(
                       "scope_mismatch",
                       "Producer unavailable in this room",
                     );
+                  if(!selected(room,peer,b.producerId,source.producers.get(b.producerId)!.kind))throw new AuthError('policy_paused','Source outside receiver demand');
                   if (
                     [...peer.consumers.values()].some(
                       (c) => c.producerId === b.producerId,
                     )
                   )
                     throw new Error("Already subscribed");
+                  if(source.producers.get(b.producerId)!.kind==='audio'&&[...peer.consumers.values()].filter(c=>c.kind==='audio').length>=3){
+                    const warm=[...peer.consumers.values()].find(c=>c.kind==='audio'&&!selected(room!,peer!,c.producerId,'audio'));
+                    if(!warm)throw new AuthError('policy_paused','No audio slot available');
+                    warm.close();peer.consumers.delete(warm.id);send(ws,{event:'receiverEvicted',data:{producerId:warm.producerId}});
+                  }
                   const c = await t.transport.consume({
                     producerId: b.producerId,
                     rtpCapabilities: b.rtpCapabilities,
                     paused: true,
                     appData: {transportId:t.transport.id},
                   });
+                  try{
+                    if(c.kind==='video'){const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);}
+                    if(c.closed||t.transport.closed||!room.peers.has(peer)||!room.peers.has(source)||!source.producers.has(b.producerId)||source.producers.get(b.producerId)!.closed)throw new AuthError('scope_mismatch','Subscription obsolete');
+                    if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed');
+                  }catch(error){c.close();throw error;}
                   peer.consumers.set(c.id, c);
+                  const receiver=peer;
+                  c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});
+                  c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
                   c.on("producerclose", () => {
                     peer!.consumers.delete(c.id);
                     send(ws, {
@@ -535,6 +626,7 @@ export async function start(
                   if(!options.testFaults || !options.port)throw new Error("Unknown method");
                   const c=peer.consumers.get(b.consumerId);
                   if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
+                  c.appData.testPaused=true;
                   if(b.permanent)testBlackholes.set(peer.grant.connection+":"+c.producerId,b.permanent==="transport"?String(c.appData.transportId):true);
                   await c.pause();break;
                 }
@@ -555,8 +647,8 @@ export async function start(
                   };
                   const visible=[...room.peers].filter(p=>p===peer||peer!.grant.actions.includes("subscribe"));
                   result={observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,udp:await udp(),
-                    producers:await Promise.all(visible.flatMap(p=>[...p.producers.values()].map(async producer=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,paused:producer.paused,stats:await counters(producer)}))).slice(0,32)),
-                    consumers:await Promise.all([...peer.consumers.values()].slice(0,32).map(async c=>({id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused,stats:await counters(c)}))),
+                    producers:await Promise.all(visible.flatMap(p=>[...p.producers.values()].filter(producer=>p===peer||selected(room!,peer!,producer.id,producer.kind)).map(async producer=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,expected:selected(room!,peer!,producer.id,producer.kind),paused:producer.paused,stats:await counters(producer)}))).slice(0,128)),
+                    consumers:await Promise.all([...peer.consumers.values()].slice(0,128).map(async c=>({id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused,stats:await counters(c)}))),
                     transports:[...peer.transports.values()].map(t=>({id:t.transport.id,direction:t.direction,ice:t.transport.iceState,dtls:t.transport.dtlsState})),
                   };
                   break;
@@ -565,7 +657,7 @@ export async function start(
                   result = {
                     transports:[...peer.transports].map(([id,t])=>({id,direction:t.direction})),
                     producers:[...peer.producers.values()].map(p=>({id:p.id,kind:p.kind})),
-                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused})),
+                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused,closed:c.closed,preferredLayers:c.preferredLayers,currentLayers:c.currentLayers})),
                   };
                   break;
                 case "closeConsumer": {
@@ -581,8 +673,10 @@ export async function start(
                   const c = peer.consumers.get(b.consumerId);
                   if (!c)
                     throw new AuthError("scope_mismatch", "Unknown consumer");
+                  if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
                   const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
                   if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
+                  c.appData.ready=true;
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
                   break;
                 }
@@ -591,7 +685,7 @@ export async function start(
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
                   p.close();
-                  peer.producers.delete(p.id);
+                  peer.producers.delete(p.id);room.audio.remove(p.id);room.publisherDemand.remove(p.id);reconcileAudio(room);reconcileVideo(room);
                   for (const other of room.peers)
                     if (other !== peer)
                       send(other.ws, {
@@ -647,8 +741,8 @@ export async function start(
       await meter.close();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
-      for (const room of rooms.values())
-        for (const p of room.peers) clearTimeout(p.timer);
+      for (const room of rooms.values()){clearInterval(room.audioTimer);room.publisherDemand.close();
+        for (const p of room.peers) clearTimeout(p.timer);}
       worker.close();
       for (const room of rooms.values()) await store.call("retire",{project:room.project,session:room.session,generation:room.generation}).catch(() => {});
       await new Promise<void>((r) => server.close(() => r()));

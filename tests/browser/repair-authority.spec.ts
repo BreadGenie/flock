@@ -77,5 +77,5 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
     for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(2);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expectMediaProgress(r,v);}}
   }
   console.log('renewal during held source repair, restored ms',Date.now()-start);
- }catch(error){console.log('FAULT ERROR',String(error));console.log(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await context.close();}
+ }catch(error){console.log('FAULT ERROR',String(error));console.log('RECEIVER_INVENTORY_ON_FAILURE',JSON.stringify(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())));console.log(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await context.close();}
 });
