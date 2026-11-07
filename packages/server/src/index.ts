@@ -31,8 +31,8 @@ export async function start(
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
-  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1000)
-    throw new Error("testParticipantLimit must be an integer from 2 to 1000");
+  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1004)
+    throw new Error("testParticipantLimit must be an integer from 2 to 1004");
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
@@ -231,6 +231,7 @@ export async function start(
                   "unsupported_protocol",
                   "Only protocol 1 is supported",
                 );
+              const admissionStarted=performance.now();
               const admissionKey=roomKey(String(b.project),String(b.room));
               const reserved=reservations.get(admissionKey)??0;
               const available=participantLimit-(rooms.get(admissionKey)?.peers.size??0);
@@ -240,6 +241,7 @@ export async function start(
               reservations.set(admissionKey,reserved+1);
               let consumed:Grant|undefined;
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
+                if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
                 const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() });
                 consumed=g;
                 const key = roomKey(g.project, g.room);
@@ -371,7 +373,8 @@ export async function start(
                 case "rosterDeltas": result=room.roster.deltas(b.cursor,Math.max(1,Math.min(64,Number.isSafeInteger(b.limit)?b.limit:64)));break;
                 case "renew": {
                   const before = bootMs();
-                  const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
+                  if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
+                const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
                   if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
                   if (JSON.stringify([...g.actions].sort()) !== JSON.stringify([...peer.grant.actions].sort())) {
                     for (const p of peer.producers.values()) for (const other of room.peers)
