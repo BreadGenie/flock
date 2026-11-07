@@ -17,6 +17,15 @@ export function verifyNative() {
 }
 export async function deadlines(transport: any, authority: number, lease: number) {
   const builder = transport.channel.bufferBuilder;
-  const offset = SetDeadlinesRequest.createSetDeadlinesRequest(builder, BigInt(Math.floor(authority)), BigInt(Math.floor(lease)));
+  const offset = SetDeadlinesRequest.createSetDeadlinesRequest(builder, BigInt(Math.floor(authority)), BigInt(Math.floor(lease)), 0n, 0);
+  await transport.channel.request(fbs.Method.TRANSPORT_SET_DEADLINES, fbs.Body.Transport_SetDeadlinesRequest, offset, transport.id);
+}
+// A shared pipe's transport lease never grants a Publication authority. Each
+// representation is bounded by its origin authority and both owning executions.
+export async function pipeStreamDeadlines(transport: any, streamId: string, authority: number, sourceLease: number, destinationLease: number) {
+  const builder = transport.channel.bufferBuilder;
+  const id = builder.createString(streamId);
+  const offset = SetDeadlinesRequest.createSetDeadlinesRequest(builder,
+    BigInt(Math.floor(authority)), BigInt(Math.floor(sourceLease)), BigInt(Math.floor(destinationLease)), id);
   await transport.channel.request(fbs.Method.TRANSPORT_SET_DEADLINES, fbs.Body.Transport_SetDeadlinesRequest, offset, transport.id);
 }

@@ -22,3 +22,5 @@ artifacts/*.tgz
 !docs/scale-batch-2-artifacts/*.log
 
 !docs/scale-batch-4-artifacts/*.log
+
+!docs/scale-batch-5-artifacts/*.log
