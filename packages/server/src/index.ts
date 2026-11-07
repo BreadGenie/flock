@@ -241,7 +241,16 @@ export async function start(
               if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
               let consumed:Grant|undefined;
+              let queueExpired=false;
+              let queueTimer:NodeJS.Timeout|undefined;
+              // Only a still-queued request can expire here. Once consumption
+              // starts, preserve its unambiguous commit/activation outcome.
+              const queueDeadline=new Promise<never>((_,reject)=>{
+                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},5000);
+              });
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
+                clearTimeout(queueTimer);
+                if(queueExpired || ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
                 const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() }, timing=>{scaleTiming.consume=timing;});
@@ -343,7 +352,7 @@ export async function start(
                 if(admissions.get(admissionKey)===settled)admissions.delete(admissionKey);
               });
               admissions.set(admissionKey,settled);
-              try {await join;} catch(e) {
+              try {await Promise.race([join,queueDeadline]);} catch(e) {
                 if(consumed&&!peer) await store.call("release-connection",{project:consumed.project,connection:consumed.connection}).catch(err=>console.error("Connection release pending",err.code));
                 throw e;
               }
