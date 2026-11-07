@@ -26,5 +26,13 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   const report=JSON.parse(await receiver.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
   expect(report.recovery.filter((e:any)=>e.action==='recreate_consumer')).toHaveLength(0);
   expect((await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers).toHaveLength(3);
+  const chosen=(await sample()).find((s:any)=>s.producerId===ids[3]);
+  await Promise.all(pages.slice(0,4).map(p=>p.evaluate(()=>{(window as any).speakerGain.gain.value=0;})));
+  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.filter((c:any)=>c.paused).length,{timeout:3000}).toBe(3);
+  expect((await sample()).find((s:any)=>s.producerId===ids[3]).consumerId).toBe(chosen.consumerId);
+  await pages[3].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
+  await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[3]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>chosen.bytesReceived;},{timeout:1000,intervals:[25]}).toBe(true);
+  console.log('WARM_POOL_REUSED',chosen.consumerId);
+
  }finally{await context.close();await app.close();}
 });

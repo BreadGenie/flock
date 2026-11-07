@@ -224,7 +224,7 @@ export class Call {
     }
     if(evidence){
       for(const producer of evidence.producers){
-        if(producer.connection===evidence.connection)continue;
+        if(producer.connection===evidence.connection||this.policyPaused.has(producer.id))continue;
         if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
         const packets=producer.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
         const previous=this.serverPackets.get(producer.id);
@@ -266,7 +266,7 @@ export class Call {
       const current=new Set([...this.publications.values(),...this.consumers.values()].map(p=>p.id));
       for(const id of this.healthPaths.keys())if(!current.has(id))this.healthPaths.delete(id);
       const known=new Set<string>(evidence.producers.map((p:any)=>p.id));
-      for(const [id,c] of inventoryConsumers)if(!known.has(id)&&this.consumers.get(id)===c){
+      for(const [id,c] of inventoryConsumers)if(!known.has(id)&&!this.policyPaused.has(id)&&this.consumers.get(id)===c){
         this.consumers.delete(id);c.close();this.onTrackClosed?.(id);
         await this.request("closeConsumer",{consumerId:c.id});
       }
@@ -330,6 +330,7 @@ export class Call {
   private publishing = new Map<Source, Promise<MediaStreamTrack>>();
   private senderDemand=new Map<string,{revision:number;layer:number}>();
   private senderDemandTail=Promise.resolve();
+  private exhaustedSubscriptions=new Set<string>();
   private policyPaused=new Set<string>();
   private demandRevision=0;
   private nextDemandRevision=0;
@@ -372,10 +373,12 @@ export class Call {
       } else if(m.event==='producerDemand'){
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
+      } else if(m.event==='receiverEvicted'){
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);c.close();this.consumers.delete(id);this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         const {producerId,selected,connection}=m.data;
-        if(selected){this.policyPaused.delete(producerId);this.seenProducers.delete(producerId);this.subscribe(producerId,connection);}
-        else {this.policyPaused.add(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}
+        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.resume();}else {this.seenProducers.delete(producerId);this.subscribe(producerId,connection);}}
+        else {this.policyPaused.add(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.pause();else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
       } else if (m.event === "producer") {
         if (!this.recv) this.buffered.push(m.data);
         else this.subscribe(m.data.id,m.data.connection);
@@ -503,7 +506,11 @@ export class Call {
         }
       }
       check();
-      await this.prepareMedia(joined, generation);
+      let budgetTimer:ReturnType<typeof setTimeout>|undefined;
+      try{
+        await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new JetbridgeError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
+      }finally{clearTimeout(budgetTimer);}
+      if(performance.now()>deadline)throw new JetbridgeError('join_budget_exceeded','Join exceeded the 3 second budget');
       this.scheduleRenewal(joined.expires_at);
 
     } catch (e) {
@@ -707,10 +714,11 @@ export class Call {
     return result;
   }
   private subscribe(id: string, connection?: string) {
+    if(this.exhaustedSubscriptions.has(id))return;
     this.seenProducers.add(id);
     const generation = this.generation, recv = this.recv, device = this.device;
     const current = () => generation === this.generation && this.recv === recv &&
-      this.state === "joined" && !this.tombstones.has(id) && !this.policyPaused.has(id);
+      this.state === "joined" && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
     this.subscriptions = this.subscriptions.then(async () => {
       if (!current() || this.consumers.has(id) || !recv || !device) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
@@ -733,7 +741,7 @@ export class Call {
           if (!current()) return;
           if(e instanceof JetbridgeError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           const terminal = e instanceof AuthorizationError;
-          if (terminal || attempt === 2) { this.onError?.(e as Error); return; }
+          if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.onError?.(e as Error); return; }
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
@@ -953,7 +961,7 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
-    this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
+    this.exhaustedSubscriptions.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.transportRepairs.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();

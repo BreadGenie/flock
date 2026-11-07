@@ -96,11 +96,12 @@ export async function start(
       room.audioSlots.set(peer.grant.connection,[...next]);
       for(const id of previous)if(!next.includes(id)){
         // Expectation changes before native closure and before any readiness continuation.
-        for(const [consumerId,c] of peer.consumers)if(c.producerId===id){c.close();peer.consumers.delete(consumerId);}
+        for(const c of peer.consumers.values())if(c.producerId===id)void c.pause().catch(()=>{if(!selected(room,peer,id,'audio'))c.close();});
         send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
       }
       for(const id of next)if(!previous.includes(id)){
         const owner=owners.get(id);
+        for(const c of peer.consumers.values())if(c.producerId===id&&c.appData.ready&&!c.appData.testPaused)void c.resume().catch(()=>{});
         send(peer.ws,{event:'receiverPolicy',data:{producerId:id,connection:owner?.grant.connection,selected:true}});
       }
     }
@@ -312,7 +313,7 @@ export async function start(
                   const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:200});
                   room = { publisherDemand:new PublisherDemand(),audio:new AudioSelection(),observer,audioSlots:new Map(),audioTimer:undefined as any,roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
                   const currentRoom=room;
-                  observer.on('volumes',rows=>currentRoom.audio.observe(rows.map(r=>({id:r.producer.id,db:r.volume})),performance.now()));
+                  observer.on('volumes',rows=>currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now()));
                   currentRoom.audioTimer=setInterval(()=>reconcileAudio(currentRoom),200);currentRoom.audioTimer.unref();
                   try { await ownerLease(room); }
                   catch (e) {
@@ -569,6 +570,9 @@ export async function start(
                     )
                   )
                     throw new Error("Already subscribed");
+                  if(source.producers.get(b.producerId)!.kind==='audio')for(const [id,warm] of peer.consumers)if(warm.kind==='audio'&&!selected(room,peer,warm.producerId,'audio')){
+                    warm.close();peer.consumers.delete(id);send(ws,{event:'receiverEvicted',data:{producerId:warm.producerId}});
+                  }
                   const c = await t.transport.consume({
                     producerId: b.producerId,
                     rtpCapabilities: b.rtpCapabilities,
@@ -599,6 +603,7 @@ export async function start(
                   if(!options.testFaults || !options.port)throw new Error("Unknown method");
                   const c=peer.consumers.get(b.consumerId);
                   if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
+                  c.appData.testPaused=true;
                   if(b.permanent)testBlackholes.set(peer.grant.connection+":"+c.producerId,b.permanent==="transport"?String(c.appData.transportId):true);
                   await c.pause();break;
                 }
@@ -648,6 +653,7 @@ export async function start(
                   if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
                   const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
                   if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
+                  c.appData.ready=true;
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
                   break;
                 }
