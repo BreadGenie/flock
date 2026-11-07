@@ -486,9 +486,10 @@ export class Call {
   async setReceiverDemand(revision:number,selection:{visible:LayerDemand[];pins?:LayerDemand[]}){
     const generation=this.generation;
     if(Number.isSafeInteger(revision))this.nextDemandRevision=Math.max(this.nextDemandRevision,revision);
-    const result=await this.request('setReceiverDemand',{revision,...selection});
+    const snapshot={visible:selection.visible.map(d=>({...d})),pins:(selection.pins??[]).map(d=>({...d}))};
+    const result=await this.request('setReceiverDemand',{revision,...snapshot});
     if(generation!==this.generation)throw new JetbridgeError('obsolete_activation','Receiver demand superseded');
-    if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.demandConfigured=true;this.visibleDemand=selection.visible.map(d=>({...d}));this.pinnedDemand=(selection.pins??[]).map(d=>({...d}));}
+    if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.demandConfigured=true;this.visibleDemand=snapshot.visible;this.pinnedDemand=snapshot.pins;}
     return result;
   }
   setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}

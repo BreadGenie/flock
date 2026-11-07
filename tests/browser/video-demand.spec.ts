@@ -20,9 +20,18 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const sample=()=>b.evaluate(async()=>(window as any).jetbridge.inboundStats());
   await expect.poll(async()=>(await sample()).some((s:any)=>s.framesDecoded>0)).toBe(true);
   const id=(await sample())[0].producerId;
+  const retainedLayer=await b.evaluate(async(id)=>{
+    const visible=[{producerId:id,spatialLayer:0,temporalLayer:2}];
+    const pending=(window as any).jetbridge.setReceiverDemand(1,{visible});
+    visible[0].spatialLayer=2;await pending;
+    await (window as any).jetbridge.setPins([]);
+    return (await (window as any).jetbridge.mediaInventory()).consumers.find((c:any)=>c.producerId===id).preferredLayers.spatialLayer;
+  },id);
+  expect(retainedLayer).toBe(0);
+
   const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters)=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid})));
   expect(await encodings()).toHaveLength(3);
-  const began=Date.now();await b.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
+  const began=Date.now();await b.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(3,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.length).toBe(0);
   await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length,{timeout:5000}).toBe(1);
   const downshiftObservedMs=Date.now()-began;
