@@ -1,7 +1,7 @@
 import {udpBuffer,udpObservation} from './udp.js';
 import type {types} from 'mediasoup';
 import type {ExecutionShard} from './execution.js';
-import {bootMs,deadlines,streamDeadlines} from './authority/native.js';
+import {bootMs,deadlines,streamDeadlines,deadlineBatch} from './authority/native.js';
 export type Origin={shard:ExecutionShard;producer:types.Producer;authority:()=>number};
 type Pair={source:types.PipeTransport;destination:types.PipeTransport;entries:number;from:ExecutionShard;to:ExecutionShard};
 type Entry={origin:Origin;destination:ExecutionShard;references:Set<string>;ready:Promise<void>;pair?:Pair;consumer?:types.Consumer;producer?:types.Producer;closed:boolean;detachOrigin?:()=>void};
@@ -76,7 +76,7 @@ export class RoomPipes{
  }
  async refresh(){
   const pairs=await Promise.all([...this.pairs.values()]);await Promise.all(pairs.map(p=>this.armPair(p)));
-  for(const entry of [...this.entries.values()]){await entry.ready;if(!entry.closed)await this.arm(entry);}
+  await deadlineBatch([...this.entries.values()].map(entry=>async()=>{await entry.ready;if(!entry.closed)await this.arm(entry);}),32);
  }
  async workers(){
   const rows=new Map<number,{transports:number;consumers:number;producers:number;references:number;sockets:any[]}>();

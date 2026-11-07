@@ -27,8 +27,8 @@ export class ExecutionPool{
  private failures=new Set<Promise<void>>();
  private stopped=new Set<string>();
  private shards=new Map<string,Promise<ExecutionShard>>();
- private constructor(private store:Store,private options:{base:number;count?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){}
- static async create(store:Store,options:{base:number;count?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){
+ private constructor(private store:Store,private options:{base:number;count?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){}
+ static async create(store:Store,options:{base:number;count?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){
   const pool=new ExecutionPool(store,options);
   const count=options.count??Math.max(1,availableParallelism()-1);
   const ports=workerPortPlan(options.base,count,!options.fixture);
@@ -102,7 +102,7 @@ export class ExecutionPool{
  async renew(shard:ExecutionShard){
   const before=bootMs();
   await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:'local',worker_id:String(shard.worker.pid),shard_id:shard.id,cohort_id:this.cohort,execution_protocol:2});
-  shard.lease=before+60000-100;
+  shard.lease=before+(this.options.nativeLeaseMs??60000)-100;
  }
  async retire(shard:ExecutionShard){
   const key=JSON.stringify([shard.project,shard.session,shard.index]);

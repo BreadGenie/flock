@@ -2,11 +2,13 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 root=docs/scale-batch-5-artifacts
+prefix=${GRID_PREFIX:-grid}
+[[ "$prefix" =~ ^[a-zA-Z0-9-]+$ ]] || exit 1
 sha=$(git rev-parse HEAD)
 quiet(){
  local tag=$1
  for attempt in {1..24};do
-  ./scripts/scale-evidence.sh "$root/quiet-$tag-$attempt.log" python3 scripts/scale-quiet.py
+  ./scripts/scale-evidence.sh "$root/quiet-$prefix-$tag-$attempt.log" python3 scripts/scale-quiet.py
   local status=$?
   [[ $status != 0 ]] || return 0
   sleep 5
@@ -16,7 +18,7 @@ quiet(){
 for workers in 1 2 4;do
  for receivers in 250 500 1000;do
   [[ $(git rev-parse HEAD) == "$sha" ]] || exit 1
-  log="$root/grid-w$workers-p3-n$receivers.log"
+  log="$root/$prefix-w$workers-p3-n$receivers.log"
   [[ ! -e "$log" && ! -e "$log.gz" ]] || { echo "Refusing to overwrite $log";exit 1; }
   quiet "w$workers-n$receivers" || exit 1
   ./scripts/scale-evidence.sh "$log" env JETBRIDGE_WORKERS="$workers" N="$receivers" PUBLISHERS=3 REMOTE_PUBLISHERS=1 LOCAL_PUBLISHERS=2 BURST=20 PROBE_QUIET_MEET=1 PROBE_WORKER_RSS_KIB=524288 PROBE_DEADLINE_SECONDS=600 PROBE_REMOTE_CLEANUP=1 PROBE_WORKER_HEALTH_URL=http://127.0.0.1:7899/health python3 scripts/scale-admission.py ./scripts/scale-batch-5-row.sh

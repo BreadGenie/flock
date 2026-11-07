@@ -17,7 +17,7 @@ import {
   type Grant,
 } from "./auth.js";
 import { turnCredentials } from "./turn.js";
-import { bootMs, deadlines, streamDeadlines, verifyNative } from "./authority/native.js";
+import { bootMs, deadlines, streamDeadlines, deadlineBatch, verifyNative } from "./authority/native.js";
 import { metering } from "./metering/gateway.js";
 type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
@@ -35,12 +35,13 @@ type Peer = {
 };
 type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; peers: Set<Peer>; session: string; project: string };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; testNativeLeaseMs?:number } = {},
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
   if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1004)
     throw new Error("testParticipantLimit must be an integer from 2 to 1004");
+  if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
@@ -50,7 +51,7 @@ export async function start(
   const store = openStore();
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const rooms = new Map<string, Room>();
-  const pool=await ExecutionPool.create(store,{base:rtcPort,count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,onFailure:async shards=>{
+  const pool=await ExecutionPool.create(store,{base:rtcPort,count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onFailure:async shards=>{
     for(const room of [...rooms.values()])for(const shard of shards)if(room.shards.has(shard)){
       room.shards.delete(shard);
       for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room);peer.ws.close(1012,'worker_replaced');}
@@ -138,15 +139,37 @@ export async function start(
   };
   async function ownerLease(room:Room,shard:ExecutionShard){
     await pool.renew(shard);
-    for(const p of room.peers)if(p.shard===shard)for(const {transport} of p.transports.values())await deadlines(transport,p.authority,shard.lease);
+    const updates:Array<()=>Promise<void>>=[];
+    for(const p of [...room.peers])if(p.shard===shard)for(const {transport} of [...p.transports.values()])updates.push(async()=>{
+      if(transport.closed||!room.peers.has(p))return;
+      try{await deadlines(transport,p.authority,shard.lease);}catch(error){
+        if(transport.closed||!room.peers.has(p))return;
+        if(String(error).includes('jetbridge_deadline_expired')){expire(p,room,'lease_expired');return;}
+        throw error;
+      }
+    });
+    await deadlineBatch(updates);
   }
   async function refreshOrigins(room:Room){
     await room.pipes.refresh();
-    for(const receiver of room.peers)for(const c of receiver.consumers.values()){
+    const updates:Array<()=>Promise<void>>=[];
+    for(const receiver of [...room.peers])for(const c of [...receiver.consumers.values()]){
       const origin=c.appData.origin as Peer|undefined;
       const t=receiver.transports.get(String(c.appData.transportId));
-      if(origin&&t&&!c.closed)await streamDeadlines(t.transport,c.id,origin.authority,origin.shard.lease,receiver.shard.lease);
+      if(origin&&t)updates.push(async()=>{
+        if(c.closed||t.transport.closed||!room.peers.has(origin)||!room.peers.has(receiver))return;
+        try{await streamDeadlines(t.transport,c.id,origin.authority,origin.shard.lease,receiver.shard.lease);}catch(error){
+          if(c.closed||t.transport.closed||!room.peers.has(origin)||!room.peers.has(receiver))return;
+          if(String(error).includes('jetbridge_deadline_expired')){
+            c.close();send(receiver.ws,{event:'receiverEvicted',data:{producerId:c.producerId}});
+            if(selected(room,receiver,c.producerId,c.kind))send(receiver.ws,{event:'receiverPolicy',data:{producerId:c.producerId,connection:origin.grant.connection,selected:true}});
+            return;
+          }
+          throw error;
+        }
+      });
     }
+    await deadlineBatch(updates);
   }
   let workerSnapshot:{at:number;rows:any[]}|undefined,workerSnapshotFlight:Promise<any[]>|undefined;
   async function workerObservations(){
