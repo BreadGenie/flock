@@ -412,8 +412,8 @@ export class Call {
       } else if(m.event==='receiverPolicy'){
         const {producerId,selected,connection}=m.data;
         this.policySelection.set(producerId,selected);
-        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.resume();}else {this.seenProducers.delete(producerId);this.queuePublication({id:producerId,connection,expected:true});}}
-        else {this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.pause();else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
+        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.track.enabled=true;}else {this.seenProducers.delete(producerId);this.queuePublication({id:producerId,connection,expected:true});}}
+        else {this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.track.enabled=false;else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
         this.queuePublication(m.data);
