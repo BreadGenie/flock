@@ -19,9 +19,9 @@ Run the relevant tests before claiming work is done, and report actual results.
 
 ## Git
 
-Local repo, no remote. Work on a branch, commit in logical steps, don't push. End commit messages with:
+Work on a branch and commit in logical steps. Don't push: `main` is published to GitHub only as a filtered snapshot by the maintainer.
 
-    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Never add AI co-authorship or attribution to commits, PRs or code: no `Co-Authored-By: Claude …` (or other AI) trailer and no "Generated with" lines.
 
 ## Agent skills
 
