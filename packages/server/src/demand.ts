@@ -1,0 +1,36 @@
+import {AuthError} from './auth.js';
+export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
+/** Complete receiver intent. Publication IDs are activation identities, never authority. */
+export class ReceiverDemand {
+  revision=0;
+  private video?:Map<string,LayerDemand>;
+  replace(revision:number,visible:LayerDemand[],pins:LayerDemand[]=[]){
+    if(!Number.isSafeInteger(revision)||revision<1)throw new AuthError('invalid_demand','Positive revision required');
+    if(revision<=this.revision)return false;
+    if(!Array.isArray(visible)||visible.length>25||!Array.isArray(pins)||pins.length>49)throw new AuthError('invalid_demand','Visible limit 25, pin limit 49');
+    const next=new Map<string,LayerDemand>();
+    for(const d of [...visible,...pins]){
+      if(!d||typeof d.producerId!=='string'||!Number.isInteger(d.spatialLayer)||d.spatialLayer<0||d.spatialLayer>2||!Number.isInteger(d.temporalLayer)||d.temporalLayer<0||d.temporalLayer>2)throw new AuthError('invalid_demand','Invalid layer');
+      const old=next.get(d.producerId);
+      next.set(d.producerId,{...d,spatialLayer:Math.max(old?.spatialLayer??0,d.spatialLayer),temporalLayer:Math.max(old?.temporalLayer??0,d.temporalLayer)});
+    }
+    this.video=next;this.revision=revision;return true;
+  }
+  layer(id:string){return this.video?.get(id);}
+  allows(id:string,kind:string,defaults:string[]){return kind==='audio'||(this.video?this.video.has(id):defaults.slice(0,25).includes(id));}
+}
+/** Maximum requested layers, with immediate upshift and a cancellable downshift. */
+export class PublisherDemand {
+  private sources=new Map<string,{layer:number;revision:number;timer?:NodeJS.Timeout;target:number}>();
+  update(id:string,layer:number,emit:(revision:number,layer:number)=>void){
+    let state=this.sources.get(id);
+    if(!state){state={layer:2,revision:0,target:2};this.sources.set(id,state);emit(++state.revision,2);}
+    if(state.target===layer)return;
+    state.target=layer;clearTimeout(state.timer);
+    const current=state;
+    const apply=()=>{if(this.sources.get(id)!==current)return;current.layer=layer;emit(++current.revision,layer);};
+    if(layer>=state.layer)apply();else{state.timer=setTimeout(apply,3000);state.timer.unref();}
+  }
+  remove(id:string){clearTimeout(this.sources.get(id)?.timer);this.sources.delete(id);}
+  close(){for(const id of this.sources.keys())this.remove(id);}
+}

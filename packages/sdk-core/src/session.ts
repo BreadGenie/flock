@@ -30,6 +30,8 @@ export type SessionCall = Pick<
   | "onTrackClosed"
   | "onParticipants"
   | "restartIce"
+  | "setReceiverDemand"
+  | "setPins"
   | "inboundStats"
 >;
 /** Inert, exclusive owner of one Call. All browser work requires an explicit action. */
@@ -103,6 +105,8 @@ export class MeetingSession {
       throw e;
     }
   }
+  setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.call.setReceiverDemand(...args));}
+  setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.call.setPins(...args));}
   async join(url: string, grant: Parameters<Call["join"]>[0]) {
     if (
       this.busy ||

@@ -1,3 +1,5 @@
+import {AudioSelection} from "./selection.js";
+import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {Roster,rosterReader} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
 import { randomUUID } from "node:crypto";
@@ -17,6 +19,7 @@ import { bootMs, deadlines, verifyNative } from "./authority/native.js";
 import { metering } from "./metering/gateway.js";
 type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
+  demand: ReceiverDemand;
   ws: WebSocket;
   grant: Grant;
   transports: Map<string, { transport: Transport; direction: string }>;
@@ -25,7 +28,7 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { roster: Roster; router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
+type Room = { publisherDemand:PublisherDemand; audio:AudioSelection; observer:mediasoup.types.AudioLevelObserver; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean } = {},
 ) {
@@ -73,8 +76,39 @@ export async function start(
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
     for(const other of room.peers)send(other.ws,{event:"rosterDelta",data});
   };
+  const videoDefaults=(room:Room,peer:Peer)=>[...room.peers].filter(p=>p!==peer).flatMap(p=>[...p.producers.values()].filter(p=>p.kind==='video').map(p=>p.id));
+  const selected=(room:Room,peer:Peer,id:string,kind:string)=>kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):peer.demand.allows(id,kind,videoDefaults(room,peer));
+  function reconcileVideo(room:Room){
+    for(const owner of room.peers)for(const producer of owner.producers.values())if(producer.kind==='video'){
+      let maximum=0;
+      for(const receiver of room.peers)if(receiver!==owner&&receiver.grant.actions.includes('subscribe')&&selected(room,receiver,producer.id,'video'))maximum=Math.max(maximum,receiver.demand.layer(producer.id)?.spatialLayer??2);
+      room.publisherDemand.update(producer.id,maximum,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:producer.id,revision,spatialLayer}}));
+    }
+  }
+  function reconcileAudio(room:Room){
+    const owners=new Map<string,Peer>();
+    for(const p of room.peers)for(const producer of p.producers.values())if(producer.kind==='audio'&&!producer.closed&&!producer.paused)owners.set(producer.id,p);
+    const now=performance.now(),ranked=room.audio.rank([...owners.keys()],now).slice(0,4);
+    for(const peer of room.peers){
+      const previous=room.audioSlots.get(peer.grant.connection)??[];
+      const candidates=[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer);
+      const next=room.audio.select(peer.grant.connection,candidates,performance.now());
+      room.audioSlots.set(peer.grant.connection,[...next]);
+      for(const id of previous)if(!next.includes(id)){
+        // Expectation changes before native closure and before any readiness continuation.
+        for(const [consumerId,c] of peer.consumers)if(c.producerId===id){c.close();peer.consumers.delete(consumerId);}
+        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,selected:false}});
+      }
+      for(const id of next)if(!previous.includes(id)){
+        const owner=owners.get(id);
+        send(peer.ws,{event:'receiverPolicy',data:{producerId:id,connection:owner?.grant.connection,selected:true}});
+      }
+    }
+  }
   function cleanup(peer: Peer, room: Room, preserve = false) {
     if (!room.peers.delete(peer)) return;
+    room.audio.forget(peer.grant.connection);room.audioSlots.delete(peer.grant.connection);
+    for(const id of peer.producers.keys()){room.audio.remove(id);room.publisherDemand.remove(id);}
     notifyParticipants(room,peer,true);
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     // Fault entries are receiver-owned, including publications owned by another peer.
@@ -86,8 +120,9 @@ export async function start(
         send(other.ws, { event: "producerClosed", data: { id: p.id } });
     }
     for (const { transport } of peer.transports.values()) transport.close();
+    reconcileAudio(room);reconcileVideo(room);
     if (!room.peers.size && !preserve) {
-      room.router.close();
+      clearInterval(room.audioTimer);room.publisherDemand.close();room.router.close();
       void worker.dump().then(() => store.call("retire", {project:room.project,session:room.session,generation:room.generation})).catch(() => {});
       rooms.delete(roomKey(peer.grant.project, peer.grant.room));
     }
@@ -274,10 +309,14 @@ export async function start(
                       },
                     ],
                   });
-                  room = { roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
+                  const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:200});
+                  room = { publisherDemand:new PublisherDemand(),audio:new AudioSelection(),observer,audioSlots:new Map(),audioTimer:undefined as any,roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
+                  const currentRoom=room;
+                  observer.on('volumes',rows=>currentRoom.audio.observe(rows.map(r=>({id:r.producer.id,db:r.volume})),performance.now()));
+                  currentRoom.audioTimer=setInterval(()=>reconcileAudio(currentRoom),200);currentRoom.audioTimer.unref();
                   try { await ownerLease(room); }
                   catch (e) {
-                    router.close();
+                    clearInterval(room.audioTimer);room.publisherDemand.close();router.close();
                     room = undefined;
                     if (e instanceof AuthError && ['replacement_unavailable','fence_required'].includes(e.code)) {
                       clearTimeout(authDeadline);
@@ -300,13 +339,14 @@ export async function start(
                 await store.call("activate", {project:g.project,connection:g.connection,generation:room.generation},timing=>{scaleTiming.activate=timing;});
                 if (ws.readyState !== WebSocket.OPEN) {
                   if (!room.peers.size) {
-                    room.router.close();
+                    clearInterval(room.audioTimer);room.publisherDemand.close();room.router.close();
                     rooms.delete(key);
                   }
                   throw new Error("Socket closed");
                 }
 
                 peer = {
+                  demand:new ReceiverDemand(),
                   ws,
                   authority: bootMs() + (g.exp * 1000 - Date.now()) - 100,
                   grant: g,
@@ -314,7 +354,7 @@ export async function start(
                   producers: new Map(),
                   consumers: new Map(),
                 };
-                room.peers.add(peer);
+                room.peers.add(peer);reconcileAudio(room);reconcileVideo(room);
                 notifyParticipants(room,peer);
                 readRoster=rosterReader(room.roster,g.connection);
                 clearTimeout(authDeadline);
@@ -475,14 +515,32 @@ export async function start(
                     rtpParameters: b.rtpParameters,
                   });
                   peer.producers.set(p.id, p);
+                  if(p.kind==='audio'){await room.observer.addProducer({producerId:p.id});reconcileAudio(room);}
                   for (const other of room.peers)
                     if (other !== peer)
                       send(other.ws, {
                         event: "producer",
                         data: { id: p.id, kind: p.kind, connection: peer.grant.connection },
                       });
+                  reconcileVideo(room);
                   result = { id: p.id };
                   break;
+                }
+                case "setReceiverDemand": {
+                  requireAction("subscribe");
+                  if(peer.demand.replace(b.revision,b.visible,b.pins)){
+                    for(const [id,c] of peer.consumers){
+                      if(!selected(room,peer,c.producerId,c.kind)){
+                        c.close();peer.consumers.delete(id);
+                        send(ws,{event:"receiverPolicy",data:{producerId:c.producerId,selected:false,revision:peer.demand.revision}});
+                      }else if(c.kind==='video'){
+                        const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);
+                      }
+                    }
+                    for(const p of room.peers)if(p!==peer)for(const producer of p.producers.values())if(selected(room,peer,producer.id,producer.kind))send(ws,{event:"receiverPolicy",data:{producerId:producer.id,connection:p.grant.connection,selected:true,revision:peer.demand.revision}});
+                  }
+                  reconcileVideo(room);
+                  result={revision:peer.demand.revision};break;
                 }
                 case "consume": {
                   requireAction("subscribe");
@@ -502,6 +560,7 @@ export async function start(
                       "scope_mismatch",
                       "Producer unavailable in this room",
                     );
+                  if(!selected(room,peer,b.producerId,source.producers.get(b.producerId)!.kind))throw new AuthError('policy_paused','Source outside receiver demand');
                   if (
                     [...peer.consumers.values()].some(
                       (c) => c.producerId === b.producerId,
@@ -514,7 +573,10 @@ export async function start(
                     paused: true,
                     appData: {transportId:t.transport.id},
                   });
+                  if(c.kind==='video'){const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);}
+                  if(!selected(room,peer,c.producerId,c.kind)){c.close();throw new AuthError('policy_paused','Demand changed');}
                   peer.consumers.set(c.id, c);
+                  c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
                   c.on("producerclose", () => {
                     peer!.consumers.delete(c.id);
                     send(ws, {
@@ -555,7 +617,7 @@ export async function start(
                   };
                   const visible=[...room.peers].filter(p=>p===peer||peer!.grant.actions.includes("subscribe"));
                   result={observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,udp:await udp(),
-                    producers:await Promise.all(visible.flatMap(p=>[...p.producers.values()].map(async producer=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,paused:producer.paused,stats:await counters(producer)}))).slice(0,32)),
+                    producers:await Promise.all(visible.flatMap(p=>[...p.producers.values()].map(async producer=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,expected:selected(room!,peer!,producer.id,producer.kind),paused:producer.paused,stats:await counters(producer)}))).slice(0,32)),
                     consumers:await Promise.all([...peer.consumers.values()].slice(0,32).map(async c=>({id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused,stats:await counters(c)}))),
                     transports:[...peer.transports.values()].map(t=>({id:t.transport.id,direction:t.direction,ice:t.transport.iceState,dtls:t.transport.dtlsState})),
                   };
@@ -565,7 +627,7 @@ export async function start(
                   result = {
                     transports:[...peer.transports].map(([id,t])=>({id,direction:t.direction})),
                     producers:[...peer.producers.values()].map(p=>({id:p.id,kind:p.kind})),
-                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused})),
+                    consumers:[...peer.consumers.values()].map(c=>({id:c.id,producerId:c.producerId,paused:c.paused,preferredLayers:c.preferredLayers,currentLayers:c.currentLayers})),
                   };
                   break;
                 case "closeConsumer": {
@@ -581,6 +643,7 @@ export async function start(
                   const c = peer.consumers.get(b.consumerId);
                   if (!c)
                     throw new AuthError("scope_mismatch", "Unknown consumer");
+                  if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
                   const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
                   if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
@@ -591,7 +654,7 @@ export async function start(
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
                   p.close();
-                  peer.producers.delete(p.id);
+                  peer.producers.delete(p.id);room.audio.remove(p.id);room.publisherDemand.remove(p.id);reconcileAudio(room);reconcileVideo(room);
                   for (const other of room.peers)
                     if (other !== peer)
                       send(other.ws, {
@@ -647,8 +710,8 @@ export async function start(
       await meter.close();
       for (const ws of wss.clients) ws.terminate();
       wss.close();
-      for (const room of rooms.values())
-        for (const p of room.peers) clearTimeout(p.timer);
+      for (const room of rooms.values()){clearInterval(room.audioTimer);room.publisherDemand.close();
+        for (const p of room.peers) clearTimeout(p.timer);}
       worker.close();
       for (const room of rooms.values()) await store.call("retire",{project:room.project,session:room.session,generation:room.generation}).catch(() => {});
       await new Promise<void>((r) => server.close(() => r()));

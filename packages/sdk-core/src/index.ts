@@ -19,6 +19,7 @@ export class JetbridgeError extends Error {
 }
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
+export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
 export type Source = "camera" | "mic" | "screen";
 // Public closure codes are stable across gateway wire method names.
 const closureCodes: Record<string,string> = {
@@ -224,6 +225,7 @@ export class Call {
     if(evidence){
       for(const producer of evidence.producers){
         if(producer.connection===evidence.connection)continue;
+        if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
         const packets=producer.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
         const previous=this.serverPackets.get(producer.id);
         if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
@@ -326,6 +328,12 @@ export class Call {
   private publications = new Map<Source, types.Producer>();
   private sourceIntents = new Map<Source, symbol>();
   private publishing = new Map<Source, Promise<MediaStreamTrack>>();
+  private senderDemand=new Map<string,{revision:number;layer:number}>();
+  private senderDemandTail=Promise.resolve();
+  private policyPaused=new Set<string>();
+  private demandRevision=0;
+  private visibleDemand:LayerDemand[]=[];
+  private pinnedDemand:LayerDemand[]=[];
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
   private buffered: { id: string; connection?: string }[] = [];
@@ -359,6 +367,13 @@ export class Call {
               : new JetbridgeError(m.error.code, m.error.message),
           );
         else p.resolve(m.result);
+      } else if(m.event==='producerDemand'){
+        const d=m.data,old=this.senderDemand.get(d.producerId);
+        if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
+      } else if(m.event==='receiverPolicy'){
+        const {producerId,selected,connection}=m.data;
+        if(selected){this.policyPaused.delete(producerId);this.seenProducers.delete(producerId);this.subscribe(producerId,connection);}
+        else {this.policyPaused.add(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}
       } else if (m.event === "producer") {
         if (!this.recv) this.buffered.push(m.data);
         else this.subscribe(m.data.id,m.data.connection);
@@ -431,7 +446,7 @@ export class Call {
       throw e;
     }
   }
-  private request(method: string, data: unknown = {}): Promise<any> {
+  private request(method: string, data: unknown = {},timeoutMs=10000): Promise<any> {
     if (this.socket?.readyState !== WebSocket.OPEN)
       return Promise.reject(
         new JetbridgeError("not_connected", "Connect first"),
@@ -441,11 +456,25 @@ export class Call {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new JetbridgeError("request_timeout", `${method} timed out`));
-      }, 10000);
+      }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.socket!.send(JSON.stringify({ id, method, data }));
     });
   }
+  private applySenderDemand(id:string){
+    const generation=this.generation;
+    this.senderDemandTail=this.senderDemandTail.then(async()=>{
+      const p=[...this.publications.values()].find(p=>p.id===id),d=this.senderDemand.get(id);
+      if(generation!==this.generation||!p||!d||p.rtpParameters.encodings?.length!==3)return;
+      try{await p.setMaxSpatialLayer(d.layer);}catch{try{await p.setMaxSpatialLayer(2);}catch{} }
+    });
+  }
+  async setReceiverDemand(revision:number,selection:{visible:LayerDemand[];pins?:LayerDemand[]}){
+    const result=await this.request('setReceiverDemand',{revision,...selection});
+    if(revision===result.revision && revision>this.demandRevision){this.demandRevision=revision;this.visibleDemand=selection.visible.map(d=>({...d}));this.pinnedDemand=(selection.pins??[]).map(d=>({...d}));}
+    return result;
+  }
+  setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.demandRevision+1,{visible:this.visibleDemand,pins});}
   async join(options: { token: string; project: string; room: string }) {
     if (this.state !== "connected")
       throw new JetbridgeError("invalid_state", "Connect before joining");
@@ -454,7 +483,20 @@ export class Call {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Join superseded");
     };
     try {
-      const joined = await this.request("join", { ...options, protocol: 1 });
+      const deadline=performance.now()+3000;
+      let joined:any,attempt=0;
+      for(;;){
+        check();
+        try{joined=await this.request("join",{...options,protocol:1},Math.max(1,deadline-performance.now()));break;}
+        catch(e){
+          if(e instanceof JetbridgeError&&e.code==='request_timeout')throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
+          if(!(e instanceof JetbridgeError)||e.code!=='room_busy')throw e;
+          const remaining=deadline-performance.now();
+          if(remaining<=0)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
+          await new Promise(r=>setTimeout(r,Math.min(remaining,Math.min(800,50*2**Math.min(attempt++,5))*(0.5+Math.random()*0.5))));
+          if(performance.now()>=deadline)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
+        }
+      }
       check();
       await this.prepareMedia(joined, generation);
       this.scheduleRenewal(joined.expires_at);
@@ -508,12 +550,12 @@ export class Call {
           }).then(() => ok(), fail);
         });
       const send = this.send;
-      send?.on("produce", ({ kind, rtpParameters }, ok, fail) => {
+      send?.on("produce", ({ kind, rtpParameters, appData }, ok, fail) => {
         if (generation !== this.generation) return fail(new Error("Obsolete transport"));
         this.request("produce", {
           transportId: send.id,
           kind,
-          rtpParameters,
+          rtpParameters,source:appData.source,
         }).then(ok, fail);
       });
       this.localConnection=joined.connection;
@@ -550,9 +592,9 @@ export class Call {
     });
     if(direction==="send"){
       this.send=t;
-      t.on("produce",({kind,rtpParameters},ok,fail)=>{
+      t.on("produce",({kind,rtpParameters,appData},ok,fail)=>{
         if(generation!==this.generation)return fail(new Error("Obsolete transport"));
-        this.request("produce",{transportId:t.id,kind,rtpParameters}).then(ok,fail);
+        this.request("produce",{transportId:t.id,kind,rtpParameters,source:appData.source}).then(ok,fail);
       });
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
     }else{
@@ -657,7 +699,7 @@ export class Call {
     this.seenProducers.add(id);
     const generation = this.generation, recv = this.recv, device = this.device;
     const current = () => generation === this.generation && this.recv === recv &&
-      this.state === "joined" && !this.tombstones.has(id);
+      this.state === "joined" && !this.tombstones.has(id) && !this.policyPaused.has(id);
     this.subscriptions = this.subscriptions.then(async () => {
       if (!current() || this.consumers.has(id) || !recv || !device) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
@@ -678,6 +720,7 @@ export class Call {
           return;
         } catch (e) {
           if (!current()) return;
+          if(e instanceof JetbridgeError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           const terminal = e instanceof AuthorizationError;
           if (terminal || attempt === 2) { this.onError?.(e as Error); return; }
         } finally {
@@ -724,9 +767,9 @@ export class Call {
     this.retained.delete(source);
     const stream = retained ? new MediaStream([retained]) :
       source === "screen"
-        ? await navigator.mediaDevices.getDisplayMedia({ video: true })
+        ? await navigator.mediaDevices.getDisplayMedia({ video: {width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:15,max:20}} })
         : await navigator.mediaDevices.getUserMedia({
-            video: source === "camera" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
+            video: source === "camera" ? ({width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30},...(deviceId?{deviceId:{exact:deviceId}}:{})}) : false,
             audio: source === "mic" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
           });
     const track = stream.getTracks()[0];
@@ -741,13 +784,15 @@ export class Call {
     await previous;
     try {
       if (!current()) throw new JetbridgeError("obsolete_capture", "Publication superseded");
-      const producer = await send.produce({ track, stopTracks:false });
+      const producer = await send.produce({ track, stopTracks:false,appData:{source},
+        ...(source==='camera'?{encodings:[{scaleResolutionDownBy:4,maxBitrate:120000},{scaleResolutionDownBy:2,maxBitrate:500000},{scaleResolutionDownBy:1,maxBitrate:1800000}]}:{}),
+      });
       if (!current()) {
         producer.close();
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
         throw new JetbridgeError("obsolete_capture", "Publication superseded");
       }
-      this.publications.set(source, producer);
+      this.publications.set(source, producer);this.applySenderDemand(producer.id);
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
         void this.unpublish(source).catch((e) => this.onError?.(e));
@@ -897,6 +942,7 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
+    this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;this.visibleDemand=[];this.pinnedDemand=[];
     ++this.generation;
     this.transportRepairs.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();

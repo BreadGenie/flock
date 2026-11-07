@@ -72,3 +72,15 @@ _Avoid_: Grant, active presence
 **Assignment Receipt**:
 An execution owner's acknowledgement of Service Enforcement for its targeted Participant Connections after an Application Moderation command.
 _Avoid_: Command acceptance, authority expiry
+
+**Visible Set**:
+The video publications a Participant Connection currently chooses to view, before personal pins.
+_Avoid_: Participant Roster, open cameras
+
+**Personal Pin**:
+A Participant Connection's explicit choice to retain a video publication in its Receiver Demand independently of its Visible Set.
+_Avoid_: Shared Stage, publication authority
+
+**Layer Demand**:
+The requested spatial and temporal quality of a video publication for a receiver.
+_Avoid_: Delivered layer, capture quality

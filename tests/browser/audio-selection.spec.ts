@@ -1,0 +1,30 @@
+import {test,expect} from '@playwright/test';
+test('louder fourth microphone replaces a selected speaker within one second without deselection repairs',async({browser})=>{
+ const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
+ const app=await start({port:7868,rtcPort:50268,testParticipantLimit:6,testFaults:true});
+ const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const context=await browser.newContext();const pages=[];
+ try{
+  const room='selection-'+Date.now();
+  for(let i=0;i<5;i++){
+   const p=await context.newPage();pages.push(p);
+   await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7868/signal'}}));
+   await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
+   await p.goto('http://127.0.0.1:7881');
+   await p.evaluate((i)=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=[.04,.08,.16,.01][i]??0;osc.connect(gain).connect(dest);osc.start();(window as any).speakerGain=gain;(window as any).speakerContext=ctx;navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream;};},i);
+   await p.locator('#room').fill(room);await p.locator('#subject').fill('speaker-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');if(i<4)await p.locator('#mic').click();
+  }
+  const receiver=pages[4];const sample=()=>receiver.evaluate(async()=>(window as any).jetbridge.inboundStats());
+  const ids=await Promise.all(pages.slice(0,4).map(p=>p.evaluate(async()=>(await (window as any).jetbridge.mediaInventory()).producers[0].id)));
+  await expect.poll(async()=>(await sample()).filter((s:any)=>s.bytesReceived>0).length).toBe(3);
+  await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3])).toBe(false);
+  console.log('SPEAKER_IDS',ids);await receiver.waitForTimeout(1000);
+  const began=Date.now();await pages[3].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
+  await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
+  console.log('SPEAKER_SWITCH_MS',Date.now()-began);
+  await receiver.waitForTimeout(5000);
+  const report=JSON.parse(await receiver.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
+  expect(report.recovery.filter((e:any)=>e.action==='recreate_consumer')).toHaveLength(0);
+  expect((await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers).toHaveLength(3);
+ }finally{await context.close();await app.close();}
+});
