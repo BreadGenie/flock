@@ -1,13 +1,14 @@
 import {Device} from 'mediasoup-client';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 window.startProbe=async({room,publisher=false,publisherSubject='publisher'})=>{
- const endpoints=[],times=[],caps=new Map();
+ const endpoints=[],times=[],caps=new Map();let capTail=Promise.resolve();
+ const applyCap=(source,d)=>{capTail=capTail.then(async()=>{if(!source.closed&&caps.get(source.id)?.revision===d.revision)await source.setMaxSpatialLayer(d.spatialLayer);}).catch(console.error);return capTail;};
  async function endpoint(subject,publish=false){
   const started=performance.now();
-  const grant=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:publish?['subscribe','publish_audio','publish_video','publish_screen']:['subscribe']})})).json();
+  const grant=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:publish?['publish_audio','publish_video','publish_screen']:['subscribe']})})).json();
   if(!grant.token)throw Error(JSON.stringify(grant));
   const ws=new WebSocket('ws://'+location.host+'/signal');let id=0;const pending=new Map();
-  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='producerDemand'){const d=m.data,old=caps.get(d.producerId);if(!old||d.revision>old.revision){caps.set(d.producerId,d);const source=endpoints.flatMap(e=>e.sources??[]).find(p=>p.id===d.producerId);if(source?.kind==='video')void source.setMaxSpatialLayer(d.spatialLayer).catch(console.error);}}if(m.id){const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}}};
+  ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.event==='producerDemand'){const d=m.data,old=caps.get(d.producerId);if(!old||d.revision>old.revision){caps.set(d.producerId,d);const source=endpoints.flatMap(e=>e.sources??[]).find(p=>p.id===d.producerId);if(source?.kind==='video')void applyCap(source,d);}}if(m.id){const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}}};
   await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
   const request=(method,data={})=>new Promise((resolve,reject)=>{const key=++id;const timer=setTimeout(()=>{pending.delete(key);reject(Error(method+' timeout'));},30000);pending.set(key,{resolve,reject,timer});ws.send(JSON.stringify({id:key,method,data}));});
   const joined=await request('join',{...grant,protocol:1});
@@ -25,11 +26,11 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher'})=>{
    endpoint.timer=setInterval(()=>{ctx.fillStyle=`hsl(${frame++%360} 80% 50%)`;ctx.fillRect(0,0,1280,720);ctx.fillStyle='white';ctx.fillRect(frame%1200,100,80,80);},1000/30);
    const video=canvas.captureStream(30).getVideoTracks()[0];
    endpoint.sources=[await transport.produce({track:destination.stream.getAudioTracks()[0]}),await transport.produce({track:video,encodings:[{rid:'q',scaleResolutionDownBy:4,maxBitrate:120000},{rid:'h',scaleResolutionDownBy:2,maxBitrate:500000},{rid:'f',scaleResolutionDownBy:1,maxBitrate:1800000}]})];
-   for(const p of endpoint.sources){const d=caps.get(p.id);if(d&&p.kind==='video')await p.setMaxSpatialLayer(d.spatialLayer);}
+   for(const p of endpoint.sources){const d=caps.get(p.id);if(d&&p.kind==='video')await applyCap(p,d);}
    endpoint.renewal=setInterval(async()=>{
     if(ws.readyState!==WebSocket.OPEN){clearInterval(endpoint.renewal);return;}
     try{
-     const fresh=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:['subscribe','publish_audio','publish_video','publish_screen']})})).json();
+     const fresh=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:['publish_audio','publish_video','publish_screen']})})).json();
      if(!fresh.token)throw Error('publisher grant renewal rejected');
      await request('renew',fresh);console.log('PUBLISHER_AUTHORITY_RENEWED',subject);
     }catch(error){console.error('PUBLISHER_AUTHORITY_RENEWAL_FAILED',String(error));}
