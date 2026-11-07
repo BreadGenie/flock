@@ -25,11 +25,13 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   await receiver.waitForTimeout(300);expect(consumeAttempts.includes(ids[3])).toBe(false);
   const began=Date.now();await pages[3].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
-  console.log('SPEAKER_SWITCH_MS',Date.now()-began);
+  const switchMs=Date.now()-began;console.log('SPEAKER_SWITCH_MS',switchMs);expect(switchMs).toBeLessThan(1000);
   const quietBegan=Date.now();
   await pages[3].evaluate(async()=>{(window as any).speakerGain.gain.value=0;const s=(window as any).testSenders.find((s:RTCRtpSender)=>s.track?.kind==='audio');(window as any).detachedAudio={sender:s,track:s.track};await s.replaceTrack(null);});
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[0]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
-  console.log('QUIETER_SPEAKER_SWITCH_MS',Date.now()-quietBegan);
+  const quietSwitchMs=Date.now()-quietBegan;console.log('QUIETER_SPEAKER_SWITCH_MS',quietSwitchMs);expect(quietSwitchMs).toBeLessThan(1000);
+  // Focused distribution runs keep the same setup, switches and latency budget.
+  if(process.env.SPEAKER_TIMING_ONLY==='1')return;
   await receiver.waitForTimeout(5000);
   const report=JSON.parse(await receiver.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
   expect(report.recovery.filter((e:any)=>e.action==='recreate_consumer')).toHaveLength(0);

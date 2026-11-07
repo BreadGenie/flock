@@ -318,10 +318,16 @@ export async function start(
                       },
                     ],
                   });
-                  const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:200});
+                  const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
                   room = { videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),observer,audioSlots:new Map(),audioTimer:undefined as any,roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
                   const currentRoom=room;
-                  observer.on('volumes',rows=>currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now()));
+                  observer.on('volumes',rows=>{
+                    currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());
+                    reconcileAudio(currentRoom);
+                  });
+                  // Consume level windows immediately. An independent selection clock adds
+                  // a phase wait both before and after the challenger hold. The sweep
+                  // remains necessary to expire silent sources without level events.
                   currentRoom.audioTimer=setInterval(()=>reconcileAudio(currentRoom),200);currentRoom.audioTimer.unref();
                   try { await ownerLease(room); }
                   catch (e) {
