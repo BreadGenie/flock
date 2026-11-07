@@ -20,7 +20,7 @@ export RTC_LISTEN_IP=172.16.0.2 RTC_ANNOUNCED_IP=103.48.90.246 PROBE_BIND=0.0.0.
 # native-host explicitly accepts only loopback and the named generator.
 node_modules/.bin/tsx tests/load/native-host.ts > .dev/scale-batch-5/host.log 2>&1 &
 host=$!
-cleanup(){ status=$?;trap - EXIT;[[ -z ${publisher:-} ]] || kill "$publisher" 2>/dev/null || true;kill "$host" 2>/dev/null || true;wait || true;rm -f .dev/scale-batch-5/remote-input.tgz;cat .dev/scale-batch-5/host.log;cat .dev/scale-batch-5/publisher.log;ss -lntup | rg ':7898|:7899|:50109|:50110|:50111|:50112' || true;cat /proc/net/{dev,snmp};exit "$status"; }
+cleanup(){ status=$?;trap - EXIT;[[ -z ${publisher:-} ]] || kill "$publisher" 2>/dev/null || true;kill "$host" 2>/dev/null || true;wait || true;rm -f .dev/scale-batch-5/remote-input.tgz;cat .dev/scale-batch-5/host.log;cat .dev/scale-batch-5/publisher.log;if ss -lntup | rg ':7898|:7899|:50109|:50110|:50111|:50112';then echo OWNED_PROBE_LISTENERS_REMAIN;status=1;else echo NO_OWNED_PROBE_LISTENERS;fi;cat /proc/net/{dev,snmp};exit "$status"; }
 trap cleanup EXIT
 for i in {1..100};do if curl -fsS http://172.16.0.2:7898/room > .dev/scale-batch-5/room;then break;fi;sleep .1;done
 kill -0 "$host"
