@@ -18,7 +18,7 @@ printf 'ROW_DATA_DIR=%s\n' "$row_data"
 export RTC_LISTEN_IP=172.16.0.2 RTC_ANNOUNCED_IP=103.48.90.246 PROBE_BIND=0.0.0.0 SCALE_TRACE=1 DEBUG=mediasoup:ERROR:* PUBLISHER_URL=http://127.0.0.1:7898
 # Bind only the owned probe HTTP port; the gateway stays on loopback.
 # native-host explicitly accepts only loopback and the named generator.
-node_modules/.bin/tsx tests/load/native-host.ts > .dev/scale-batch-5/host.log 2>&1 &
+node --import tsx tests/load/native-host.ts > .dev/scale-batch-5/host.log 2>&1 &
 host=$!
 cleanup(){ status=$?;trap - EXIT;[[ -z ${publisher:-} ]] || kill "$publisher" 2>/dev/null || true;kill "$host" 2>/dev/null || true;wait || true;rm -f .dev/scale-batch-5/remote-input.tgz;cat .dev/scale-batch-5/host.log;cat .dev/scale-batch-5/publisher.log;if ss -lntup | rg ':7898|:7899|:50109|:50110|:50111|:50112';then echo OWNED_PROBE_LISTENERS_REMAIN;status=1;else echo NO_OWNED_PROBE_LISTENERS;fi;cat /proc/net/{dev,snmp};exit "$status"; }
 trap cleanup EXIT

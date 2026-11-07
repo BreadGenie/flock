@@ -15,8 +15,9 @@ quiet(){
  done
  return 1
 }
-for workers in 1 2 4;do
- for receivers in 250 500 1000;do
+for cell in ${GRID_CELLS:-1:250 1:500 1:1000 2:250 2:500 2:1000 4:250 4:500 4:1000};do
+ workers=${cell%:*};receivers=${cell#*:}
+ [[ "$workers" =~ ^(1|2|4)$ && "$receivers" =~ ^(250|500|1000)$ ]] || exit 1
   [[ $(git rev-parse HEAD) == "$sha" ]] || exit 1
   log="$root/$prefix-w$workers-p3-n$receivers.log"
   [[ ! -e "$log" && ! -e "$log.gz" ]] || { echo "Refusing to overwrite $log";exit 1; }
@@ -28,5 +29,4 @@ for workers in 1 2 4;do
   if rg -q '^RuntimeError: Admission probe exceeded pressure/deadline budget|^RuntimeError: Native worker exceeded regression RSS budget|^PUBLISHER_STARTUP_PRESSURE_STOP|^PRESSURE_STOP' "$log";then controlled=1;fi
   gzip -n "$log"
   [[ $status == 0 || $status == 2 || $controlled == 1 ]] || exit "$status"
- done
 done

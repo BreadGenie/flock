@@ -7,6 +7,7 @@ out=docs/scale-batch-5-artifacts/gate-attempt-$attempt
 [[ ! -e "$out" ]] || { echo 'Refusing to overwrite gate evidence'; exit 1; }
 mkdir -p "$out"
 sha=$(git rev-parse HEAD)
+trap 'status=$?; python3 scripts/scale-batch-5-gate-report.py "$out"; exit "$status"' EXIT
 run(){
  [[ $(git rev-parse HEAD) == "$sha" ]]
  git diff --exit-code --quiet
