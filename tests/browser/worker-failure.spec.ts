@@ -1,3 +1,4 @@
+import {observeReceiveEpochs,sampleInbound,expectMediaProgress} from './progress';
 import {test,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -6,7 +7,7 @@ test('one Worker death restores its participants within ten seconds while unaffe
  test.setTimeout(30000);
  const child=spawn(process.execPath,['tests/fixtures/sharded-host.mjs'],{env:{...process.env,TURN_SECRET_FILE:process.cwd()+'/.dev/data/turn-secret',TURN_URLS:'turn:127.0.0.1:3478?transport=udp'},stdio:['ignore','pipe','pipe']});
  let childError='';child.stderr.on('data',s=>{childError+=s;});
- const context=await browser.newContext(),pages:any[]=[];
+ const context=await browser.newContext(),pages:any[]=[];await observeReceiveEpochs(context);
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const health=async()=>await(await fetch('http://127.0.0.1:7859/health')).json();
  try{
@@ -21,7 +22,7 @@ test('one Worker death restores its participants within ten seconds while unaffe
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
    if(i<2)await page.locator('#mic').click();
   }
-  const samples=async(page:any)=>page.evaluate(async()=>(window as any).jetbridge.inboundStats());
+  const samples=async(page:any)=>sampleInbound(page);
   for(const page of pages.slice(2))await expect.poll(async()=>(await samples(page)).filter((s:any)=>s.bytesReceived>0).length,{timeout:8000}).toBe(2);
 
   const lost=(await pages[0].evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers[0].id;
@@ -32,19 +33,19 @@ test('one Worker death restores its participants within ten seconds while unaffe
   expect(Number(readFileSync(`/proc/${old.pid}/stat`,'utf8').split(') ')[1].split(' ')[1])).toBe(child.pid);
   const began=Date.now(),windows:any[]=[];
   process.kill(old.pid,'SIGKILL');
-  let previous=before.bytesReceived,recovered=false;
+  let previous=before,recovered=false;
   while(Date.now()-began<10000){
    expect(child.exitCode,childError).toBeNull();
    await pages[3].waitForTimeout(200);
    const exact=(await samples(pages[3])).find((s:any)=>s.producerId===source);
-   expect(exact?.consumerId).toBe(before.consumerId);expect(exact.bytesReceived).toBeGreaterThan(previous);previous=exact.bytesReceived;
+   expectMediaProgress(previous,exact);previous=exact;
    const current=await samples(pages[2]);
    windows.push({ms:Date.now()-began,producerId:source,consumerId:exact.consumerId,bytes:exact.bytesReceived});
    const receiver=await samples(pages[3]);
    if(current.some((s:any)=>s.producerId===source&&s.bytesReceived>0)&&receiver.some((s:any)=>s.producerId!==source&&s.producerId!==lost&&s.bytesReceived>0)&&await pages[0].locator('#status').textContent()==='joined'&&await pages[2].locator('#status').textContent()==='joined'){expect(receiver.some((s:any)=>s.producerId===lost)).toBe(false);recovered=true;break;}
   }
   expect(recovered).toBe(true);const recoveryMs=Date.now()-began;expect(recoveryMs).toBeLessThan(10000);
-  for(let i=0;i<3;i++){await pages[3].waitForTimeout(250);const exact=(await samples(pages[3])).find((s:any)=>s.producerId===source);expect(exact.consumerId).toBe(before.consumerId);expect(exact.bytesReceived).toBeGreaterThan(previous);previous=exact.bytesReceived;}
+  for(let i=0;i<3;i++){await pages[3].waitForTimeout(250);const exact=(await samples(pages[3])).find((s:any)=>s.producerId===source);expectMediaProgress(previous,exact);previous=exact;}
   const after=await health();expect(after.workers[0].pid).not.toBe(old.pid);
   console.log('WORKER_FAILURE_PROOF',JSON.stringify({recoveryMs,oldPid:old.pid,newPid:after.workers[0].pid,unaffected:windows}));
  }finally{await context.close();if(child.exitCode===null){const done=once(child,'exit');child.kill('SIGTERM');await done;}}

@@ -1,3 +1,4 @@
+import {observeReceiveEpochs,sampleInbound,expectMediaProgress} from './progress';
 import {test,expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 test('shared cross-Worker pipes follow receiver demand and preserve unrelated exact media identities',async({browser})=>{
@@ -5,7 +6,7 @@ test('shared cross-Worker pipes follow receiver demand and preserve unrelated ex
  process.env.TURN_SECRET_FILE=process.cwd()+'/.dev/data/turn-secret';process.env.TURN_URLS='turn:127.0.0.1:3478?transport=udp';
  const app=await start({port:7858,rtcPort:50172,workerCount:2,testParticipantLimit:8,testFaults:true});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
- const context=await browser.newContext(),pages:any[]=[];
+ const context=await browser.newContext(),pages:any[]=[];await observeReceiveEpochs(context);
  const health=async()=>await(await fetch('http://127.0.0.1:7858/health')).json();
  try{
   const room='sharded-'+Date.now();
@@ -18,13 +19,14 @@ test('shared cross-Worker pipes follow receiver demand and preserve unrelated ex
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
    if(i<2){await page.locator('#mic').click();await page.locator('#camera').click();}
   }
-  const samples=async(page:any)=>page.evaluate(async()=>(window as any).jetbridge.inboundStats());
+  const samples=async(page:any)=>sampleInbound(page);
   for(const page of pages.slice(2))await expect.poll(async()=>(await samples(page)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length,{timeout:8000}).toBe(4);
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:4,references:6});
   for(const page of pages.slice(2))await page.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:2,references:3});
-  const exact=(await samples(pages[3])).filter((s:any)=>s.kind==='audio');
-  const verify=async()=>{const next=await samples(pages[3]);for(const before of exact){const after=next.find((s:any)=>s.producerId===before.producerId);expect(after.consumerId).toBe(before.consumerId);expect(after.bytesReceived).toBeGreaterThan(before.bytesReceived);before.bytesReceived=after.bytesReceived;}};
+  await expect.poll(async()=>(await samples(pages[3])).filter((s:any)=>s.kind==='audio'&&s.bytesReceived>0).length).toBe(2);
+  const exact=(await samples(pages[3])).filter((s:any)=>s.kind==='audio');expect(exact).toHaveLength(2);
+  const verify=async()=>{const next=await samples(pages[3]);for(const before of exact){const after=next.find((s:any)=>s.producerId===before.producerId);expectMediaProgress(before,after);Object.assign(before,after);}};
   await pages[2].evaluate(async()=>(window as any).jetbridge.leave());
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:2,references:2});
   for(let i=0;i<3;i++){await pages[3].waitForTimeout(250);await verify();}

@@ -33,4 +33,4 @@ rg PUBLISHER_READY .dev/scale-batch-5/publisher.log
 # Upload only the executable and the pinned browser adapter for the remote publisher.
 archive=.dev/scale-batch-5/remote-input.tgz
 tar -czf "$archive" .dev/scale-batch-2/receivers node_modules/playwright node_modules/playwright-core tests/load/native-publisher.mjs tests/load/native-publisher-proxy.mjs
-ssh -F /dev/null -i ~/.ssh/runway-experiments-20261010 -o IdentitiesOnly=yes root@103.48.90.155 "SOURCE_SHA=$(git rev-parse HEAD) N=${N:-100} BURST=${BURST:-20} REMOTE_PUBLISHERS=${REMOTE_PUBLISHERS:-0} ROOM=$(cat .dev/scale-batch-5/room) bash -c $(python3 -c 'import shlex;print(shlex.quote(open("scripts/scale-batch-5-remote.sh").read()))')" < "$archive"
+ssh -F /dev/null -i ~/.ssh/runway-experiments-20261010 -o IdentitiesOnly=yes root@103.48.90.155 "SOURCE_SHA=$(git rev-parse HEAD) N=${N:-100} BURST=${BURST:-20} REMOTE_PUBLISHERS=${REMOTE_PUBLISHERS:-0} WORKLOAD_PROFILE=${WORKLOAD_PROFILE:-baseline} PUBLISHER_OFFSET=${LOCAL_PUBLISHERS:-2} ROOM=$(cat .dev/scale-batch-5/room) bash -c $(python3 -c 'import shlex;print(shlex.quote(open("scripts/scale-batch-5-remote.sh").read()))')" < "$archive"

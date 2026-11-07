@@ -148,7 +148,13 @@ export async function start(
       if(origin&&t&&!c.closed)await streamDeadlines(t.transport,c.id,origin.authority,origin.shard.lease,receiver.shard.lease);
     }
   }
+  let workerSnapshot:{at:number;rows:any[]}|undefined,workerSnapshotFlight:Promise<any[]>|undefined;
   async function workerObservations(){
+    if(workerSnapshot&&performance.now()-workerSnapshot.at<1000)return workerSnapshot.rows;
+    if(workerSnapshotFlight)return workerSnapshotFlight;
+    workerSnapshotFlight=collectWorkers().then(rows=>{workerSnapshot={at:performance.now(),rows};return rows;}).finally(()=>{workerSnapshotFlight=undefined;});return workerSnapshotFlight;
+  }
+  async function collectWorkers(){
     const rows=await pool.snapshot();
     const pipeRows=await Promise.all([...rooms.values()].map(room=>room.pipes.workers()));
     return rows.map(row=>{
