@@ -13,8 +13,7 @@ opaque cohort identity binds those shards to one coordination incarnation. A
 new cohort must wait for every prior-cohort shard bound plus the original
 five-second margin, or qualified native stop proof. Choosing an unused shard
 cannot bypass takeover fencing. Worker replacement keeps the current cohort.
- Private
-health advertises support before the gateway uses protocol 2.
+ Private health advertises support before the gateway uses protocol 2.
 
 Production defaults to available CPU cores minus one, minimum one, configurable
 with JETBRIDGE_WORKERS. This leaves a core for signaling/control on this four-core

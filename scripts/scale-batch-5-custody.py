@@ -18,7 +18,7 @@ for line in listeners.splitlines():
  cols=line.split()
  if len(cols)<5:continue
  try:port=int(cols[4].rsplit(':',1)[1])
- except ValueError:continue
+ except (ValueError,IndexError):continue
  if port in range(7850,7880) or port in (7892,7893,7898,7899) or 50090<=port<=50199 or 51000<=port<=51999:raise AssertionError('Owned probe listener remains: '+line)
 print('NO_OWNED_PROBE_LISTENERS')
 for script in ('scripts/dev.sh','scripts/central-local.sh'):
