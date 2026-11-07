@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Own and bound the entire admission probe process group, including its native Worker."""
-import json, os, signal, subprocess, time, sys
+import json, os, signal, subprocess, time, sys, threading, builtins
 from pathlib import Path
 
 def pressure():
@@ -22,8 +22,21 @@ def processes(root):
         owned |= found
     return [row for pid,row in rows.items() if pid in owned]
 
+# One writer owns stdout. Copy complete child lines while serializing samples.
+output_lock = threading.Lock()
+def print(*args, **kwargs):
+    with output_lock:
+        builtins.print(*args, **kwargs)
+def forward(stream):
+    for line in stream:
+        with output_lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
 baseline = pressure()
-child = subprocess.Popen(sys.argv[1:] or ['node_modules/.bin/tsx','tests/load/admission.ts'], start_new_session=True)
+child = subprocess.Popen(sys.argv[1:] or ['node_modules/.bin/tsx','tests/load/admission.ts'], start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+reader = threading.Thread(target=forward, args=(child.stdout,), daemon=True)
+reader.start()
 started = time.monotonic()
 try:
     while child.poll() is None:
@@ -61,3 +74,7 @@ finally:
     except subprocess.TimeoutExpired:
         os.killpg(child.pid,signal.SIGKILL)
         child.wait()
+
+    reader.join(timeout=5)
+    if reader.is_alive():
+        raise RuntimeError("Collector output did not drain")

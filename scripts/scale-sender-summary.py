@@ -2,11 +2,11 @@
 """Actual publisher encoder intervals, distinct from configured caps."""
 import json,sys
 from pathlib import Path
+from scale_records import publisher_snapshots
 for name in sys.argv[1:]:
  snapshots=[];history={}
- for line in Path(name).read_text().splitlines():
-  if not line.startswith('PUBLISHER_STATS '):continue
-  pubs=json.loads(line[len('PUBLISHER_STATS '):]);snapshot={}
+ for pubs in publisher_snapshots(Path(name).read_text()):
+  snapshot={}
   for pi,items in enumerate(pubs):
    for source in items:
     for s in source['stats']:

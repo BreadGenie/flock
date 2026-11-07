@@ -9,7 +9,7 @@ image=mcr.microsoft.com/playwright@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688
 original_nofile=$(ulimit -Sn)
 printf 'NOFILE_BEFORE=%s HARD=%s\n' "$original_nofile" "$(ulimit -Hn)"
 work=$(mktemp -d /tmp/jetbridge-batch2.XXXXXX)
-cleanup(){ status=$?;trap - EXIT;[[ -z ${monitor:-} ]] || kill "$monitor" 2>/dev/null || true;[[ -z ${client:-} ]] || kill "$client" 2>/dev/null || true;wait || true;if [[ -n "$container" ]];then docker logs "$container" || true;docker rm -f "$container" || true;fi;if [[ $owned_image == 1 ]];then docker image rm "$image" || true;fi;rm -rf "$work";ulimit -Sn "$original_nofile";printf 'NOFILE_AFTER=%s\n' "$(ulimit -Sn)";sysctl net.core.rmem_max net.core.wmem_max;docker ps -a --no-trunc;docker images -q | wc -l;ls /tmp;printf 'REMOTE_EXIT=%s\n' "$status";exit "$status"; }
+cleanup(){ status=$?;trap - EXIT;[[ -z ${client:-} ]] || kill "$client" 2>/dev/null || true;[[ -z ${monitor:-} ]] || wait "$monitor" || true;wait || true;if [[ -f "$work/receivers.jsonl" ]];then cat "$work/receivers.jsonl";fi;if [[ -f "$work/receivers.stderr" ]];then cat "$work/receivers.stderr";fi;if [[ -n "$container" ]];then docker logs "$container" || true;docker rm -f "$container" || true;fi;if [[ $owned_image == 1 ]];then docker image rm "$image" || true;fi;rm -rf "$work";ulimit -Sn "$original_nofile";printf 'NOFILE_AFTER=%s\n' "$(ulimit -Sn)";sysctl net.core.rmem_max net.core.wmem_max;docker ps -a --no-trunc;docker images -q | wc -l;ls /tmp;printf 'REMOTE_EXIT=%s\n' "$status";exit "$status"; }
 trap cleanup EXIT
 printf 'OWNED_WORK=%s\n' "$work"
 ulimit -Sn 8192
@@ -32,7 +32,7 @@ if [[ ${REMOTE_PUBLISHERS:-0} == 1 ]];then
  for i in {1..100};do if docker logs "$container" 2>&1 | grep -q PUBLISHER_READY;then break;fi;sleep .2;done
  docker logs "$container" 2>&1 | grep PUBLISHER_READY
 fi
-"$work/receivers" -url http://103.48.90.246:7898 -room "$ROOM" -n "$N" -burst "$BURST" -hold 10s &
+"$work/receivers" -url http://103.48.90.246:7898 -room "$ROOM" -n "$N" -burst "$BURST" -hold 10s > "$work/receivers.jsonl" 2> "$work/receivers.stderr" &
 client=$!
 publisher_root=0
 if [[ -n "$container" ]];then publisher_root=$(docker inspect --format '{{.State.Pid}}' "$container");fi

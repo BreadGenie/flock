@@ -2,6 +2,7 @@
 """Rates from timestamped /proc samples; CPU percent is relative to one core."""
 import json,sys,os,re
 from pathlib import Path
+from scale_records import read_records
 
 def nic(text):
  for line in text.splitlines():
@@ -40,20 +41,27 @@ def report(samples):
  return dict(ownedUdp50109DropsDelta=max(v[0] for v in owned)-min(v[0] for v in owned) if owned else None,ownedUdp50109KernelTxQueuePeakBytes=max(v[1] for v in owned) if owned else None,maxPressure={k:max(s['pressure'][k] for s in samples) for k in ('cpu','memory')},samples=len(samples),seconds=duration,peakRssKiB=rss,cpuMeanPctOneCore={k:v/duration*100 for k,v in totals.items()} if duration else {},cpuPeakPctOneCore={k:max(v) for k,v in intervals.items()},eth0PeakMbps={name:max(v[i] for v in nicrates) for i,name in enumerate(('rx','tx'))} if nicrates else None,eth0MeanMbps={name:(nic(samples[-1]['net']['dev'])[i]-nic(samples[0]['net']['dev'])[i])*8/1e6/duration for i,name in enumerate(('rx','tx'))} if duration and nic(samples[-1]['net']['dev']) else None,udpHostDelta={k:last.get(k,0)-v for k,v in first.items()})
 
 for name in sys.argv[1:]:
- local=[];remote=[]
- for line in Path(name).read_text().splitlines():
-  try:r=json.loads(line)
-  except ValueError:continue
-  if not isinstance(r,dict):continue
+ local=[];remote=[];skipped=0
+ records,recovery,_=read_records(Path(name).read_text())
+ for r in records:
   if 'probeSupervisorPid' in r:
    groups={k:[] for k in ('gateway','worker','control','database')}
    for p in r['ownedProcesses']:
     if p['comm'].startswith('mediasoup'):groups['worker'].append(dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']))
     elif p['comm']=='MainThread' and 'native-host.ts' in p.get('args','') and '.bin/tsx' not in p['args']:groups['gateway'].append(dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']))
+   roots={p['pid'] for p in r['ownedProcesses'] if p.get('args','').startswith('node tests/load/native-publisher.mjs')}
+   owned=set(roots)
+   while True:
+    children={p['pid'] for p in r['ownedProcesses'] if p['parent'] in owned}
+    if children<=owned:break
+    owned|=children
+   if owned:groups['publisher']=[dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']) for p in r['ownedProcesses'] if p['pid'] in owned]
    for key,field in (('control','controlProcesses'),('database','databaseProcesses')):
     groups[key]=[dict(pid=p['pid'],ticks=p['cpuTicks'],rssKiB=p['rssKiB']) for p in r[field]]
    local.append(dict(t=r['elapsedSeconds'],hz=os.sysconf('SC_CLK_TCK'),groups=groups,net=r['network'],pressure=r['pressure']))
   elif r.get('remoteSample'):
+   if 'VmRSS:' not in r['status']:
+    skipped+=1;continue
    stat=r['stat'].split(') ',1)[1].split();pid=int(r['stat'].split()[0]);rss=int(r['status'].split('VmRSS:')[1].split()[0])
    remote.append(dict(t=r['monotonic'],hz=r['clockTicks'],groups={'receiver':[dict(pid=pid,ticks=int(stat[11])+int(stat[12]),rssKiB=rss)],**({'publisher':r['publisherProcesses']} if r.get('publisherProcesses') else {})},net=r['network'],pressure={k:float(r['pressure'][k].split('avg10=')[1].split()[0]) for k in ('cpu','memory')}))
- print(json.dumps(dict(artifact=name,launcherClockTicks=os.sysconf('SC_CLK_TCK'),local=report(local),remote=report(remote)),sort_keys=True))
+ print(json.dumps(dict(artifact=name,logRecovery={k:v for k,v in recovery.items() if k!='goObjectSpans'},remoteSamplesWithoutRss=skipped,launcherClockTicks=os.sysconf('SC_CLK_TCK'),local=report(local),remote=report(remote)),sort_keys=True))
