@@ -6,6 +6,7 @@ globalThis.WebSocket=class extends NodeSocket{
  index=joinSends.push(0)-1;
  send(data:any,...args:any[]){if(typeof data==='string'&&JSON.parse(data).method==='join')joinSends[this.index]++;return super.send(data,...args);}
 } as any;
+async function main(){
 const base=process.env.STORM_BASE!,room=process.env.ROOM!,n=Number(process.env.N??1000);
 const calls:Call[]=[],grants:any[]=[];const started=performance.now();
 try{
@@ -20,3 +21,6 @@ try{
  if(results.some(r=>!r.joined))process.exitCode=2;
 }catch(e:any){console.log('SDK_REMOTE_FATAL',JSON.stringify({issued:grants.length,message:e.message}));process.exitCode=1;}
 finally{await Promise.all(calls.map(c=>c.leave().catch(()=>{})));}
+
+}
+void main().catch(error=>{console.error("SDK_CLIENT_FATAL",String(error));process.exitCode=1;});
