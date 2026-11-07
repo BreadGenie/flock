@@ -99,8 +99,10 @@ export async function start(
     for(const peer of room.peers){
       const previous=room.audioSlots.get(peer.grant.connection)??[];
       if(!peer.grant.actions.includes('subscribe')){room.audioSlots.delete(peer.grant.connection);room.audio.forget(peer.grant.connection);continue;}
+      const all=[...owners.keys()].filter(id=>owners.get(id)!==peer);
       const candidates=[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer);
-      const next=!peer.demandProtocol&&participantLimit===2?[...owners.keys()].filter(id=>owners.get(id)!==peer).slice(0,3):room.audio.select(peer.grant.connection,candidates,performance.now());
+      // Every open microphone fits: readiness must not wait for a level report.
+      const next=owners.size<=3?all:!peer.demandProtocol&&participantLimit===2?[...owners.keys()].filter(id=>owners.get(id)!==peer).slice(0,3):room.audio.select(peer.grant.connection,candidates,performance.now());
       room.audioSlots.set(peer.grant.connection,[...next]);
       for(const id of previous)if(!next.includes(id)){
         // Expectation changes before native closure and before any readiness continuation.
