@@ -516,6 +516,11 @@ export class Call {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Media setup superseded");
     };
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
+    if(this.actions.size===0){
+      this.localConnection=joined.connection;
+      if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants??[]);
+      check();this.change('joined');return;
+    }
       const { Device } = await import("mediasoup-client");
       check();
       this.device = new Device();
@@ -838,7 +843,7 @@ export class Call {
   /** Authoritative inventories owned by this Participant Connection. */
   mediaInventory(): Promise<{
     producers: {id:string;kind:string}[];
-    consumers: {id:string;producerId:string;paused:boolean}[];
+    consumers: {id:string;producerId:string;paused:boolean;preferredLayers?:{spatialLayer:number;temporalLayer?:number};currentLayers?:{spatialLayer:number;temporalLayer?:number}}[];
     transports: {id:string;direction:string}[];
   }> { return this.request("mediaInventory"); }
   /** Redacted JSON suitable for a user-initiated problem report. No DOM discovery. */
