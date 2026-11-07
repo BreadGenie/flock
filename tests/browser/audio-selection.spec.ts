@@ -3,12 +3,12 @@ test('louder fourth microphone replaces a selected speaker within one second wit
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
  const app=await start({port:7868,rtcPort:50268,testParticipantLimit:6,testFaults:true});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
- const context=await browser.newContext();const pages=[];const consumeAttempts:string[]=[];
+ const context=await browser.newContext();const pages=[];const consumeAttempts:string[]=[];let pauseAudio:(id:string)=>void=()=>{throw Error('No receiver socket');};
  try{
   const room='selection-'+Date.now();
   for(let i=0;i<5;i++){
    const p=await context.newPage();pages.push(p);
-   if(i===4)await p.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='consume')consumeAttempts.push(m.data.producerId);server.send(raw);});});
+   if(i===4)await p.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();pauseAudio=id=>server.send(JSON.stringify({id:999999,method:'testPauseConsumer',data:{consumerId:id}}));socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='consume')consumeAttempts.push(m.data.producerId);server.send(raw);});});
    await p.addInitScript(()=>{const w=window as any;w.testSenders=[];const add=RTCPeerConnection.prototype.addTransceiver;RTCPeerConnection.prototype.addTransceiver=function(...args){const t=add.apply(this,args);w.testSenders.push(t.sender);return t;};});
    await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7868/signal'}}));
    await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
@@ -36,6 +36,9 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   const chosen=(await sample()).find((s:any)=>s.producerId===ids[0]);
   await Promise.all(pages.slice(0,4).map(p=>p.evaluate(()=>{(window as any).speakerGain.gain.value=0;})));
   await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.filter((c:any)=>c.paused).length,{timeout:3000}).toBe(3);
+  const warmIds=(await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.map((c:any)=>c.id).sort();
+  await receiver.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
+  expect((await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.map((c:any)=>c.id).sort()).toEqual(warmIds);
   await pages[3].evaluate(async()=>{const w=window as any;w.speakerGain.gain.value=.8;await w.detachedAudio.sender.replaceTrack(w.detachedAudio.track);});
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[3]&&s.bytesReceived>0),{timeout:1000,intervals:[25]}).toBe(true);
   const pool=await receiver.evaluate(async()=>(window as any).jetbridge.mediaInventory());
@@ -46,6 +49,17 @@ test('louder fourth microphone replaces a selected speaker within one second wit
   await pages[0].evaluate(()=>{(window as any).speakerGain.gain.value=.8;});
   await expect.poll(async()=>{const c=(await sample()).find((s:any)=>s.producerId===ids[0]);return c?.consumerId===chosen.consumerId&&c.bytesReceived>frozenChosen.bytesReceived;},{timeout:1000,intervals:[25]}).toBe(true);
   console.log('WARM_POOL_REUSED',chosen.consumerId);
+  const beforeOther=(await pages[1].evaluate(async()=>(window as any).jetbridge.inboundStats())).find((s:any)=>s.producerId===ids[0]);
+  const affected=(await sample()).find((s:any)=>s.producerId===ids[0]);
+  await receiver.evaluate(()=>{const w=window as any;let revision=1;w.demandChurnErrors=[];w.demandChurn=setInterval(()=>{void w.jetbridge.setReceiverDemand(++revision,{visible:[]}).catch((e:any)=>w.demandChurnErrors.push(e.code));},250);});
+  const repairBegan=Date.now();pauseAudio(affected.consumerId);
+  await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===ids[0]&&s.consumerId!==affected.consumerId&&s.bytesReceived>0),{timeout:10000}).toBe(true);
+  await receiver.evaluate(()=>clearInterval((window as any).demandChurn));
+  expect(await receiver.evaluate(()=>(window as any).demandChurnErrors)).toEqual([]);
+  const afterOther=(await pages[1].evaluate(async()=>(window as any).jetbridge.inboundStats())).find((s:any)=>s.producerId===ids[0]);
+  expect(afterOther.consumerId).toBe(beforeOther.consumerId);expect(afterOther.bytesReceived).toBeGreaterThan(beforeOther.bytesReceived);
+  console.log('AUDIO_REPAIR_DURING_VIDEO_DEMAND_MS',Date.now()-repairBegan);
+
 
  }finally{await context.close();await app.close();}
 });

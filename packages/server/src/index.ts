@@ -536,16 +536,21 @@ export async function start(
                 }
                 case "setReceiverDemand": {
                   requireAction("subscribe");
+                  const previousVideo=new Map([...peer.demand.requests(()=>videoDefaults(room!,peer!))].filter(r=>room!.videos.has(r.producerId)&&room!.videos.get(r.producerId)!==peer).map(r=>[r.producerId,r]));
                   if(peer.demand.replace(b.revision,b.visible,b.pins)){
                     for(const [id,c] of peer.consumers){
+                      if(c.kind!=='video')continue;
                       if(!selected(room,peer,c.producerId,c.kind)){
                         c.close();peer.consumers.delete(id);
                         send(ws,{event:"receiverPolicy",data:{producerId:c.producerId,selected:false,revision:peer.demand.revision}});
                       }else if(c.kind==='video'){
-                        const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);
+                        const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer))await c.setPreferredLayers(layer);
                       }
                     }
-                    for(const p of room.peers)if(p!==peer)for(const producer of p.producers.values())if(selected(room,peer,producer.id,producer.kind))send(ws,{event:"receiverPolicy",data:{producerId:producer.id,connection:p.grant.connection,selected:true,revision:peer.demand.revision}});
+                    for(const request of peer.demand.requests(()=>videoDefaults(room!,peer!))){
+                      const owner=room.videos.get(request.producerId);
+                      if(owner&&owner!==peer&&!previousVideo.has(request.producerId))send(ws,{event:"receiverPolicy",data:{producerId:request.producerId,connection:owner.grant.connection,selected:true,revision:peer.demand.revision}});
+                    }
                   }
                   reconcileVideo(room);
                   result={revision:peer.demand.revision};break;
