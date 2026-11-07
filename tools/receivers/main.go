@@ -85,6 +85,9 @@ type resolutionProgress struct {
 }
 type health struct {
 	sync.Mutex
+	pc               *webrtc.PeerConnection
+	ConnectionState  string                         `json:"connectionState"`
+	ICEState         string                         `json:"iceState"`
 	Temporal         map[uint8]*layerProgress       `json:"temporalLayers"`
 	Resolutions      map[string]*resolutionProgress `json:"resolutions"`
 	Receiver         int                            `json:"receiver"`
@@ -260,7 +263,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			lines = append(lines, fmt.Sprintf("a=candidate:%v 1 %v %v %v %v typ host", a["foundation"], a["protocol"], str(a["priority"]), a["ip"], str(a["port"])))
 		}
 		lines = append(lines, "a=end-of-candidates")
-		h := &health{Kind: kind, Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
+		h := &health{pc: pc, Kind: kind, Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
 		hs = append(hs, h)
 		bySSRC[uint32(enc["ssrc"].(float64))] = h
 	}
@@ -388,6 +391,8 @@ func main() {
 	time.Sleep(*hold)
 	for _, h := range paths {
 		h.Lock()
+		h.ConnectionState = h.pc.ConnectionState().String()
+		h.ICEState = h.pc.ICEConnectionState().String()
 		h.HoldPackets = h.Packets - h.basePackets
 		h.HoldFrames = h.Frames - h.baseFrames
 		h.HoldFps = float64(h.HoldFrames) / time.Since(holdStart).Seconds()

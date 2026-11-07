@@ -26,5 +26,6 @@ for name in sys.argv[1:]:
   data=[j['serverTiming'][stage] for j in joins if j.get('serverTiming') and j['serverTiming'].get(stage)]
   result[stage+'Ms']=distribution([s['elapsedMs'] for s in data]);result[stage+'LockAcquisitionMs']=distribution([float(re.search(r'project_lock;dur=([\d.]+)',s['serverTiming'])[1]) for s in data if s.get('serverTiming')])
  result['media']=dict(noPackets=sum(p['packets']==0 for p in paths),noHoldProgress=sum(p.get('holdPackets',0)==0 for p in paths),sequenceDiscontinuities=sum(p['sequenceGaps'] for p in paths),videoHoldFps=distribution([p['holdFps'] for p in paths if p['kind']=='video']),videoDimensions=sorted(set(f"{p['width']}x{p['height']}" for p in paths if p['kind']=='video')),videoWithoutKeyframe=sum(p['kind']=='video' and not p['keyframes'] for p in paths))
+ if paths:result['media']['connectionStates']={state:sum(p.get('connectionState')==state for p in paths) for state in sorted(set(p.get('connectionState','unobserved') for p in paths))}
  if not paths:result['media']=None
  print(json.dumps(result,sort_keys=True))

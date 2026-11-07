@@ -21,5 +21,7 @@ run(){
 }
 run 1 100 20 grid-final-p1-n100 || exit 3
 run 1 250 20 grid-final-p1-n250 || exit 3
+run 1 500 20 grid-final-p1-n500 || exit 3
+run 1 1000 20 grid-final-p1-n1000 || exit 3
 for n in 100 250 500 1000;do run 3 "$n" 20 "grid-final-p3-n$n" || exit 3;done
 run 1 1000 100 storm-p1-n1000-b100 || exit 3
