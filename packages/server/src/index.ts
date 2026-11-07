@@ -28,7 +28,7 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { publisherDemand:PublisherDemand; audio:AudioSelection; observer:mediasoup.types.AudioLevelObserver; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
+type Room = { videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; observer:mediasoup.types.AudioLevelObserver; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; router: mediasoup.types.Router; peers: Set<Peer>; lease: number; session: string; project: string; generation: string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean } = {},
 ) {
@@ -76,13 +76,18 @@ export async function start(
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
     for(const other of room.peers)send(other.ws,{event:"rosterDelta",data});
   };
-  const videoDefaults=(room:Room,peer:Peer)=>[...room.peers].filter(p=>p!==peer).flatMap(p=>[...p.producers.values()].filter(p=>p.kind==='video').map(p=>p.id));
-  const selected=(room:Room,peer:Peer,id:string,kind:string)=>kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):peer.demand.allows(id,kind,videoDefaults(room,peer));
+  const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===25)break;}return ids;})();
+  const selected=(room:Room,peer:Peer,id:string,kind:string)=>kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):peer.demand.allows(id,kind,()=>videoDefaults(room,peer));
   function reconcileVideo(room:Room){
-    for(const owner of room.peers)for(const producer of owner.producers.values())if(producer.kind==='video'&&!producer.closed){
-      let maximum=0;
-      for(const receiver of room.peers)if(receiver!==owner&&receiver.grant.actions.includes('subscribe')&&selected(room,receiver,producer.id,'video'))maximum=Math.max(maximum,receiver.demand.layer(producer.id)?.spatialLayer??2);
-      room.publisherDemand.update(producer.id,maximum,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:producer.id,revision,spatialLayer}}));
+    const maximum=new Map<string,number>();
+    for(const receiver of room.peers)if(receiver.grant.actions.includes('subscribe')){
+      for(const request of receiver.demand.requests(()=>videoDefaults(room,receiver))){
+        const owner=room.videos.get(request.producerId);
+        if(owner&&owner!==receiver&&room.peers.has(owner))maximum.set(request.producerId,Math.max(maximum.get(request.producerId)??0,request.spatialLayer));
+      }
+    }
+    for(const [id,owner] of room.videos){
+      room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
     }
   }
   function reconcileAudio(room:Room){
@@ -109,7 +114,7 @@ export async function start(
   function cleanup(peer: Peer, room: Room, preserve = false) {
     if (!room.peers.delete(peer)) return;
     room.audio.forget(peer.grant.connection);room.audioSlots.delete(peer.grant.connection);
-    for(const id of peer.producers.keys()){room.audio.remove(id);room.publisherDemand.remove(id);}
+    for(const id of peer.producers.keys()){room.audio.remove(id);room.publisherDemand.remove(id);room.videos.delete(id);}
     notifyParticipants(room,peer,true);
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     // Fault entries are receiver-owned, including publications owned by another peer.
@@ -311,7 +316,7 @@ export async function start(
                     ],
                   });
                   const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:200});
-                  room = { publisherDemand:new PublisherDemand(),audio:new AudioSelection(),observer,audioSlots:new Map(),audioTimer:undefined as any,roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
+                  room = { videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),observer,audioSlots:new Map(),audioTimer:undefined as any,roster:new Roster(), router, peers: new Set(), lease: 0, session: g.session, project: g.project, generation: randomUUID() };
                   const currentRoom=room;
                   observer.on('volumes',rows=>currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now()));
                   currentRoom.audioTimer=setInterval(()=>reconcileAudio(currentRoom),200);currentRoom.audioTimer.unref();
@@ -515,9 +520,9 @@ export async function start(
                     kind: b.kind,
                     rtpParameters: b.rtpParameters,
                   });
-                  peer.producers.set(p.id, p);
+                  peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
-                  p.observer.on('close',()=>{publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);});
+                  p.observer.on('close',()=>{publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);});
                   if(p.kind==='audio'){await room.observer.addProducer({producerId:p.id});reconcileAudio(room);}
                   for (const other of room.peers)
                     if (other !== peer)

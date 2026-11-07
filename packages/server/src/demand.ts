@@ -16,8 +16,11 @@ export class ReceiverDemand {
     }
     this.video=next;this.revision=revision;return true;
   }
+  requests(defaults:()=>string[]):Iterable<Readonly<LayerDemand>>{
+    return this.video?.values()??defaults().slice(0,25).map(producerId=>({producerId,spatialLayer:2,temporalLayer:2}));
+  }
   layer(id:string){return this.video?.get(id);}
-  allows(id:string,kind:string,defaults:string[]){return kind==='audio'||(this.video?this.video.has(id):defaults.slice(0,25).includes(id));}
+  allows(id:string,kind:string,defaults:()=>string[]){return kind==='audio'||(this.video?this.video.has(id):defaults().slice(0,25).includes(id));}
 }
 /** Maximum requested layers, with immediate upshift and a cancellable downshift. */
 export class PublisherDemand {
