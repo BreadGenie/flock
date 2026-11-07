@@ -1,4 +1,4 @@
-import { Call, JetbridgeError, type State, type Source } from "./index.js";
+import { Call, JetbridgeError, type State, type Source, type RemotePublication } from "./index.js";
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
@@ -11,6 +11,7 @@ export interface RemoteTrack {
 }
 export interface MeetingSnapshot {
   readonly state: State;
+  readonly publications:readonly RemotePublication[];
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
   readonly remoteTracks: readonly RemoteTrack[];
@@ -29,6 +30,7 @@ export type SessionCall = Pick<
   | "onTrack"
   | "onTrackClosed"
   | "onParticipants"
+  | "onPublications"
   | "restartIce"
   | "setReceiverDemand"
   | "setPins"
@@ -39,6 +41,7 @@ export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
     participants: Object.freeze([]),
+    publications:Object.freeze([]),
     localTracks: Object.freeze({}),
     remoteTracks: Object.freeze([]),
   });
@@ -50,10 +53,11 @@ export class MeetingSession {
       this.update({
         state,
         ...(state === "closed"
-          ? { participants: [], localTracks: {}, remoteTracks: [] }
+          ? { participants: [], publications:[],localTracks: {}, remoteTracks: [] }
           : {}),
       });
     call.onError = (error) => this.reportError(error);
+    call.onPublications=(publications)=>this.update({publications});
     call.onParticipants = (participants) => this.update({ participants });
     call.onTrack = (track, id, connection) =>
       this.update({
@@ -78,6 +82,7 @@ export class MeetingSession {
     this.snapshot = Object.freeze({
       ...this.snapshot,
       ...patch,
+      publications:patch.publications?Object.freeze(patch.publications.map(p=>Object.freeze({...p}))):this.snapshot.publications,
       participants: Object.freeze([
         ...(patch.participants ?? this.snapshot.participants),
       ]),

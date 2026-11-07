@@ -21,6 +21,7 @@ export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" |
 export type State = "idle" | "connected" | "joined" | "closed";
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
 export type Source = "camera" | "mic" | "screen";
+export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;}
 // Public closure codes are stable across gateway wire method names.
 const closureCodes: Record<string,string> = {
   remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended',
@@ -313,6 +314,7 @@ export class Call {
   private actions = new Set<string>();
   private desired = new Set<Source>();
   state: State = "idle";
+  onPublications?: (publications:readonly RemotePublication[])=>void;
   onParticipants?: (participants: import("./session.js").Participant[]) => void;
   onTrack?: (track: MediaStreamTrack, producerId: string, connection?: string) => void;
   onTrackClosed?: (producerId: string) => void;
@@ -334,6 +336,19 @@ export class Call {
     }
   >();
   private sourceTails = new Map<Source, Promise<void>>();
+  private announced=new Map<string,RemotePublication>();
+  getPublications():readonly RemotePublication[]{return Object.freeze([...this.announced.values()]);}
+  private registerPublications(rows:any[]){
+    let changed=false;
+    for(const p of rows){
+      if(typeof p?.id!=='string'||this.tombstones.has(p.id)||(p.kind!=='audio'&&p.kind!=='video'))continue;
+      const source:Source|undefined=['mic','camera','screen'].includes(p.source)?p.source:undefined;
+      const connection=typeof p.connection==='string'?p.connection:undefined,old=this.announced.get(p.id);
+      if(old&&old.kind===p.kind&&old.source===source&&old.connection===connection)continue;
+      this.announced.set(p.id,Object.freeze({id:p.id,kind:p.kind,source,connection}));changed=true;
+    }
+    if(changed)this.onPublications?.(this.getPublications());
+  }
   private publications = new Map<Source, types.Producer>();
   private sourceIntents = new Map<Source, symbol>();
   private publishing = new Map<Source, Promise<MediaStreamTrack>>();
@@ -389,6 +404,7 @@ export class Call {
         if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.resume();}else {this.seenProducers.delete(producerId);this.subscribe(producerId,connection);}}
         else {this.policyPaused.add(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.pause();else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
       } else if (m.event === "producer") {
+        this.registerPublications([m.data]);
         if (!this.recv) this.buffered.push(m.data);
         else this.subscribe(m.data.id,m.data.connection);
       } else if (m.event === "rosterDelta") {
@@ -404,6 +420,7 @@ export class Call {
         this.onParticipants?.(m.data);
       } else if (m.event === "producerClosed") {
         this.tombstones.add(m.data.id);
+        if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
         this.consumers.get(m.data.id)?.close();
         this.consumers.delete(m.data.id);
@@ -532,6 +549,7 @@ export class Call {
     const check = () => {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Media setup superseded");
     };
+    check();this.registerPublications(joined.producers??[]);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
     if(this.actions.size===0){
       this.localConnection=joined.connection;
@@ -971,6 +989,7 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
+    if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.exhaustedSubscriptions.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.transportRepairs.clear();

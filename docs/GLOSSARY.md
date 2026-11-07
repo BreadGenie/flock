@@ -84,3 +84,15 @@ _Avoid_: Shared Stage, publication authority
 **Layer Demand**:
 The requested spatial and temporal quality of a video publication for a receiver.
 _Avoid_: Delivered layer, capture quality
+
+**Publication**:
+An audio or video source offered by a Participant Connection in a Media Session.
+_Avoid_: Receiver track, Participant Connection
+
+**Publication Activation**:
+One incarnation of a Publication, ending when that source closes or is replaced.
+_Avoid_: Media Session, logical publication
+
+**Publication Inventory**:
+The offered Publications available to a participant, independently of which ones its Receiver Demand selects.
+_Avoid_: Received tracks, Participant Roster

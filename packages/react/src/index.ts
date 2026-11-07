@@ -14,6 +14,7 @@ export type {
   MeetingSnapshot,
   Participant,
   RemoteTrack,
+  RemotePublication,
 } from "@jetbridge/sdk-core";
 const Context = createContext<MeetingSession | null>(null);
 /** Owns exactly one session for this provider lifetime. Session prop is initial-only. */

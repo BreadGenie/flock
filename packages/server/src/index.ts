@@ -76,6 +76,7 @@ export async function start(
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
     for(const other of room.peers)send(other.ws,{event:"rosterDelta",data});
   };
+  const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
   const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===25)break;}return ids;})();
   const selected=(room:Room,peer:Peer,id:string,kind:string)=>kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):peer.demand.allows(id,kind,()=>videoDefaults(room,peer));
   function reconcileVideo(room:Room){
@@ -380,11 +381,7 @@ export async function start(
                   producers: [...room.peers].flatMap((p) =>
                     p === peer
                       ? []
-                      : [...p.producers.values()].map((producer) => ({
-                          id: producer.id,
-                          kind: producer.kind,
-                          connection: p.grant.connection,
-                        })),
+                      : [...p.producers.values()].map(producer=>describePublication(producer,p)),
                   ),
                   expires_at: g.exp,
                   actions: g.actions,
@@ -450,7 +447,7 @@ export async function start(
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     iceServers:turnCredentials(g),rtpCapabilities:room.router.rtpCapabilities,
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,
-                    producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].map(producer=>({id:producer.id,connection:p.grant.connection}))),
+                    producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].map(producer=>describePublication(producer,p))),
                   };
                   break;
                 }
@@ -519,6 +516,7 @@ export async function start(
                   const p = await t.transport.produce({
                     kind: b.kind,
                     rtpParameters: b.rtpParameters,
+                    appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
                   });
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
@@ -528,7 +526,7 @@ export async function start(
                     if (other !== peer)
                       send(other.ws, {
                         event: "producer",
-                        data: { id: p.id, kind: p.kind, connection: peer.grant.connection },
+                        data: describePublication(p,peer),
                       });
                   reconcileVideo(room);
                   result = { id: p.id };

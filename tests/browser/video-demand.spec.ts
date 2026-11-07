@@ -20,6 +20,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const sample=()=>b.evaluate(async()=>(window as any).jetbridge.inboundStats());
   await expect.poll(async()=>(await sample()).some((s:any)=>s.framesDecoded>0)).toBe(true);
   const id=(await sample())[0].producerId;
+  expect(await b.evaluate((id)=>(window as any).jetbridge.getPublications().some((p:any)=>p.id===id&&p.kind==='video'&&p.source==='camera'),id)).toBe(true);
   const retainedLayer=await b.evaluate(async(id)=>{
     const visible=[{producerId:id,spatialLayer:0,temporalLayer:2}];
     const pending=(window as any).jetbridge.setReceiverDemand(1,{visible});
@@ -33,6 +34,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   expect(await encodings()).toHaveLength(3);
   const began=Date.now();await b.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(3,{visible:[]}));
   await expect.poll(async()=>(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.length).toBe(0);
+  expect(await b.evaluate((id)=>(window as any).jetbridge.getPublications().some((p:any)=>p.id===id),id)).toBe(true);
   await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length,{timeout:5000}).toBe(1);
   const downshiftObservedMs=Date.now()-began;
   const sourceStats=()=>a.evaluate(async()=>{
@@ -57,5 +59,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length).toBe(3);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===id&&s.framesDecoded>0)).toBe(true);
   console.log('PIN_LAYERS',JSON.stringify(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())));
+  await a.evaluate(async()=>(window as any).jetbridge.unpublish('camera'));
+  await expect.poll(()=>b.evaluate((id)=>(window as any).jetbridge.getPublications().some((p:any)=>p.id===id),id)).toBe(false);
  }finally{await context.close();await app.close();}
 });
