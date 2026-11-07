@@ -2,7 +2,7 @@
 """Keep raw observations distinct from missing/aborted qualification results."""
 import gzip,json,math,re,statistics,os
 from pathlib import Path
-from collections import defaultdict
+from collections import defaultdict,Counter
 ROOT=Path('docs/scale-batch-5-artifacts')
 def percentile(values,p):
     values=sorted(x for x in values if isinstance(x,(int,float)))
@@ -17,21 +17,32 @@ def network(raw):
 
 def summarize(path):
     opening=gzip.open if path.suffix=='.gz' else open
-    meta={};ready={};paths=[];summary=None;workers={};samples=[];remote=[];errors=[];cleanup=[];profiles=[];raw_results=[];invalid=0
+    meta={};ready={};paths=[];summary=None;workers={};samples=[];remote=[];errors=[];cleanup=[];profiles=[];raw_results=[];invalid=0;deadline_errors=0;queue_full=0;receiver_errors=Counter();sender_last={};startup_stops=[]
     with opening(path,'rt',errors='replace') as source:
         for raw in source:
             line=raw.rstrip('\n')
             for key in ('HOST','SHA','COMMAND','EXIT','REMOTE_EXIT'):
                 if line.startswith(key+'='):meta[key]=line.split('=',1)[1]
             if not line.startswith('{') and any(marker in line for marker in ('NO_OWNED_PROBE_LISTENERS','OWNED_WORK_REMOVED','NOFILE_BEFORE=','NOFILE_AFTER=','net.core.rmem_max =','net.core.wmem_max =','OWNED_WORK=')):cleanup.append(line)
+            if line.startswith('PUBLISHER_STATS '):
+                try:
+                    for publisher in json.loads(line.split(' ',1)[1]):
+                        for source in publisher:
+                            sender_last[source['producer']]={'publisher':source['publisher'],'producer':source['producer'],'stats':[{key:row[key] for key in ('kind','ssrc','framesPerSecond','frameWidth','frameHeight','active','encodingIndex','qualityLimitationReason','targetBitrate','totalPacketSendDelay') if key in row} for row in source['stats']]}
+                except (ValueError,KeyError,TypeError):pass
             if line.startswith('PUBLISHER_ADMITTED '):profiles.append(int(line.split()[1]))
             if not line.startswith('{') and not line.startswith('COMMAND=') and any(marker in line for marker in ('PRESSURE_STOP','WORKER_RSS_STOP','exceeded pressure/deadline budget','native_udp_send_queue_full')):errors.append(line[:1500])
+            if not line.startswith('{') and not line.startswith('COMMAND='):
+                deadline_errors+=int('jetbridge_deadline_expired' in line)
+                queue_full+=int('native_udp_send_queue_full' in line)
             if not line.startswith('{'):continue
             try:data=json.loads(line)
             except ValueError:invalid+=1;continue
             if not isinstance(data,dict):continue
+            if 'remotePublisherStartupStop'in data:startup_stops.append(data['remotePublisherStartupStop'])
             if 'requested' in data:
                 summary=data;raw_results.append(line)
+            if 'receiver' in data and 'error' in data:receiver_errors[data['error']]+=1
             if 'receiver' in data and 'timings' in data:ready[data['receiver']]=data
             if 'producer' in data and 'holdPackets' in data:paths.append(data)
             if 'probeSupervisorPid' in data:samples.append(data)
@@ -90,7 +101,7 @@ def summarize(path):
         remote_publisher_cpu.append(sum(100*max(0,p['ticks']-previous[p['pid']]['ticks'])/after['clockTicks']/elapsed for p in after['publisherProcesses'] if p['pid'] in previous))
     component_summary={name:{'meanPercentOneCore':statistics.mean(values),'peakPercentOneCore':max(values),'lastThreePercentOneCore':values[-3:]} for name,values in components.items()}
     videos=[p for p in paths if p['kind']=='video']
-    result={'artifact':str(path),'meta':meta,'rawSummaryLines':raw_results,'summary':summary,'ready':len(ready),'readyP95Ms':percentile([r['timings'].get('readyMs') for r in ready.values()],.95),'observedPaths':len(paths),'noHoldRTP':sum(p['holdPackets']<2 for p in paths) if paths else None,'videoHoldFramesBelow2':sum(p['holdFrames']<2 for p in videos) if videos else None,'encodedVideoFpsMedian':statistics.median(p['holdFps'] for p in videos) if videos else None,'workers':list(workers.values()),'devboxCpuPsiPeak':max((s['pressure']['cpu'] for s in samples),default=None),'devboxMemoryPsiPeak':max((s['pressure']['memory'] for s in samples),default=None),'devboxObservedSeconds':samples[-1]['elapsedSeconds'] if samples else None,'eth0TxPeakMbps':max((r['txMbps'] for r in rates),default=None),'eth0RxPeakMbps':max((r['rxMbps'] for r in rates),default=None),'supervisorStops':errors,'cleanupRawLines':cleanup,'invalidJsonLines':invalid,'publisherLastAdmittedZeroBasedIndex':max(profiles,default=None),'publisherAdmittedCount':max(profiles)+1 if profiles else None,'remoteSamples':len(remote),'devboxProcessCpu':component_summary,'remoteReceiverCpuPeakPercentOneCore':max(remote_cpu,default=None),'remotePublisherCpuPeakPercentOneCore':max(remote_publisher_cpu,default=None)}
+    result={'artifact':str(path),'meta':meta,'rawSummaryLines':raw_results,'summary':summary,'ready':len(ready),'readyP95Ms':percentile([r['timings'].get('readyMs') for r in ready.values()],.95),'observedPaths':len(paths),'noHoldRTP':sum(p['holdPackets']<2 for p in paths) if paths else None,'videoHoldFramesBelow2':sum(p['holdFrames']<2 for p in videos) if videos else None,'encodedVideoFpsMedian':statistics.median(p['holdFps'] for p in videos) if videos else None,'workers':list(workers.values()),'devboxCpuPsiPeak':max((s['pressure']['cpu'] for s in samples),default=None),'devboxMemoryPsiPeak':max((s['pressure']['memory'] for s in samples),default=None),'devboxObservedSeconds':samples[-1]['elapsedSeconds'] if samples else None,'eth0TxPeakMbps':max((r['txMbps'] for r in rates),default=None),'eth0RxPeakMbps':max((r['rxMbps'] for r in rates),default=None),'supervisorStops':errors,'cleanupRawLines':cleanup,'invalidJsonLines':invalid,'receiverErrors':dict(receiver_errors),'senderLastObservations':list(sender_last.values()),'nativeDeadlineErrorLines':deadline_errors,'nativeQueueFullWarningLines':queue_full,'publisherLastAdmittedZeroBasedIndex':max(profiles,default=None),'publisherAdmittedCount':max(profiles)+1 if profiles else None,'remotePublisherStartupStops':startup_stops,'remoteSamples':len(remote),'devboxProcessCpu':component_summary,'remoteReceiverCpuPeakPercentOneCore':max(remote_cpu,default=None),'remotePublisherCpuPeakPercentOneCore':max(remote_publisher_cpu,default=None)}
     if summary is not None:assert summary['paths']==len(paths),(path,'raw path count mismatch')
     return result
 

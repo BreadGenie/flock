@@ -82,6 +82,7 @@ try:
                 print('WORKER_RSS_STOP',peak,flush=True)
                 raise RuntimeError('Native worker exceeded regression RSS budget')
         if sample['memory'] > baseline['memory']+.1 or sample['cpu'] > 50 or time.monotonic()-started > float(os.environ.get('PROBE_DEADLINE_SECONDS','120')):
+            print(json.dumps({'admissionProbeStop':{'sample':sample,'baseline':baseline,'elapsedSeconds':time.monotonic()-started,'cpuLimit':50,'memoryIncrementLimit':.1,'deadlineSeconds':float(os.environ.get('PROBE_DEADLINE_SECONDS','120'))}}),flush=True)
             raise RuntimeError('Admission probe exceeded pressure/deadline budget')
         time.sleep(1)
     raise SystemExit(child.returncode)
