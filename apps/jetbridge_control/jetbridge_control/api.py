@@ -64,7 +64,7 @@ def application(environ, start_response):
                 result['enforcement'].delivered_at = result['enforcement'].delivered_at.isoformat() + 'Z'
         elif path == '/internal/v1/health':
             frappe.db.sql('select 1')
-            result = dict(status='ok',protocol=1,execution_protocols=[1,2])
+            result = dict(status='ok',protocol=1,execution_protocols=[1,2],execution_cohorts=True)
         else:
             raise ControlError('not_found')
         frappe.db.commit()

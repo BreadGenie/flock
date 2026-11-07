@@ -8,7 +8,12 @@ reservation/participant load; allocation failure releases that reservation once.
 Each Worker owns one Router and one independent protocol-2 Execution Assignment
 for its portion of that Media Session. Generations remain immutable random
 identities. The additive shard key scopes exclusion and takeover, while legacy
-session-wide owners conflict with every shard until safely retired. Private
+session-wide owners conflict with every shard until safely retired. A shared
+opaque cohort identity binds those shards to one coordination incarnation. A
+new cohort must wait for every prior-cohort shard bound plus the original
+five-second margin, or qualified native stop proof. Choosing an unused shard
+cannot bypass takeover fencing. Worker replacement keeps the current cohort.
+ Private
 health advertises support before the gateway uses protocol 2.
 
 Production defaults to available CPU cores minus one, minimum one, configurable

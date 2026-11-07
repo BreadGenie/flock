@@ -108,3 +108,8 @@ _Avoid_: Media Session, participant identity
 **Execution Shard**:
 One independently leased portion of a Media Session's execution.
 _Avoid_: Room, Media Session
+
+
+**Execution Cohort**:
+Execution Shards that share one coordination authority for a Media Session.
+_Avoid_: Execution Assignment generation, Home Worker

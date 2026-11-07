@@ -42,6 +42,7 @@ def lease(b):
     protocol=b.get('execution_protocol',1)
     if protocol not in (1,2) or (protocol==1 and b.get('shard_id')): raise ControlError('unsupported_execution_protocol')
     shard=name(b.get('shard_id')) if protocol==2 else ''
+    cohort=name(b.get('cohort_id')) if protocol==2 else ''
     lock(project)
     if frappe.db.get_value('Session',session,'project') != project: raise ControlError('scope_mismatch')
     row = frappe.get_doc('Session', session)
@@ -51,8 +52,13 @@ def lease(b):
     identity=digest([project,session,generation])
     now=time.time()
     if any(a.generation == generation and a.status == 'retired' for a in assignments): raise ControlError('generation_retired')
-    if any(a.generation == generation and (a.shard_id or '') != shard for a in assignments): raise ControlError('scope_mismatch')
-    assignments = [a for a in assignments if a.status != 'retired' and (protocol==1 or (a.shard_id or '') in ('',shard))]
+    if any(a.generation == generation and ((a.shard_id or '') != shard or (a.cohort_id or '') != cohort) for a in assignments): raise ControlError('scope_mismatch')
+    assignments = [a for a in assignments if a.status != 'retired']
+    if protocol==2:
+        foreign=[a for a in assignments if (a.cohort_id or '') != cohort]
+        if any(get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+5 > now for a in foreign): raise ControlError('replacement_unavailable')
+        for a in foreign: frappe.db.set_value('Execution Assignment',a.name,'status','retired')
+        assignments=[a for a in assignments if (a.cohort_id or '')==cohort and (a.shard_id or '')==shard]
     if any(a.name != identity for a in assignments):
         # The project lock serializes retirement and replacement in this transaction.
         if any(a.name == identity or get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp()+5 > now for a in assignments):
@@ -66,8 +72,8 @@ def lease(b):
         if get_datetime(old.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('lease_expired')
         frappe.db.set_value('Execution Assignment',identity,'lease_expires_at',datetime.fromtimestamp(now+60, timezone.utc).replace(tzinfo=None))
     else:
-        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,shard_id=shard,execution_protocol=protocol,status='active',lease_expires_at=datetime.fromtimestamp(now+60, timezone.utc).replace(tzinfo=None))
-    return dict(expires_at=now+60,generation=generation,shard_id=shard,execution_protocol=protocol)
+        insert('Execution Assignment',identity,project=project,session=session,node_id=b['node_id'],worker_id=b['worker_id'],generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol,status='active',lease_expires_at=datetime.fromtimestamp(now+60, timezone.utc).replace(tzinfo=None))
+    return dict(expires_at=now+60,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
 
 def activate(b):
     lock(b['project'])

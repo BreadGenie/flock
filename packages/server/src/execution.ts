@@ -20,6 +20,7 @@ const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'a
  * lease details stay at this internal gateway seam, never in client requests. */
 export class ExecutionPool{
  private slots:{worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;load:number;port:number;dead:boolean;started:string}[]=[];
+ private cohort=randomUUID();
  private inventory=new Set<ExecutionShard>();
  private cpu=new Map<number,{at:number;total:number}>();
  private closing=false;
@@ -32,7 +33,7 @@ export class ExecutionPool{
   const count=options.count??Math.max(1,availableParallelism()-1);
   const ports=workerPortPlan(options.base,count,!options.fixture);
   const health=await store.call<any>('health',{});
-  if(!health.execution_protocols?.includes(2))throw Error('Control must support execution protocol 2 before Worker placement');
+  if(!health.execution_protocols?.includes(2)||!health.execution_cohorts)throw Error('Control must support execution protocol 2 before Worker placement');
   try{
    for(const port of ports)pool.slots.push(await pool.spawn(port,pool.slots.length));
    return pool;
@@ -100,7 +101,7 @@ export class ExecutionPool{
  }
  async renew(shard:ExecutionShard){
   const before=bootMs();
-  await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:'local',worker_id:String(shard.worker.pid),shard_id:shard.id,execution_protocol:2});
+  await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:'local',worker_id:String(shard.worker.pid),shard_id:shard.id,cohort_id:this.cohort,execution_protocol:2});
   shard.lease=before+60000-100;
  }
  async retire(shard:ExecutionShard){
