@@ -23,10 +23,14 @@ chmod 700 "$work/receivers"
 client=$!
 (
  while kill -0 "$client" 2>/dev/null;do
-  echo GENERATOR_RESOURCE
-  cat /proc/pressure/{cpu,memory};cat /proc/"$client"/{stat,status} 2>/dev/null || true
-  cat /proc/net/udp
-  cat /proc/net/dev
+  python3 - "$client" <<'SAMPLE'
+import json,time,sys,os
+from pathlib import Path
+p=Path('/proc')/sys.argv[1]
+try:
+ print(json.dumps(dict(remoteSample=True,monotonic=time.monotonic(),clockTicks=os.sysconf('SC_CLK_TCK'),stat=(p/'stat').read_text(),status=(p/'status').read_text(),pressure={k:Path('/proc/pressure/'+k).read_text() for k in ('cpu','memory')},network={k:Path('/proc/net/'+k).read_text() for k in ('dev','snmp','udp')})),flush=True)
+except FileNotFoundError:pass
+SAMPLE
   if ! python3 -c 'from pathlib import Path; import sys; p=lambda k:float(Path("/proc/pressure/"+k).read_text().split("avg10=")[1].split()[0]);sys.exit(p("cpu")>50 or p("memory")>0.1)';then echo PRESSURE_STOP;kill "$client";exit 3;fi
   sleep 1
  done
