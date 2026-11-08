@@ -89,6 +89,6 @@ window.startSpot=async({room,subject})=>{
  const pins=[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))];
  // Initial scoped intent is configured through the public inventory/demand seam during preparation.
  await demandPromise;
- window.spot={call,async sample(){return {at:Date.now(),began,arrivals,publications:call.getPublications(),inbound:await call.inboundStats(),videos:[...elements].filter(([,el])=>el.tagName==='VIDEO').map(([id,el])=>({id,width:el.videoWidth,height:el.videoHeight,frames:el.getVideoPlaybackQuality().totalVideoFrames}))}},async close(){await call.leave();for(const el of elements.values())el.remove();}};
+ window.spot={call,async sample(){return {at:Date.now(),began,arrivals,publications:call.getPublications(),inbound:await call.inboundStats(),inventory:await call.mediaInventory(),videos:[...elements].filter(([,el])=>el.tagName==='VIDEO').map(([id,el])=>({id,width:el.videoWidth,height:el.videoHeight,frames:el.getVideoPlaybackQuality().totalVideoFrames}))}},async close(){await call.leave();for(const el of elements.values())el.remove();}};
  return {joinedMs:Date.now()-began,visible,pins};
 };

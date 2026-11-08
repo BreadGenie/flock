@@ -77,6 +77,7 @@ initial-demand join extension (acknowledged by `receiverDemandRevision`); it
 avoids briefly requesting the default 25 full-resolution sources while joining.
 `-camera-layer 0 -pin-extra` requests up to 25 quarter-resolution cameras plus
 one additional full-resolution camera and both offered screens. The CLI still
-observes encoded frames, not decoded pixels, and cannot dynamically recreate
-an audio Consumer after a speaker-selection change. Browser spot observations
-remain necessary. Omitted initial demand preserves existing client defaults.
+observes encoded frames, not decoded pixels. It now follows speaker-selection
+events with real SDP renegotiation on the same authenticated receive transport,
+records selected/evicted path expectation, and renews fresh authority every
+120 seconds. Browser spot observations remain necessary. Omitted initial demand preserves existing client defaults.
