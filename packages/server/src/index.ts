@@ -58,7 +58,7 @@ export async function start(
       for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room);peer.ws.close(1012,'worker_replaced');}
     }
   }});
-  }catch(error){await meter.close();throw error;}
+  }catch(error){await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const send = (ws: WebSocket, message: unknown) => {
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -746,7 +746,7 @@ export async function start(
       resolve,
     );
   });
-  }catch(error){clearInterval(delivery);wss.close();await pool.close();await meter.close();throw error;}
+  }catch(error){clearInterval(delivery);wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
@@ -755,7 +755,7 @@ export async function start(
     store,
     async close() {
       clearInterval(delivery);
-      await meter.close();
+      await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       for (const room of rooms.values()){clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();

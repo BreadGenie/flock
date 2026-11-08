@@ -91,3 +91,22 @@ test('finished cursor custody is bounded without reopening an old cumulative sou
   assert.equal(spool.append(sample).sequence,'3');
  } finally {spool.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('a full spool preserves restart custody until rejected delivery has a durable receipt',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev','spool-full-recovery-'));
+ const path=join(dir,'spool.sqlite');let spool=new Spool(path,1);
+ const bad={project:'p',source_id:'old',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'999',window_start:'2026-11-06 00:00:02',window_end:'2026-11-06 00:00:01'};
+ try{
+  spool.append(bad);spool.close();spool=new Spool(path,1);
+  assert.doesNotThrow(()=>spool.recover());
+  const rejected:any[]=[];
+  await assert.rejects(spool.flush(async b=>{rejected.push(b);throw Error('ambiguous_window');}),/ambiguous_window/);
+  assert.equal(rejected[0].sequence,'1');
+  const accepted:any[]=[];
+  await spool.flush(async b=>{accepted.push(b);return {accepted:true,disposition:'quarantined',receipt:'durable-control-receipt'};});
+  await spool.flush(async b=>{accepted.push(b);return {accepted:true};});
+  assert.equal(accepted.length,2);assert.equal(accepted[0].sequence,'1');assert.equal(accepted[1].sequence,'2');
+  assert.equal(accepted[1].reason,'gateway_restart');assert.equal(accepted[1].waived,true);
+  assert.equal(spool.append({...bad,source_id:'new'}).sequence,'1');
+ }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
+});

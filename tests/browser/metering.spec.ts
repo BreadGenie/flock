@@ -59,17 +59,24 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    await expect.poll(async()=> (await received()).bytes).toBeGreaterThan(10000);
    await expect.poll(async()=> Number((await evidence())[path==='relay'?'turn':'direct'])).toBeGreaterThan(1000);
    const sending=async(active:boolean)=>{
-    for(const page of pages)await page.evaluate(async active=>{
+    for(const page of pages)await page.evaluate(async ({active,intentionalMute})=>{
      for(const pc of (window as any).meterPeerConnections)for(const sender of pc.getSenders()){
+      // Native encoder quiescence is intentional mute, not an active-source
+      // stall. Keep SDK health's public capture observation consistent with it.
+      if(intentionalMute && sender.track)sender.track.enabled=active;
       const params=sender.getParameters();if(!params.encodings?.length)continue;
       params.encodings.forEach((e:RTCRtpEncodingParameters)=>e.active=active);await sender.setParameters(params);
      }
-    },active);
+    },{active,intentionalMute:process.env.METER_CAPTURE_MUTE!=='0'});
    };
    // Quiesce real native encoders at BOTH boundaries. Wait for accepted event
    // watermarks, rather than treating HTTP response time as observation time.
    const boundary=async()=>{
-    await sending(false);await new Promise(r=>setTimeout(r,1000));
+    const quietAt=Date.now();
+    await sending(false);await new Promise(r=>setTimeout(r,Number(process.env.METER_QUIET_MS??1000)));
+    const repair=await Promise.all(pages.map(p=>p.evaluate(async at=>(JSON.parse(await (window as any).jetbridge.exportDiagnostics())).recovery.filter((e:any)=>e.at>=at && ['replace_track','restart_send_ice','republish','replace_send_transport'].includes(e.action)),quietAt)));
+    console.log('METER_QUIET_REPAIRS',JSON.stringify({path,repair}));
+    expect(repair.flat(),'quiescent boundaries must not trigger sender repair').toHaveLength(0);
     const target=Date.now()-1000;let view:any;
     await expect.poll(async()=>{
      view=await evidence();
@@ -79,7 +86,9 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
      const marks=view.watermarks.filter((m:any)=>m.leg_type==='direct');
      return marks.length===4 && marks.every((m:any)=>Date.parse(m.window_end.replace(' ','T')+'Z')>=target);
     },{timeout:5000}).toBe(true);
-    return {view,native:await received()};
+    const native=await received();
+    console.log('METER_BOUNDARY',JSON.stringify({path,target,view,native}));
+    return {view,native};
    };
    const {view:first,native:start}=await boundary();
    await sending(true);await new Promise(resolve=>setTimeout(resolve,8000));
@@ -94,7 +103,14 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    if(path==='relay')expect(direct).toBe(0);else expect(turn).toBe(0);
    for(const page of pages)await page.locator('#leave').click();
    return;
-  }finally{await context.close();}
+  }catch(error){
+   console.log('METER_FAILURE',JSON.stringify({path,evidence:await evidence(),diagnostics:await Promise.all(context.pages().map(p=>p.evaluate(async()=>JSON.parse(await (window as any).jetbridge.exportDiagnostics())).catch(()=>null)))}));
+   throw error;
+  }finally{
+   for(const p of context.pages())await p.evaluate(async()=>{await (window as any).jetbridge?.leave();}).catch(()=>{});
+   await new Promise(r=>setTimeout(r,250));
+   await context.close();
+  }
  }
  throw Error('Could not establish the qualified metering path in three attempts');
 });

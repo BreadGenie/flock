@@ -32,12 +32,12 @@ def accept(b):
     gid=digest([project,b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
     seq=uint(b['sequence']); total=uint(b['cumulative'])
     if seq==0 or b['leg_type'] not in ('direct','turn','duration'): raise ControlError('invalid_counter')
-    start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
-    if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
-    period=end.strftime('%Y-%m')
-    duration=b['leg_type']=='duration'
-    if duration and (end-start).total_seconds()>1: raise ControlError('unbounded_liveness')
     def apply():
+        start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
+        if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
+        period=end.strftime('%Y-%m')
+        duration=b['leg_type']=='duration'
+        if duration and (end-start).total_seconds()>1: raise ControlError('unbounded_liveness')
         connection=frappe.get_doc('Connection Intent',b['connection'])
         session=frappe.get_doc('Session',connection.session)
         assignment=frappe.db.exists('Execution Assignment',digest([project,connection.session,b['execution_generation']]))
@@ -68,6 +68,17 @@ def accept(b):
                 if lo>cursor: quantity+=(lo-cursor)//timedelta(milliseconds=1)
                 cursor=max(cursor,hi)
             quantity+=max(0,(end-cursor)//timedelta(milliseconds=1))
+        # A quarantined prefix is unprovable forever, including later cumulative
+        # checkpoints. Use it only as an exclusion floor, never as ledger usage.
+        quarantined=frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project,connection=connection.name),fields=['payload'])
+        floors=[json.loads(r.payload) for r in quarantined]
+        floors=[r for r in floors if digest([r['project'],r['source_id'],r['boot_id'],r['execution_generation'],r['leg_type']])==gid]
+        if floors:
+            floor_sequence=max(int(r['sequence']) for r in floors)
+            floor_cumulative=max(int(r['cumulative']) for r in floors)
+            if seq<floor_sequence: quantity=0
+            elif total<floor_cumulative: raise ControlError('counter_reset_requires_generation')
+            else: quantity=min(quantity,total-floor_cumulative)
         waived=b.get('waived',False) or bool(_seals(project,period))
         reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
         if waived: quantity=0
@@ -81,12 +92,18 @@ def accept(b):
 def revision(b, seal=False):
     project=b['project']; period=_period(b['period'])
     def apply():
+        from jetbridge_control.metering.quarantine import visible
+        quarantines=visible(project,period=period)
         seals=_seals(project,period)
-        if seals: return json.loads(seals[0].payload)
+        if seals:
+            result=json.loads(seals[0].payload)
+            if quarantines: result["quarantine_receipts"]=quarantines
+            return result
         rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition','unit'])
         quantity=sum(int(r.quantity) for r in rows if r.unit=='inner_transport_octets')
         milliseconds=sum(int(r.quantity) for r in rows if r.unit=='connected_milliseconds')
         result=dict(project=project,period=period,quantity=str(quantity),waived_records=sum(r.disposition=='waived' for r in rows),sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=sorted(r.name for r in rows))
+        if quarantines: result['quarantine_receipts']=quarantines
         result['connected_milliseconds']=str(milliseconds)
         result['commercial_units']=dict(outbound_gb=format(Decimal(quantity)/Decimal(10**9),'f'),connection_minutes=format(Decimal(milliseconds)/Decimal(60000),'f'))
         result['revision']=digest(result)
@@ -110,4 +127,5 @@ def evidence(b):
         key=row.usage_generation
         if key not in latest or int(row.sequence)>int(latest[key].sequence): latest[key]=row
     watermarks=[dict(generation=k,leg_type=r.leg_type,sequence=r.sequence,cumulative=r.cumulative,window_end=str(r.window_end)) for k,r in latest.items()]
-    return dict(watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
+    from jetbridge_control.metering.quarantine import visible
+    return dict(quarantine_receipts=visible(b["project"],session=b["session"]),watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
