@@ -330,7 +330,7 @@ export async function start(
               // Only a still-queued request can expire here. Once consumption
               // starts, preserve its unambiguous commit/activation outcome.
               const queueDeadline=new Promise<never>((_,reject)=>{
-                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},5000);
+                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},750);
               });
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
                 clearTimeout(queueTimer);
@@ -485,6 +485,9 @@ export async function start(
                     throw new Error("Invalid or duplicate transport");
                   const t = await peer.shard.router.createWebRtcTransport({
                     webRtcServer: peer.shard.rtc,
+                    // Start with the negotiated three-layer camera budget;
+                    // receiver congestion feedback can reduce the estimate.
+                    initialAvailableOutgoingBitrate: 3_000_000,
                     enableUdp: true,
                     enableTcp: options.testRtcTcp??false,
                   });
@@ -644,6 +647,9 @@ export async function start(
                   await c.requestKeyFrame();break;
                 }
                 case "mediaEvidence": {
+                  // Health is a hot control-path read. OS/Worker diagnostics and
+                  // outbound Consumer stats belong to explicit problem reports.
+                  const healthOnly=b.detail==='health';
                   const counters=async (media:{getStats():Promise<any[]>})=>{
                     let timer:NodeJS.Timeout|undefined;
                     try {
@@ -652,9 +658,9 @@ export async function start(
                     } catch {return [];} finally {clearTimeout(timer);}
                   };
                   const visible=[...room.peers].filter(p=>p===peer||peer!.grant.actions.includes("subscribe"));
-                  result={observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,udp:await udp(),workers:await workerObservations(),execution:{worker:peer.shard.index,shard:peer.shard.id,generation:peer.shard.generation},
+                  result={observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,...(healthOnly?{}:{udp:await udp(),workers:await workerObservations()}),execution:{worker:peer.shard.index,shard:peer.shard.id,generation:peer.shard.generation},
                     producers:await Promise.all(visible.flatMap(p=>[...p.producers.values()].filter(producer=>p===peer||selected(room!,peer!,producer.id,producer.kind)).map(async producer=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,expected:selected(room!,peer!,producer.id,producer.kind),paused:producer.paused,stats:await counters(producer)}))).slice(0,128)),
-                    consumers:await Promise.all([...peer.consumers.values()].slice(0,128).map(async c=>({id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused,stats:await counters(c)}))),
+                    consumers:await Promise.all([...peer.consumers.values()].slice(0,128).map(async c=>({id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused,...(healthOnly?{}:{stats:await counters(c)})}))),
                     transports:[...peer.transports.values()].map(t=>({id:t.transport.id,direction:t.direction,ice:t.transport.iceState,dtls:t.transport.dtlsState})),
                   };
                   break;

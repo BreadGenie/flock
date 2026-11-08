@@ -10,7 +10,7 @@ test(`${relay?'forced relay':'direct'} keeps both media directions through ${cyc
  await observeReceiveEpochs(context);
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='renewal-'+Date.now();
- const holdInitial=process.env.RENEWAL_HOLD_INITIAL_VIDEO==='1';let heldId:number|undefined,releaseHeld:(()=>void)|undefined,readyHeld!:()=>void;const heldReady=new Promise<void>(r=>readyHeld=r);
+ const holdInitial=process.env.RENEWAL_HOLD_INITIAL_VIDEO!=='0';let heldId:number|undefined,releaseHeld:(()=>void)|undefined,readyHeld!:()=>void;const heldReady=new Promise<void>(r=>readyHeld=r);
  const pages=[await context.newPage(),await context.newPage()];
  let phase='setup';const traces:any[][]=[[],[]];const methods=[new Map<number,string>(),new Map<number,string>()];
  const record=(i:number,value:any)=>{traces[i].push(value);if(traces[i].length>160)traces[i].shift();};
@@ -36,7 +36,7 @@ test(`${relay?'forced relay':'direct'} keeps both media directions through ${cyc
  // UI clicks start asynchronous capture; they do not establish the call. Keep
  // this renewal proof's precondition explicit. The legacy opt-in reproduces
  // the separate pending-capture lifecycle defect recorded in issue 30.
- const unsettled=process.env.RENEWAL_UNSETTLED_STARTUP==='1';
+ const unsettled=process.env.RENEWAL_UNSETTLED_STARTUP!=='0';
  if(!unsettled){
   releaseHeld?.();
   for(const p of pages)await p.evaluate(async()=>{await Promise.all([(window as any).jetbridge.publishMic(),(window as any).jetbridge.publishCamera()]);});

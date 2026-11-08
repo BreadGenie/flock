@@ -110,13 +110,71 @@ export class Call {
   private serverPackets = new Map<string,number>();
   private healthTimer?: ReturnType<typeof setTimeout>;
   private healthEpoch = 0;
-  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
+  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; started?:boolean; confirmed?:boolean; maxAttempts?:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
   private transportRepairs = new Set<string>();
   private mediaIce: {iceServers:RTCIceServer[];iceTransportPolicy?:"all"|"relay"} = {iceServers:[]};
   private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
   private statsReads = new WeakMap<object,Promise<any[]>>();
   private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
+  private healthPhases: {at:number;endedAt:number;ms:number;activation:number;id:string;phase:string}[] = [];
+  private layerSyncs = new Map<string,{spatial?:number;changedAt:number;revision:number;pending:boolean;timer?:ReturnType<typeof setTimeout>}>();
+  private keyframeRequests = new Map<string,Promise<void>>();
+  private requestVideoKeyFrame(consumer:types.Consumer):Promise<void> {
+    const generation=this.generation;
+    const current=()=>generation===this.generation&&this.state==='joined'&&!consumer.closed&&this.consumers.get(consumer.producerId)===consumer&&!this.policyPaused.has(consumer.producerId);
+    if(!current())return Promise.reject(new JetbridgeError('obsolete_activation','Decoder ownership changed'));
+    const existing=this.keyframeRequests.get(consumer.id);if(existing)return existing;
+    const work=this.request('requestKeyFrame',{consumerId:consumer.id}).then(()=>{
+      if(!current())throw new JetbridgeError('obsolete_activation','Decoder ownership changed');
+    });
+    this.keyframeRequests.set(consumer.id,work);
+    void work.finally(()=>{if(this.keyframeRequests.get(consumer.id)===work)this.keyframeRequests.delete(consumer.id);}).catch(()=>{});
+    return work;
+  }
+  private syncDecoderLayer(data:{producerId:string;consumerId:string;layers?:{spatialLayer:number}|null}) {
+    const consumer=this.consumers.get(data.producerId);
+    if(!consumer||consumer.closed||consumer.id!==data.consumerId||consumer.kind!=='video'||this.policyPaused.has(data.producerId))return;
+    let sync=this.layerSyncs.get(consumer.id);
+    if(!sync){sync={changedAt:0,revision:0,pending:false};this.layerSyncs.set(consumer.id,sync);}
+    if(!data.layers){clearTimeout(sync.timer);sync.timer=undefined;sync.spatial=undefined;return;}
+    if(sync.spatial===data.layers.spatialLayer)return;
+    sync.spatial=data.layers.spatialLayer;sync.changedAt=Date.now();++sync.revision;
+    if(sync.pending)return;
+    const generation=this.generation,state=sync;
+    // Let layer-switch feedback settle before requesting a fresh reference.
+    // An early request can be acknowledged while the encoder continues deltas.
+    // Each spatial change restarts this window; temporal-only updates do not.
+    const owned=()=>generation===this.generation&&this.state==='joined'&&!consumer.closed&&this.consumers.get(data.producerId)===consumer&&!this.policyPaused.has(data.producerId)&&this.layerSyncs.get(consumer.id)===state&&state.spatial!==undefined;
+    const schedule=()=>{
+      clearTimeout(state.timer);
+      state.timer=setTimeout(()=>{
+        state.timer=undefined;if(!owned())return;
+        const revision=state.revision;state.pending=true;
+        void this.requestVideoKeyFrame(consumer).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{
+          state.pending=false;
+          // A different spatial update during an in-flight request still earns
+          // its own settled reference; keep at most one request in flight.
+          if(owned()&&state.revision!==revision)schedule();
+        });
+      },Math.max(0,500-(Date.now()-state.changedAt)));
+    };
+    schedule();
+  }
+  private clearDecoderLayer(id:string) {
+    clearTimeout(this.layerSyncs.get(id)?.timer);this.layerSyncs.delete(id);
+    this.keyframeRequests.delete(id);
+  }
+  private recordHealthPhase(id:string,phase:string,at:number,activation:number) {
+    const endedAt=Date.now();
+    this.healthPhases.push({at,endedAt,ms:endedAt-at,activation,id,phase});
+    if(this.healthPhases.length>160)this.healthPhases.shift();
+  }
+  private async measureHealthPhase<T>(id:string,phase:string,work:()=>Promise<T>):Promise<T> {
+    const at=Date.now(),activation=this.generation;
+    try{return await work();}
+    finally{this.recordHealthPhase(id,phase,at,activation);}
+  }
   /** Per-path evidence, independent of signaling join state. */
   mediaHealth() {return [...this.healthPaths].map(([id,p])=>({id,state:p.state,attempts:p.attempts,packets:p.packets,expectedActivity:p.expectedActivity}));}
   private recordHealth(id:string, action:string) {
@@ -132,7 +190,7 @@ export class Call {
       const read=pending;
       void pending.finally(()=>{if(this.statsReads.get(media)===read)this.statsReads.delete(media);});
     }
-    try {return await Promise.race([pending,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]);}
+    try {return await this.measureHealthPhase('id' in media?String(media.id):'native','native_stats',()=>Promise.race([pending!,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]));}
     catch {return [];}
     finally {clearTimeout(timer);}
   }
@@ -172,39 +230,48 @@ export class Call {
     const epoch=++this.healthEpoch, generation=this.generation;
     const tick=async()=>{
       if(epoch!==this.healthEpoch || generation!==this.generation || this.state!=="joined")return;
-      try {await this.sampleHealth(generation);} catch { /* unavailable is unknown */ }
-      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,1000);
+      const started=performance.now();
+      try {await this.measureHealthPhase('health','sample',()=>this.sampleHealth(generation));} catch { /* unavailable is unknown */ }
+      // The sample's native/signaling work belongs inside the cadence. Adding
+      // another full interval stretches every confidence and escalation window.
+      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,Math.max(0,500-(performance.now()-started)));
     };
-    this.healthTimer=setTimeout(tick,1000);
+    this.healthTimer=setTimeout(tick,500);
   }
   private async sampleHealth(generation:number) {
     if(typeof document!=="undefined" && document.visibilityState==="hidden"){for(const p of this.healthPaths.values()){p.flat=0;p.moving=0;p.packets=undefined;if(p.state!=="exhausted")p.state="unknown";}return;}
     // A snapshot may not delete Consumers announced while that read was pending.
     const inventoryConsumers=[...this.consumers];
     let evidence:any;
-    try {evidence=await this.request("mediaEvidence");}catch{}
+    try {evidence=await this.request("mediaEvidence",{detail:'health'});}catch{}
     if(generation!==this.generation)return;
     this.serverEvidence=evidence;
     for(const [source,p] of this.publications){
-      const rows=await this.boundedStats(p);
+      // Exact SFU ingress is already the preferred source counter. A native
+      // sender-stats fallback must not delay receive health when it is present.
+      const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
+      const rows=typeof ingress==='number'?[]:await this.boundedStats(p);
       if(generation!==this.generation)return;
       const r=sourceCounters(rows,"outbound-rtp");
       const active=this.sourceActive(p);
-      const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
       const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active,typeof ingress==="number"?"ingress":"sender");
-      if(!path || path.flat<3 || path.attempts>=4 || this.publications.get(source)!==p)continue;
-      path.flat=0;path.state="recovering";path.attempts++;
+      // Preserve the initial three-second confidence window; confirmed
+      // escalations need only two observations at the faster sample cadence.
+      // After republish, a fresh flat RTP observation plus ongoing capture
+      // confirms the earlier repairs failed; do not repeat their confidence wait.
+      if(!path || path.flat<(path.confirmed?(path.attempts===3?1:2):6) || path.attempts>=4 || this.publications.get(source)!==p)continue;
+      path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
       this.recordHealth(p.id,["replace_track","restart_send_ice","republish","replace_send_transport"][path.attempts-1]);
       const track=p.track;
       if(!track)continue;
       if(path.attempts===1){
         try {
           this.retained.set(source,track);
-          await p.replaceTrack({track:null});
+          await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
           if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){
             if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();continue;
           }
-          await p.replaceTrack({track});
+          await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
         } catch(error) {
           if(generation!==this.generation || this.publications.get(source)!==p){
             if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
@@ -216,9 +283,9 @@ export class Call {
         }
       }else if(path.attempts===2 && this.send){
         const send=this.send,iceParameters=await this.request("restartIce",{transportId:send.id});
-        if(generation===this.generation && this.send===send)await send.restartIce({iceParameters});
+        if(generation===this.generation && this.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
       }else if(path.attempts===4){
-        await this.replaceMediaTransport("send",generation);
+        await this.measureHealthPhase(p.id,'replace_send_transport',()=>this.replaceMediaTransport("send",generation));
         const replacement=this.publications.get(source);
         if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
         return;
@@ -226,9 +293,17 @@ export class Call {
         this.retained.set(source,track);this.publications.delete(source);p.close();
         await this.request("closeProducer",{producerId:p.id});
         if(generation===this.generation && this.desired.has(source)){
-          await this.publish(source);
+          await this.measureHealthPhase(p.id,'republish',()=>this.publish(source));
           const replacement=this.publications.get(source);
           if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
+          // Republish retains the capture track. Preserve its independent
+          // activity observer while resetting the new activation's RTP baseline.
+          if(replacement?.track===track){
+            const video=this.videoMeters.get(p.id);
+            if(video){this.videoMeters.delete(p.id);this.videoMeters.set(replacement.id,video);}
+            const audio=this.meters.get(p.id);
+            if(audio){this.meters.delete(p.id);this.meters.set(replacement.id,audio);}
+          }
         }
       }
     }
@@ -236,7 +311,7 @@ export class Call {
       for(const producer of evidence.producers){
         if(producer.connection===evidence.connection||this.policyPaused.has(producer.id))continue;
         if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
-        const packets=producer.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
+        const packets=sourceCounters(producer.stats,"inbound-rtp").packetsReceived;
         const previous=this.serverPackets.get(producer.id);
         if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
         if(!this.seenProducers.has(producer.id) && !this.tombstones.has(producer.id))this.subscribe(producer.id,producer.connection);
@@ -246,21 +321,23 @@ export class Call {
         if(generation!==this.generation)return;
         const r=rows.find(r=>r.type==="inbound-rtp");
         // Sparse DTX and static sources provide insufficient evidence of expected media.
-        const eligible=!producer.paused && typeof previous==="number" && packets-previous>10;
+        const eligible=!producer.paused && typeof packets==="number" && typeof previous==="number" && packets-previous>5;
         // A natively muted receiver plus positive exact-Producer ingress is
         // independent evidence of no delivery, even before its first RTP report.
         const paused=evidence.consumers.find((v:any)=>v.id===c.id)?.paused===true;
         const count=(c.kind==="video" ? r?.framesDecoded : r?.packetsReceived) ?? ((paused||c.track.muted)?0:undefined);
         const path=this.observeHealth(c.id,count,eligible);
-        if(!path || path.flat<3 || path.attempts>=4 || this.consumers.get(producer.id)!==c)continue;
-        path.flat=0;path.state="recovering";path.attempts++;
+        // A second recreation on the same failed video transport adds no repair.
+        if(path)path.maxAttempts=c.kind==="video"?3:4;
+        if(!path || path.flat<(path.confirmed?2:6) || path.attempts>=(path.maxAttempts??4) || this.consumers.get(producer.id)!==c)continue;
+        path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
         if(c.kind==="video" && path.attempts===1){
           this.recordHealth(c.id,"request_keyframe");
-          await this.request("requestKeyFrame",{consumerId:c.id});continue;
+          await this.requestVideoKeyFrame(c);continue;
         }
-        if(path.attempts===4){
+        if(path.attempts===path.maxAttempts){
           this.recordHealth(c.id,"replace_recv_transport");
-          await this.replaceMediaTransport("recv",generation);
+          await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport("recv",generation));
           const replacement=this.consumers.get(producer.id);
           if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
           return;
@@ -289,16 +366,19 @@ export class Call {
   private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver") {
     let path=this.healthPaths.get(id);
     if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
+    // A positive counter proves this activation has started; subsequent stalls
+    // need confidence, not a fresh initial-media startup grace.
+    if(typeof packets==="number" && packets>0)path.started=true;
     // Sender egress and SFU ingress do not share a counter baseline.
     if(path.counterOrigin!==counterOrigin){path.counterOrigin=counterOrigin;path.packets=undefined;path.reset=false;path.flat=0;path.moving=0;}
     path.expectedActivity=eligible?"active":"unknown";
     if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;
     if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
     if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible || path.reset){if(path.state!=="exhausted")path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
-    if(packets>path.packets){path.flat=0;if(++path.moving>=3)path.state="healthy";}
-    else if(Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
+    if(packets>path.packets){path.flat=0;if(++path.moving>=3){path.state="healthy";path.confirmed=false;}}
+    else if(path.started || path.attempts>0 || Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
     path.packets=packets;
-    if(path.flat>=3 && path.attempts>=4){
+    if(path.flat>=(path.confirmed?2:6) && path.attempts>=(path.maxAttempts??4)){
       path.state="exhausted";
       if(!path.reported){
         path.reported=true;
@@ -432,6 +512,8 @@ export class Call {
         this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
+      } else if(m.event==='consumerLayers'){
+        this.syncDecoderLayer(m.data);
       } else if (m.event === "producerClosed") {
         this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);
         if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
@@ -497,14 +579,14 @@ export class Call {
         new JetbridgeError("not_connected", "Connect first"),
       );
     const id = ++this.sequence;
-    return new Promise((resolve, reject) => {
+    return this.measureHealthPhase(String(id),`signal:${method}`,()=>new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new JetbridgeError("request_timeout", `${method} timed out`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.socket!.send(JSON.stringify({ id, method, data }));
-    });
+    }));
   }
   private applySenderDemand(id:string){
     const generation=this.generation;
@@ -542,7 +624,7 @@ export class Call {
           if(!(e instanceof JetbridgeError)||e.code!=='room_busy')throw e;
           const remaining=deadline-performance.now();
           if(remaining<=0)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
-          await new Promise(r=>setTimeout(r,Math.min(remaining,Math.min(800,50*2**Math.min(attempt++,5))*(0.5+Math.random()*0.5))));
+          await new Promise(r=>setTimeout(r,Math.min(remaining,Math.min(200,50*2**Math.min(attempt++,3))*(0.5+Math.random()*0.5))));
           if(performance.now()>=deadline)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
         }
       }
@@ -600,14 +682,18 @@ export class Call {
         check();
         this.recv = this.device.createRecvTransport({...recvOptions, ...ice});
       }
-      for (const t of [this.send, this.recv])
-        t?.on("connect", ({ dtlsParameters }, ok, fail) => {
+      for (const t of [this.send, this.recv]){
+        if(!t)continue;
+        t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${t.direction}:${state}`,Date.now(),generation));
+        t.observer.on('close',()=>this.recordHealthPhase(t.id,`${t.direction}:closed`,Date.now(),generation));
+        t.on("connect", ({ dtlsParameters }, ok, fail) => {
           if (generation !== this.generation) return fail(new Error("Obsolete transport"));
           this.request("connectTransport", {
             transportId: t.id,
             dtlsParameters,
           }).then(() => ok(), fail);
         });
+      }
       const send = this.send;
       send?.on("produce", ({ kind, rtpParameters, appData }, ok, fail) => {
         if (generation !== this.generation) return fail(new Error("Obsolete transport"));
@@ -648,6 +734,8 @@ export class Call {
     const options=await this.request("createTransport",{direction});
     if(generation!==this.generation){await this.request("closeTransport",{transportId:options.id});return;}
     const t=direction==="send"?this.device.createSendTransport({...options,...this.mediaIce}):this.device.createRecvTransport({...options,...this.mediaIce});
+    t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${direction}:${state}`,Date.now(),generation));
+    t.observer.on('close',()=>this.recordHealthPhase(t.id,`${direction}:closed`,Date.now(),generation));
     t.on("connect",({dtlsParameters},ok,fail)=>{
       if(generation!==this.generation)return fail(new Error("Obsolete transport"));
       this.request("connectTransport",{transportId:t.id,dtlsParameters}).then(ok,fail);
@@ -661,7 +749,7 @@ export class Call {
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
     }else{
       this.recv=t;
-      const evidence=await this.request("mediaEvidence");
+      const evidence=await this.request("mediaEvidence",{detail:'health'});
       if(generation!==this.generation)return;
       for(const p of evidence.producers)if(p.connection!==evidence.connection&&!this.tombstones.has(p.id))this.subscribe(p.id,p.connection);
       await this.subscriptions;
@@ -721,10 +809,14 @@ export class Call {
       for (const t of old) if (t) {t.close(); await this.request("closeTransport", {transportId:t.id});}
       if (next !== this.generation) return;
       await this.prepareMedia(renewed, next);
-      for (const [source,track] of this.retained) {
+      // Desired sources include capture/produce work still awaiting its reply.
+      // Recheck intent after each await so unpublish/leave cannot recapture it.
+      for (const source of [...this.desired]) {
+        if(next !== this.generation || !this.desired.has(source))continue;
+        const track=this.retained.get(source);
         const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
         if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) await this.publish(source);
-        else {track.stop();this.retained.delete(source);this.desired.delete(source);}
+        else {track?.stop();this.retained.delete(source);this.desired.delete(source);}
       }
       this.scheduleRenewal(renewed.expires_at);
     } catch (error) {if(next === this.generation){this.socket?.close();this.dispose();}throw error;}
@@ -774,11 +866,13 @@ export class Call {
           });
           serverId = options.id;
           if (!current()) return;
-          consumer = await recv.consume(options);
+          consumer = await this.measureHealthPhase(options.id,'consume',()=>recv.consume(options));
           if (!current()) return;
           await this.request("resume", {consumerId: consumer.id});
           if (!current()) return;
           this.consumers.set(id, consumer);
+          const committed=consumer;
+          committed.observer.on('close',()=>this.clearDecoderLayer(committed.id));
           this.onTrack?.(consumer.track, id, connection);
           return;
         } catch (e) {
@@ -932,9 +1026,15 @@ export class Call {
       const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
       return {id:t.id,direction:t.direction,state:t.connectionState,localClass:local?.candidateType??null,remoteClass:remote?.candidateType??null,protocol:local?.protocol??null};
     }));
+    // Background health uses the cheap source/selection projection. A problem
+    // report explicitly requests the full OS/Worker observations once.
+    let diagnosticEvidence=this.serverEvidence;
+    if(this.state==='joined'&&this.socket?.readyState===WebSocket.OPEN){
+      try{diagnosticEvidence=await this.request('mediaEvidence');}catch{}
+    }
     if(generation!==this.generation)throw new JetbridgeError("obsolete_activation","Diagnostic activation changed");
-    const report={version:1,at:Date.now(),activation:generation,state:this.state,lastCloseReason:this.lastCloseReason,server:this.serverEvidence??null,
-      media,paths,health:this.mediaHealth(),recovery:this.healthEvents.slice(-60),
+    const report={version:1,at:Date.now(),activation:generation,state:this.state,lastCloseReason:this.lastCloseReason,server:diagnosticEvidence??null,
+      media,paths,health:this.mediaHealth(),recovery:this.healthEvents.slice(-60),recoveryPhases:this.healthPhases.slice(-160),
       playback:playback.filter(p=>this.consumers.has(p.producerId)).slice(0,32).map(p=>({producerId:p.producerId,paused:typeof p.paused==="boolean"?p.paused:undefined,readyState:typeof p.readyState==="number"?p.readyState:undefined,playRejected:typeof p.playRejected==="boolean"?p.playRejected:undefined}))};
     let encoded=JSON.stringify(report);
     if(new TextEncoder().encode(encoded).length>65536)encoded=JSON.stringify({version:1,at:report.at,activation:generation,state:this.state,truncated:true});
@@ -1009,6 +1109,8 @@ export class Call {
     this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.transportRepairs.clear();
+    for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
+    this.keyframeRequests.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();
     ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
     for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
