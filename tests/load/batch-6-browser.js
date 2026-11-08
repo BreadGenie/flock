@@ -21,9 +21,10 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher',micro
   const endpoint={ws,transport,request,device,consumers:[],elements:[],index:Number(subject.split('-')[1])};endpoints.push(endpoint);
   if(publish){
    transport.on('produce',({kind,rtpParameters,appData},ok,fail)=>{request('produce',{transportId:transport.id,kind,rtpParameters,source:kind==='video'?(appData.source??'camera'):'mic'}).then(ok,fail);});
-   const context=new AudioContext(),osc=context.createOscillator(),destination=context.createMediaStreamDestination();osc.frequency.value=440;const gain=context.createGain();gain.gain.value=microphoneGain;osc.connect(gain).connect(destination);osc.start();await context.resume();
-   endpoint.audio=context;endpoint.osc=osc;
-   const video=camera?(await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720,frameRate:30},audio:false})).getVideoTracks()[0]:undefined;
+   let context,osc,destination,gain;
+   if(microphone){context=new AudioContext();osc=context.createOscillator();destination=context.createMediaStreamDestination();osc.frequency.value=440;gain=context.createGain();gain.gain.value=microphoneGain;osc.connect(gain).connect(destination);osc.start();await context.resume();endpoint.audio=context;endpoint.osc=osc;}
+
+   const video=camera?(await(window.sharedCamera??=navigator.mediaDevices.getUserMedia({video:{width:1280,height:720,frameRate:30},audio:false}))).getVideoTracks()[0].clone():undefined;
    endpoint.gain=gain;
    endpoint.sources=[];
    if(microphone)endpoint.sources.push(await transport.produce({track:destination.stream.getAudioTracks()[0]}));
@@ -58,12 +59,13 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher',micro
  }))})));
  if(publisher)await endpoint(publisherSubject,true);
  window.controller={
-  setGain(value){for(const e of endpoints)e.gain?.gain.setValueAtTime(value,e.audio.currentTime);},
+  setGain(value){for(const e of endpoints)if(e.gain)e.gain.gain.setValueAtTime(value,e.audio.currentTime);},
   async join(offset,count){await Promise.all(Array.from({length:count},(_,j)=>endpoint('receiver-'+(offset+j))));return times;},
   sample,
   async senderStats(){const source=endpoints.find(e=>e.sources);return source?Promise.all(source.sources.map(async p=>({producer:p.id,stats:[...(await p.getStats()).values()].filter(s=>s.type==='outbound-rtp')}))):[];},
   async close(){for(const e of endpoints){e.transport.close();e.ws.close();clearInterval(e.timer);clearInterval(e.screenTimer);clearInterval(e.renewal);e.osc?.stop();await e.audio?.close();for(const el of e.elements)el.remove();}}
  };
+ (window.controllers??=[]).push(window.controller);
 };
 
 window.startSpot=async({room,subject})=>{

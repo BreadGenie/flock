@@ -5,19 +5,19 @@ import {createInterface} from 'node:readline';
 const direct='http://103.48.90.155:7898',base='http://127.0.0.1:17898',total=Number(process.env.TOTAL??250),publishers=Number(process.env.PUBLISHERS??49);
 const room=await(await fetch(base+'/room')).text();
 const browser=await chromium.launch({headless:true,args:['--no-sandbox','--use-fake-device-for-media-stream=fps=30','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required',`--unsafely-treat-insecure-origin-as-secure=${base}`]});
-const pages=[],spots=[];let child;
+const pages=[],spots=[];let child,stats;
 const deadline=setTimeout(()=>{console.log('ROW_DEADLINE');process.exitCode=3;void close()},540000);
-async function close(){clearTimeout(deadline);child?.kill('SIGTERM');await browser.close();proxy.closeAllConnections();await new Promise(r=>proxy.close(r));}
+async function close(){clearTimeout(deadline);clearInterval(stats);child?.kill('SIGTERM');await browser.close();proxy.closeAllConnections();await new Promise(r=>proxy.close(r));}
 try{
  console.log('BATCH6_ROW',JSON.stringify({total,publishers,room,browser:browser.version(),at:Date.now()}));
+ const p=await browser.newPage();p.on('pageerror',e=>console.log('PUBLISHER_PAGE_ERROR',String(e)));await p.goto(base);await p.waitForFunction(()=>typeof window.startProbe==='function');
  for(let i=0;i<publishers;i++){
-  const p=await browser.newPage();pages.push(p);p.on('pageerror',e=>console.log('PUBLISHER_PAGE_ERROR',i,String(e)));
-  await p.goto(base);await p.waitForFunction(()=>typeof window.startProbe==='function');
+  pages.push(p);
   await p.evaluate(({room,i})=>window.startProbe({room,publisher:true,publisherSubject:'publisher-'+i,microphone:i<8,camera:true,screen:i<2,microphoneGain:i<3?0.2:0.000001}),{room,i});
   console.log('PUBLISHER_ADMITTED',i,Date.now());
  }
  console.log('PUBLISHER_READY',room,'publishers',publishers);
- const stats=setInterval(async()=>{try{console.log('PUBLISHER_STATS',JSON.stringify(await Promise.all(pages.map(async(p,i)=>({publisher:i,sources:await p.evaluate(()=>window.controller.senderStats())})))))}catch{}},5000);
+ stats=setInterval(async()=>{try{console.log('PUBLISHER_STATS',JSON.stringify(await Promise.all(pages.map(async(p,i)=>({publisher:i,sources:await p.evaluate(i=>window.controllers[i].senderStats(),i)})))))}catch{}},5000);
  for(let i=0;i<2;i++){
   const p=await browser.newPage();spots.push(p);p.on('console',m=>{if(m.text().startsWith('SPOT_'))console.log(m.text())});await p.goto(base);await p.waitForFunction(()=>typeof window.startSpot==='function');
   console.log('SPOT_JOIN',JSON.stringify(await p.evaluate(({room,i})=>window.startSpot({room,subject:i===0?'sample-receiver':'recorder-shared-stage'}),{room,i})));
