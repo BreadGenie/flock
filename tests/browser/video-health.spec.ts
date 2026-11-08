@@ -5,8 +5,9 @@ for(const mode of ['stopped','encoder','never','missing','brief','post-pause','t
  test.setTimeout(90000);
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  await observeReceiveEpochs(context);
- const a=await context.newPage(),b=await context.newPage();let hideSourceStats=false,hideIngress=false;
- await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if((hideSourceStats||hideIngress)&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
+ const a=await context.newPage(),b=await context.newPage();let hideSourceStats=false,hideIngress=false;const layers:any[]=[];
+ await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'a',...m.data});if((hideSourceStats||hideIngress)&&m.result?.observedAt)for(const p of m.result.producers)if(p.connection===m.result.connection&&p.kind==='video')p.stats=[];socket.send(JSON.stringify(m));});});
+ await b.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();server.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.event==='consumerLayers')layers.push({at:Date.now(),peer:'b',...m.data});socket.send(raw);});});
  try{
   await a.addInitScript(({mode,firefox})=>{
    const w=window as any;w.senders=[];w.blockVideo=mode==='never';
@@ -90,7 +91,7 @@ for(const mode of ['stopped','encoder','never','missing','brief','post-pause','t
   // A republish can leak one frame before the old-transport fault is reapplied.
   // Full transport recovery requires a new native send transport as well as decode.
   await progressUntil(35000,unaffected,async()=>{const rows=await sample(b);const current=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const expected=current.producers.find((p:any)=>p.kind==='video')?.id;if(mode==='transport'&&current.transports.some((t:any)=>t.id===originalSend))return false;return rows.some((s:any)=>s.producerId===expected&&(mode!=='transport'||s.producerId!==affected.producerId)&&s.framesDecoded>(mode==='transport'||mode==='never'?0:stopped.framesDecoded)&&s.bytesReceived>(mode==='transport'||mode==='never'?0:stopped.bytesReceived)&&(typeof stopped?.totalAudioEnergy!=='number'||s.totalAudioEnergy>stopped.totalAudioEnergy));});
-  const repairMs=Date.now()-start;if(mode==='transport')expect(repairMs).toBeLessThan(9000);const report=JSON.parse(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));const attempt=report.recovery.find((e:any)=>e.id===affected.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();if(mode==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_send_transport')).toBe(true);console.log('sender',mode,'detection/repair ms',attempt.at-start,repairMs);
+  const repairMs=Date.now()-start;const report=JSON.parse(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));if(mode==='transport')console.log('SENDER_PHASE_PROOF',JSON.stringify({mode,start,repairMs,recovery:report.recovery,phases:report.recoveryPhases,layers}));if(mode==='transport')expect(repairMs).toBeLessThan(9000);const attempt=report.recovery.find((e:any)=>e.id===affected.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();if(mode==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_send_transport')).toBe(true);console.log('sender',mode,'detection/repair ms',attempt.at-start,repairMs);
   for(let i=0;i<3;i++){const x=await sample(b);await unaffected();const y=await sample(b);if(mode==='transport'){const current=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());for(const p of current.producers){const old=x.find((r:any)=>r.producerId===p.id),next=y.find((r:any)=>r.producerId===p.id);expect(next.bytesReceived).toBeGreaterThan(old.bytesReceived);if(p.kind==='video')expect(next.framesDecoded).toBeGreaterThan(old.framesDecoded);}continue;}expect(y.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived).toBeGreaterThan(x.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived);expect(y.find((s:any)=>s.kind==='video').bytesReceived).toBeGreaterThan(x.find((s:any)=>s.kind==='video').bytesReceived);}
   if(mode==='post-pause'){
     const count=JSON.parse(await a.evaluate(async()=>(window as any).jetbridge.exportDiagnostics())).recovery.length;
@@ -112,5 +113,5 @@ for(const mode of ['stopped','encoder','never','missing','brief','post-pause','t
     await progressUntil(5000,unaffected,async()=>(await sample(b)).some((s:any)=>s.producerId===before.producerId&&s.consumerId===before.consumerId&&s.framesDecoded>before.framesDecoded));
   }
   const after=await sample(a);expect(reverse.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived))).toBe(true);
- }catch(error){console.log('FAULT ERROR',String(error));console.log(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await context.close();}
+ }catch(error){console.log('FAULT ERROR',String(error));console.log('SENDER_LAYER_PROOF',JSON.stringify({mode,layers}));console.log(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await context.close();}
 });

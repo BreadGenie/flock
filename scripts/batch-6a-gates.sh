@@ -2,8 +2,8 @@
 # Every command runs sequentially on one committed revision; preserve all failures.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-attempt=${1:?attempt number 1, 2 or 3}
-[[ "$attempt" == 1 || "$attempt" == 2 || "$attempt" == 3 ]] || exit 1
+attempt=${1:?attempt number 1 through 5}
+[[ "$attempt" =~ ^[1-5]$ ]] || exit 1
 # The user-requested resize interrupted attempt 1. Count completed sequences,
 # rather than spending an attempt on a reboot that terminated the test runner.
 python3 - <<'PYLIMIT'
@@ -13,8 +13,10 @@ completed=0
 for p in Path('docs/batch-6a-artifacts').glob('gate-attempt-*/results.json'):
     rows=json.loads(p.read_text())['commands']
     completed+=bool(rows) and all('EXIT' in r.get('meta',{}) for r in rows)
-if completed>=2:
-    sys.exit('Refusing a third completed full gate')
+# The continuation explicitly authorizes two additional completed sequences.
+# Attempts 2 and 3 are retained failures; attempts 4 and 5 are the new allowance.
+if completed>=4:
+    sys.exit('Refusing a fifth completed full gate: continuation allowance exhausted')
 PYLIMIT
 [[ $? == 0 ]] || exit 1
 out=docs/batch-6a-artifacts/gate-attempt-$attempt
@@ -23,7 +25,7 @@ mkdir -p "$out"
 sha=$(git rev-parse HEAD)
 status=0
 run(){
- [[ $(git rev-parse HEAD) == "$sha" ]] && git diff --exit-code --quiet || exit 1
+ [[ $(git rev-parse HEAD) == "$sha" ]] && git diff --exit-code --quiet && git diff --cached --exit-code --quiet || exit 1
  ./scripts/scale-evidence.sh "$out/$1.log" "${@:2}" || status=1
  python3 scripts/scale-batch-5-gate-report.py "$out"
 }

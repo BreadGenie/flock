@@ -25,7 +25,9 @@ export async function observeReceiveEpochs(context:BrowserContext) {
     const remember=(report:RTCStatsReport)=>{
       for(const row of report.values())if(row.type==='inbound-rtp'){
         const history=w.nativeProgressReports.get(row.id)??[];
-        history.push({timestamp:row.timestamp,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived});
+        history.push({timestamp:row.timestamp,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived,ssrc:row.ssrc,
+          framesDecoded:row.framesDecoded,framesReceived:row.framesReceived,framesDropped:row.framesDropped,
+          keyFramesDecoded:row.keyFramesDecoded,frameWidth:row.frameWidth,frameHeight:row.frameHeight});
         w.nativeProgressReports.set(row.id,history.slice(-8));
         if(w.nativeProgressReports.size>64)w.nativeProgressReports.delete(w.nativeProgressReports.keys().next().value);
       }
@@ -71,8 +73,13 @@ export async function sampleInbound(page:import('@playwright/test').Page) {
         if(!warming){
           const observation={wall:Date.now(),monotonic:performance.now(),peer:w.progressPeer,
             subject:(document.querySelector('#subject') as HTMLInputElement)?.value};
-          return {observation,rows:rows.map((r:any)=>({...r,receiveEpoch:epoch,
-            observation:{...observation,native:w.nativeProgressReports?.get(r.statsId)?.findLast((n:any)=>n.bytesReceived===r.bytesReceived&&n.packetsReceived===r.packetsReceived)}}))};
+          return {observation,rows:rows.map((r:any)=>{
+            const video=document.getElementById(r.producerId) as HTMLVideoElement|null;
+            const quality=video?.getVideoPlaybackQuality?.();
+            const playback=r.kind==='video'&&video?{width:video.videoWidth,height:video.videoHeight,time:video.currentTime,frames:quality?.totalVideoFrames,dropped:quality?.droppedVideoFrames}:undefined;
+            return {...r,receiveEpoch:epoch,observation:{...observation,playback,
+              native:w.nativeProgressReports?.get(r.statsId)?.findLast((n:any)=>n.bytesReceived===r.bytesReceived&&n.packetsReceived===r.packetsReceived)}};
+          })};
         }
       }
       await new Promise(r=>setTimeout(r,20));
