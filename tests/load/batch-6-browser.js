@@ -73,13 +73,22 @@ window.startSpot=async({room,subject})=>{
  call.onError=e=>console.log('SPOT_ERROR',String(e));
  call.onTrack=(track,id)=>{const el=document.createElement(track.kind==='video'?'video':'audio');el.autoplay=true;el.muted=track.kind==='video';el.srcObject=new MediaStream([track]);document.body.append(el);void el.play().catch(()=>{});elements.set(id,el);arrivals.push({id,kind:track.kind,at:Date.now()});};
  call.onTrackClosed=id=>{elements.get(id)?.remove();elements.delete(id)};
+ let demandPromise,selection;
+ call.onPublications=pubs=>{
+  if(demandPromise)return;
+  const cameras=pubs.filter(p=>p.kind==='video'&&p.source==='camera'),screens=pubs.filter(p=>p.source==='screen');
+  if(!cameras.length)return;
+  selection={visible:cameras.slice(0,1).map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2})),pins:[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))]};
+  demandPromise=call.setReceiverDemand(1,selection);
+ };
  const began=Date.now();
  const grant=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:['subscribe']})})).json();
- await call.connect('ws://'+location.host+'/signal');await call.join(grant);
+ await call.connect('ws://'+location.host+'/signal');await call.join(grant);await demandPromise;
  const pubs=call.getPublications(),cameras=pubs.filter(p=>p.kind==='video'&&p.source==='camera'),screens=pubs.filter(p=>p.source==='screen');
  const visible=cameras.slice(0,1).map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}));
  const pins=[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))];
- await call.setReceiverDemand(1,{visible,pins});
+ // Initial scoped intent is configured through the public inventory/demand seam during preparation.
+ await demandPromise;
  window.spot={call,async sample(){return {at:Date.now(),began,arrivals,publications:call.getPublications(),inbound:await call.inboundStats(),videos:[...elements].filter(([,el])=>el.tagName==='VIDEO').map(([id,el])=>({id,width:el.videoWidth,height:el.videoHeight,frames:el.getVideoPlaybackQuality().totalVideoFrames}))}},async close(){await call.leave();for(const el of elements.values())el.remove();}};
  return {joinedMs:Date.now()-began,visible,pins};
 };
