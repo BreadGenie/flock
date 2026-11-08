@@ -1,6 +1,7 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
@@ -8,7 +9,7 @@ for(const limit of [1,2])test(`one Media Session spills at ${limit} participants
  const app=await start({port:0,rtcPort:50170,workerCount:2,roomWorkerParticipantLimit:limit,testParticipantLimit:6});
  const port=(app.server.address() as any).port,base=`http://127.0.0.1:${port}`;
  const sockets:WebSocket[]=[];
- const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const secret=fixture.alpha.secret;
  try{
   const health=await (await fetch(base+'/health')).json();assert.equal(health.workers.length,2);
   const room='placement-'+randomUUID(),homes:string[]=[],ports:number[]=[];
@@ -31,7 +32,7 @@ for(const limit of [1,2])test(`one Media Session spills at ${limit} participants
 test('ordinary 2-, 3- and 10-person rooms stay on one Worker without pipes; new rooms balance',async()=>{
  const app=await start({port:0,rtcPort:50176,workerCount:3,testParticipantLimit:10});
  const base=`http://127.0.0.1:${(app.server.address() as any).port}`,sockets:WebSocket[]=[];
- const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const secret=fixture.alpha.secret;
  try{
   for(const size of [2,3,10]){
    const room='affinity-'+randomUUID(),homes:string[]=[];

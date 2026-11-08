@@ -51,6 +51,10 @@ export async function start(
   const store = openStore();
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const rooms = new Map<string, Room>();
+  const cleanupTasks = new Set<Promise<unknown>>();
+  const ownCleanup = (task:Promise<unknown>) => {
+    cleanupTasks.add(task);void task.then(()=>cleanupTasks.delete(task),()=>cleanupTasks.delete(task));
+  };
   let pool:ExecutionPool;
   try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??125),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onFailure:async shards=>{
     for(const room of [...rooms.values()])for(const shard of shards)if(room.shards.has(shard)){
@@ -120,7 +124,7 @@ export async function start(
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     // Fault entries are receiver-owned, including publications owned by another peer.
     for(const key of testBlackholes.keys())if(key.startsWith(peer.grant.connection+":"))testBlackholes.delete(key);
-    void store.call("release-connection", { project: peer.grant.project, connection: peer.grant.connection }).catch((e) => console.error("Connection release pending", e.code));
+    ownCleanup(store.call("release-connection", { project: peer.grant.project, connection: peer.grant.connection }).catch((e) => console.error("Connection release pending", e.code)));
     clearTimeout(peer.timer);
     for (const p of peer.producers.values()) {
       for (const other of room.peers)
@@ -130,7 +134,7 @@ export async function start(
     reconcileAudio(room);reconcileVideo(room);
     if (!room.peers.size && !preserve) {
       clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
-      for(const shard of room.shards)void pool.retire(shard).catch(()=>{});
+      for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
       rooms.delete(roomKey(peer.grant.project, peer.grant.room));
     }
   }
@@ -190,7 +194,8 @@ export async function start(
   }
   const enforced = new Map<string,string>();
   let polling = false;
-  const delivery = setInterval(async () => {
+  let deliveryFlight:Promise<void>|undefined;
+  const pollAuthority = async () => {
     if (polling) return;
     polling = true;
     try {
@@ -221,7 +226,8 @@ export async function start(
       await store.call("reconcile", {});
     } catch (e) { console.error("Authority delivery pending", (e as Error).message); }
     finally { polling = false; }
-  }, 1000);
+  };
+  const delivery=setInterval(()=>{if(!polling)deliveryFlight=pollAuthority();},1000);
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
@@ -368,7 +374,7 @@ export async function start(
                 await store.call("activate", {project:g.project,connection:g.connection,generation:home.shard.generation},timing=>{scaleTiming.activate=timing;});
                 if (ws.readyState !== WebSocket.OPEN) {
                   if (!room.peers.size) {
-                    clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();for(const shard of room.shards)void pool.retire(shard).catch(()=>{});
+                    clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
                     rooms.delete(key);
                   }
                   throw new Error("Socket closed");
@@ -732,9 +738,9 @@ export async function start(
     });
     ws.on("close", () => {
       clearTimeout(authDeadline);
-      void queue.finally(() => {
+      ownCleanup(queue.finally(() => {
         if (peer && room) cleanup(peer, room);
-      });
+      }));
     });
     ws.on("error", () => {});
   });
@@ -750,21 +756,27 @@ export async function start(
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
+  let closing:Promise<void>|undefined;
   return {
     server,
     store,
-    async close() {
+    close() {return closing??=(async()=>{
       clearInterval(delivery);
+      await deliveryFlight;
       await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
-      for (const ws of wss.clients) ws.terminate();
+      await Promise.all([...wss.clients].map(ws=>new Promise<void>(done=>{
+        if(ws.readyState===WebSocket.CLOSED){done();return;}
+        ws.once('close',()=>done());ws.terminate();
+      })));
       wss.close();
       for (const room of rooms.values()){clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
         for (const p of room.peers) clearTimeout(p.timer);}
+      while(cleanupTasks.size)await Promise.all([...cleanupTasks]);
       await pool.close();
       for(const room of rooms.values())for(const shard of room.shards)await store.call("retire",{project:room.project,session:room.session,generation:shard.generation}).catch(()=>{});
       await new Promise<void>((r) => server.close(() => r()));
 
-    },
+    })();},
   };
 }
 if (

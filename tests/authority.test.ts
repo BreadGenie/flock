@@ -1,7 +1,8 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 function client(url:string) {
@@ -12,7 +13,7 @@ function client(url:string) {
 }
 test('action grants, fresh reconnect, live renewal and typed moderation receipts',async()=>{
  const app=await start({port:7889,rtcPort:50098});const sockets:WebSocket[]=[];
- const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const secret=fixture.alpha.secret;
  const base='http://127.0.0.1:7889';
  const post=async(path:string,body:any)=>{const r=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify(body)});return {status:r.status,...await r.json()};};
  try {
@@ -48,14 +49,14 @@ test('action grants, fresh reconnect, live renewal and typed moderation receipts
 test('gateway restart mid-call refuses replacement before margin and rejoins after it', {timeout:90000}, async()=>{
  const {spawn}=await import('node:child_process');
  const {once}=await import('node:events');
- const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
- const base='http://127.0.0.1:7893';
+ const secret=fixture.alpha.secret;
+ let port=0,base='';
  let child:any;
  const sockets:WebSocket[]=[];
  const launch=async()=>{
-  child=spawn(process.execPath,['packages/server/dist/index.js','--fixture-ports'],{env:{...process.env,SERVER_PORT:'7893',RTC_PORT:'50097'},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['packages/server/dist/index.js','--fixture-ports'],{env:{...process.env,SERVER_PORT:String(port),RTC_PORT:'50097'},stdio:['ignore','pipe','pipe']});
   child.stderr.pipe(process.stderr);
-  await new Promise<void>((resolve,reject)=>{child.stdout.on('data',(s:Buffer)=>{if(s.toString().includes('signaling ready'))resolve();});child.once('exit',()=>reject(new Error('gateway exited')));});
+  await new Promise<void>((resolve,reject)=>{let output='';child.stdout.on('data',(s:Buffer)=>{output+=s;const ready=output.match(/Jetbridge signaling ready on (\{[^\n]+\}); UDP/);if(ready){port=JSON.parse(ready[1]).port;base=`http://127.0.0.1:${port}`;resolve();}});child.once('exit',()=>reject(new Error('gateway exited')));});
  };
  const room='restart-'+randomUUID();
  const join=async()=>{

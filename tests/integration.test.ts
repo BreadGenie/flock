@@ -1,7 +1,8 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { WebSocket } from "ws";
 import { start } from "../packages/server/src/index.js";
 function client(url: string) {
@@ -43,7 +44,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
   const base = `http://127.0.0.1:${address.port}`;
   const sockets: WebSocket[] = [];
   try {
-    const [alpha, beta] = JSON.parse(readFileSync(".dev/data/credentials.json", "utf8")).projects;
+    const [alpha, beta] = fixture.projects;
     const mint = async (
       secret: string,
       room: string,
@@ -60,21 +61,21 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
     const a = await mint(alpha.secret, room, "alice");
     const b = await mint(beta.secret, room, "bob");
     assert.equal(
-      (await mint(beta.secret, room, "bob", { project: "alpha" })).status,
+      (await mint(beta.secret, room, "bob", { project: alpha.id })).status,
       403,
     );
     const read = (secret: string, project: string) =>
       fetch(`${base}/v1/projects/${project}/rooms/${room}`, {
         headers: { authorization: `Bearer ${secret}` },
       });
-    assert.equal((await read(alpha.secret, "alpha")).status, 200);
-    assert.equal((await fetch(`${base}/v1/projects/alpha/rooms/never-created`, {
+    assert.equal((await read(alpha.secret, alpha.id)).status, 200);
+    assert.equal((await fetch(`${base}/v1/projects/${alpha.id}/rooms/never-created`, {
       headers: {authorization: `Bearer ${alpha.secret}`},
     })).status, 404);
-    assert.equal((await read(beta.secret, "alpha")).status, 403);
+    assert.equal((await read(beta.secret, alpha.id)).status, 403);
     assert.equal(
       (
-        await fetch(`${base}/v1/projects/alpha/rooms/${room}`, {
+        await fetch(`${base}/v1/projects/${alpha.id}/rooms/${room}`, {
           headers: { authorization: `Bearer ${b.token}` },
         })
       ).status,
@@ -84,8 +85,8 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
     sockets.push(c.ws);
     await c.ready;
     for (const data of [
-      { token: b.token, project: "alpha", room: room },
-      { token: a.token, project: "alpha", room: "wrong" },
+      { token: b.token, project: alpha.id, room: room },
+      { token: a.token, project: alpha.id, room: "wrong" },
     ])
       assert.equal(
         (await c.request("join", { ...data, protocol: 1 })).error.code,
@@ -95,7 +96,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
       (
         await c.request("join", {
           token: a.token,
-          project: "alpha",
+          project: alpha.id,
           room: room,
           protocol: 99,
         })
@@ -106,7 +107,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
       (
         await c.request("join", {
           token: a.token,
-          project: "alpha",
+          project: alpha.id,
           room: room,
           protocol: 1,
         })
@@ -115,7 +116,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
     assert.equal(
       (
         await c.request("createTransport", {
-          project: "beta",
+          project: beta.id,
           direction: "send",
         })
       ).error.code,
@@ -128,7 +129,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
       (
         await d.request("join", {
           token: a.token,
-          project: "alpha",
+          project: alpha.id,
           room: room,
           protocol: 1,
         })
@@ -139,7 +140,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
       (
         await d.request("join", {
           token: b.token,
-          project: "beta",
+          project: beta.id,
           room: room,
           protocol: 1,
         })
@@ -179,7 +180,7 @@ test("real gateway rejects cross-project/room join, read and signaling; expires/
     );
     await e.request("join", {
       token: short.token,
-      project: "alpha",
+      project: alpha.id,
       room: expiryRoom,
       protocol: 1,
     });
