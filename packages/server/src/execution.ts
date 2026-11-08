@@ -55,7 +55,7 @@ export class ExecutionPool{
     this.failures.add(flight);void flight.finally(()=>this.failures.delete(flight));
    });
    return slot;
-  }catch(error){worker.close();throw error;}
+  }catch(error){const done=once(worker,'subprocessclose');worker.close();await done;throw error;}
  }
  private async recover(index:number,slot:ExecutionPool['slots'][number]){
   // The native exit is an independent stop proof. An error notification alone

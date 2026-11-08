@@ -51,12 +51,14 @@ export async function start(
   const store = openStore();
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const rooms = new Map<string, Room>();
-  const pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??125),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onFailure:async shards=>{
+  let pool:ExecutionPool;
+  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??125),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onFailure:async shards=>{
     for(const room of [...rooms.values()])for(const shard of shards)if(room.shards.has(shard)){
       room.shards.delete(shard);
       for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room);peer.ws.close(1012,'worker_replaced');}
     }
   }});
+  }catch(error){await meter.close();throw error;}
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const send = (ws: WebSocket, message: unknown) => {
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -284,6 +286,8 @@ export async function start(
     path: "/signal",
     maxPayload: 65536,
   });
+  // HTTP startup errors are rejected by start(), including the forwarded ws error.
+  wss.on("error",()=>{});
   // Serialize room creation and join admission across sockets, not only per socket.
   const admissions = new Map<string,Promise<void>>();
   const reservations = new Map<string,number>();
@@ -734,7 +738,7 @@ export async function start(
     });
     ws.on("error", () => {});
   });
-  await new Promise<void>((resolve, reject) => {
+  try{await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(
       options.port ?? Number(process.env.SERVER_PORT ?? 7880),
@@ -742,6 +746,7 @@ export async function start(
       resolve,
     );
   });
+  }catch(error){clearInterval(delivery);wss.close();await pool.close();await meter.close();throw error;}
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );

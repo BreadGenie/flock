@@ -2,6 +2,7 @@
 # Dedicated audio sink for synthetic WebAudio evidence on a headless devbox.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+./scripts/check-stack.sh
 root="$PWD/.dev/pulse-deps/root/usr/lib"
 export LD_LIBRARY_PATH="$root/x86_64-linux-gnu:$root/x86_64-linux-gnu/pulseaudio:$root/pulse-17.0+dfsg1/modules:$PWD/.dev/firefox-deps/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PULSE_SERVER="unix:$PWD/.dev/firefox-fault-pulse.sock"
