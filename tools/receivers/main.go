@@ -477,6 +477,9 @@ func main() {
 						continue
 					}
 				} else {
+					if source["expected"] == false {
+						continue
+					}
 					if audioCount >= 3 {
 						continue
 					}

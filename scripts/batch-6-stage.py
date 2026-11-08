@@ -16,7 +16,7 @@ print('PRIVATE_DB_DUMP_BYTES', (stage/'control.sql').stat().st_size)
 python=Path(subprocess.check_output(['readlink','-f',str(b/'env/bin/python')],text=True).strip()).parent.parent
 (stage/'python-path').write_text(str(python))
 with tarfile.open(work/'runtime.tgz','w:gz',compresslevel=1) as out:
- for path in ['packages','apps/jetbridge_control','tests/load','scripts','native','node_modules','package.json','yarn.lock','.dev/scale-batch-1/probe.js','.dev/control-bench/env','.dev/control-bench/apps/frappe','.dev/control-bench/sites','.dev/turn']:
+ for path in ['packages','apps/jetbridge_control','tests/load','scripts','native','node_modules','package.json','yarn.lock','.dev/scale-batch-1/probe.js','.dev/native-worker.sha256','.dev/turnserver.conf','.dev/control-bench/env','.dev/control-bench/apps/frappe','.dev/control-bench/sites','.dev/turn']:
   out.add(root/path,arcname='repo/'+path,filter=lambda t:None if '/.git/' in t.name or '/__pycache__/' in t.name else t)
  out.add(python,arcname='python')
  out.add(Path(subprocess.check_output(['which','node'],text=True).strip()).resolve(),arcname='node')
