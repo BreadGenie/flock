@@ -2,9 +2,10 @@ import {server as proxy} from './batch-6-proxy.mjs';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 const base='http://127.0.0.1:17898',direct='http://103.48.90.155:7898',total=Number(process.env.TOTAL??250),publishers=Number(process.env.PUBLISHERS??49),room=await(await fetch(direct+'/room')).text();
-const input=JSON.parse(readFileSync('.dev/scale-batch-6/inputs.json','utf8'));let pub,receivers,browser;const spots=[];let stats=[];let readyResolve,readyReject;
+const input=JSON.parse(readFileSync('.dev/scale-batch-6/inputs.json','utf8'));let pub,receivers,browser;const spots=[];let stats=[],qualityErrors=[],recording=false;const runAt=Date.now();let readyResolve,readyReject;
 const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject});
 try{
  console.log('NATIVE_ROW',JSON.stringify({total,publishers,room,input,at:Date.now()}));
@@ -16,6 +17,8 @@ try{
  const n=total-publishers-spots.length;let count=0,errors=0;let quality;
  async function sample(){console.log('SPOT_SAMPLE',JSON.stringify(await Promise.all(spots.map(p=>p.evaluate(()=>window.spot.sample())))));}
  async function observe(){
+  try{console.log('RECORDER_START',JSON.stringify(await spots[1].evaluate(()=>window.spot.record())));recording=true}catch(e){qualityErrors.push(String(e));console.log('RECORDER_ERROR',String(e))}
+
   for(let i=0;i<Number(process.env.SAMPLE_COUNT??4);i++){await sample();await new Promise(r=>setTimeout(r,2000));}
   // Dynamic policy checks are separately labelled: the current Go receive rig has fixed initial audio Consumers.
   if(process.env.SWITCH==='1'&&publishers>=8){
@@ -30,7 +33,9 @@ try{
  }
  receivers=spawn('.dev/scale-batch-2/receivers',['-url',direct,'-room',room,'-n',String(n),'-burst',process.env.BURST??'5','-hold',process.env.HOLD??'30s','-camera-layer','0','-pin-extra'],{stdio:['ignore','pipe','inherit'],env:{...process.env,GOGC:'25',GOMEMLIMIT:'16GiB'}});
  const result=new Promise(r=>receivers.once('exit',r));
- for await(const l of createInterface({input:receivers.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.timings)count++;if(x.error)errors++;if(count+errors===n&&!quality)quality=observe();}catch{}}
- const code=await result;if(!quality)quality=observe();await quality;
- console.log('NATIVE_ROW_RESULT',JSON.stringify({total,publishers,n,ready:count,setupErrors:errors,receiverExit:code,browser:browser.version(),at:Date.now()}));if(code)process.exitCode=code;
+ for await(const l of createInterface({input:receivers.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.timings)count++;if(x.error)errors++;if(count+errors===n&&!quality)quality=observe().catch(e=>{qualityErrors.push(String(e));console.log("SPOT_OBSERVATION_ERROR",String(e));});}catch{}}
+ const code=await result;if(!quality)quality=observe().catch(e=>{qualityErrors.push(String(e));console.log("SPOT_OBSERVATION_ERROR",String(e));});await quality;
+ if(recording){try{const rec=await spots[1].evaluate(()=>window.spot.stopRecording());if(rec){const data=Buffer.from(rec.data.split(',')[1],'base64');delete rec.data;const path=`docs/scale-batch-6-artifacts/record-n${total}-${runAt}.webm`;writeFileSync(path,data);console.log('RECORDER_RESULT',JSON.stringify({...rec,path,sha256:createHash('sha256').update(data).digest('hex')}));}}catch(e){qualityErrors.push(String(e));console.log('RECORDER_ERROR',String(e))}}
+ for(let i=0;i<spots.length;i++){try{const shot=await spots[i].evaluate(()=>{const p=window.spot.call.getPublications().find(p=>p.source==='screen');return p?{id:p.id,data:window.spot.frame(p.id)}:null});if(shot?.data){const data=Buffer.from(shot.data.split(',')[1],'base64'),path=`docs/scale-batch-6-artifacts/screen-n${total}-${runAt}-${i}.png`;writeFileSync(path,data);console.log('SCREEN_FRAME',JSON.stringify({id:shot.id,path,sha256:createHash('sha256').update(data).digest('hex')}));}}catch(e){console.log('SCREEN_FRAME_ERROR',String(e))}}
+ console.log('NATIVE_ROW_RESULT',JSON.stringify({total,publishers,n,ready:count,setupErrors:errors,receiverExit:code,qualityErrors,browser:browser.version(),at:Date.now()}));if(code!==0||qualityErrors.length)process.exitCode=2;
 } catch(e){console.log('NATIVE_ROW_ERROR',String(e),e.stack);process.exitCode=1;}finally{receivers?.kill('SIGTERM');pub?.kill('SIGTERM');await browser?.close();proxy.closeAllConnections();await new Promise(r=>proxy.close(r));}

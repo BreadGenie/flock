@@ -69,9 +69,10 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher',micro
 };
 
 window.startSpot=async({room,subject})=>{
- const call=new Call(),elements=new Map(),arrivals=[];
+ const call=new Call(),elements=new Map(),arrivals=[];let mixer,destination,recorder,recordingCanvas,recordingTimer,recordingStarted,layoutFrames=0,chunks=[];
+ const mix=track=>{if(mixer&&track.kind==='audio')mixer.createMediaStreamSource(new MediaStream([track])).connect(destination);};
  call.onError=e=>console.log('SPOT_ERROR',String(e));
- call.onTrack=(track,id)=>{const el=document.createElement(track.kind==='video'?'video':'audio');el.autoplay=true;el.muted=track.kind==='video';el.srcObject=new MediaStream([track]);document.body.append(el);void el.play().catch(()=>{});elements.set(id,el);arrivals.push({id,kind:track.kind,at:Date.now()});};
+ call.onTrack=(track,id)=>{mix(track);const el=document.createElement(track.kind==='video'?'video':'audio');el.autoplay=true;el.muted=track.kind==='video';el.srcObject=new MediaStream([track]);document.body.append(el);void el.play().catch(()=>{});elements.set(id,el);arrivals.push({id,kind:track.kind,at:Date.now()});};
  call.onTrackClosed=id=>{elements.get(id)?.remove();elements.delete(id)};
  let demandPromise,selection;
  call.onPublications=pubs=>{
@@ -89,6 +90,15 @@ window.startSpot=async({room,subject})=>{
  const pins=[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))];
  // Initial scoped intent is configured through the public inventory/demand seam during preparation.
  await demandPromise;
- window.spot={call,async sample(){return {at:Date.now(),began,arrivals,publications:call.getPublications(),inbound:await call.inboundStats(),inventory:await call.mediaInventory(),videos:[...elements].filter(([,el])=>el.tagName==='VIDEO').map(([id,el])=>({id,width:el.videoWidth,height:el.videoHeight,frames:el.getVideoPlaybackQuality().totalVideoFrames}))}},async close(){await call.leave();for(const el of elements.values())el.remove();}};
+ window.spot={call,
+ frame(id){const el=elements.get(id);if(!el?.videoWidth)return null;const c=document.createElement('canvas');c.width=el.videoWidth;c.height=el.videoHeight;c.getContext('2d').drawImage(el,0,0);return c.toDataURL('image/png');},
+ async record(){
+  if(![...elements.values()].some(el=>el.tagName==='VIDEO'&&el.videoWidth>0))throw Error('Recorder has no decoded selected video');
+  mixer=new AudioContext();destination=mixer.createMediaStreamDestination();for(const el of elements.values())for(const t of el.srcObject.getAudioTracks())mix(t);await mixer.resume();
+  recordingCanvas=document.createElement('canvas');recordingCanvas.width=1280;recordingCanvas.height=720;const draw=()=>{const ctx=recordingCanvas.getContext('2d');ctx.fillStyle='#111';ctx.fillRect(0,0,1280,720);const videos=[...elements].filter(([,el])=>el.tagName==='VIDEO').slice(0,4);videos.forEach(([id,el],i)=>{if(el.videoWidth)ctx.drawImage(el,(i%2)*640,Math.floor(i/2)*360,640,360)});ctx.fillStyle='white';ctx.font='16px sans-serif';ctx.fillText('Jetbridge Shared Stage '+Date.now(),12,24);layoutFrames++};draw();recordingTimer=setInterval(draw,1000/15);
+  const stream=recordingCanvas.captureStream(15);stream.addTrack(destination.stream.getAudioTracks()[0]);recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:1800000});chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recordingStarted=Date.now();recorder.start(1000);return {startedAt:recordingStarted,width:1280,height:720,fps:15};
+ },
+ async stopRecording(){if(!recorder)return null;await new Promise(r=>{recorder.onstop=r;recorder.stop()});clearInterval(recordingTimer);await mixer.close();const blob=new Blob(chunks,{type:recorder.mimeType});const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});return {startedAt:recordingStarted,stoppedAt:Date.now(),layoutFrames,mime:recorder.mimeType,bytes:blob.size,data};},
+ async sample(){return {at:Date.now(),began,arrivals,publications:call.getPublications(),inbound:await call.inboundStats(),inventory:await call.mediaInventory(),videos:[...elements].filter(([,el])=>el.tagName==='VIDEO').map(([id,el])=>({id,width:el.videoWidth,height:el.videoHeight,frames:el.getVideoPlaybackQuality().totalVideoFrames}))}},async close(){await call.leave();for(const el of elements.values())el.remove();}};
  return {joinedMs:Date.now()-began,visible,pins};
 };

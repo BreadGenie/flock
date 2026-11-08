@@ -199,6 +199,7 @@ type health struct {
 	SSRC                uint32  `json:"ssrc"`
 	Expected            bool    `json:"expected"`
 	Dynamic             bool    `json:"dynamic"`
+	Closed              bool    `json:"closed"`
 	lastSeq             uint16
 	lastTS              uint32
 	lastCRC             uint32
@@ -389,6 +390,11 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		source := obj(src)
 		kind := str(source["kind"])
 		c, err := s.call("consume", M{"transportId": t["id"], "producerId": source["id"], "rtpCapabilities": caps})
+		if err != nil && kind == "audio" && strings.Contains(err.Error(), "policy_paused") {
+			lines = append(lines, "m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", "a=mid:"+strconv.Itoa(i), "a=inactive", "a=rtcp-mux", "a=rtpmap:111 opus/48000/2", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive")
+			emit(M{"receiver": s.receiver, "initialAudioPolicyRaced": source["id"]})
+			continue
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -439,6 +445,17 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 	}
 	for _, c := range consumers {
 		_, err = s.call("resume", M{"consumerId": c["id"]})
+		if err != nil && c["kind"] == "audio" && (strings.Contains(err.Error(), "policy_paused") || strings.Contains(err.Error(), "Unknown consumer")) {
+			for _, h := range hs {
+				if h.Producer == str(c["producerId"]) {
+					h.Expected = false
+					h.Closed = true
+				}
+			}
+			_, _ = s.call("closeConsumer", M{"consumerId": c["id"]})
+			emit(M{"receiver": s.receiver, "initialAudioResumeRaced": c["producerId"]})
+			continue
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -450,10 +467,20 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 	// Adding a selected microphone reuses this authenticated receive transport and
 	// renegotiates the real endpoint PC; it never consumes an unselected source.
 	var negotiation sync.Mutex
-	sessions.Store(pc, &dynamicSession{add: func(raw any) (*health, error) {
+	sessions.Store(pc, &dynamicSession{add: func(raw any) (result *health, resultError error) {
 		negotiation.Lock()
 		defer negotiation.Unlock()
 		source := obj(raw)
+		c, e := s.call("consume", M{"transportId": t["id"], "producerId": source["id"], "rtpCapabilities": caps})
+		if e != nil {
+			return nil, fmt.Errorf("dynamic negotiation: %w", e)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_, _ = s.call("closeConsumer", M{"consumerId": c["id"]})
+			}
+		}()
 		if _, e := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); e != nil {
 			return nil, fmt.Errorf("dynamic negotiation: %w", e)
 		}
@@ -462,10 +489,6 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			return nil, fmt.Errorf("dynamic negotiation: %w", e)
 		}
 		if e = pc.SetLocalDescription(offer); e != nil {
-			return nil, fmt.Errorf("dynamic negotiation: %w", e)
-		}
-		c, e := s.call("consume", M{"transportId": t["id"], "producerId": source["id"], "rtpCapabilities": caps})
-		if e != nil {
 			return nil, fmt.Errorf("dynamic negotiation: %w", e)
 		}
 		rp := obj(c["rtpParameters"])
@@ -500,6 +523,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		if _, e = s.call("resume", M{"consumerId": c["id"]}); e != nil {
 			return nil, fmt.Errorf("dynamic negotiation: %w", e)
 		}
+		committed = true
 		return h, nil
 	}})
 	return pc, hs, nil
@@ -689,7 +713,9 @@ func main() {
 				defer renew.Stop()
 				known := map[string]*health{}
 				for _, h := range hs {
-					known[h.Producer] = h
+					if !h.Closed {
+						known[h.Producer] = h
+					}
 				}
 				for {
 					select {
@@ -703,6 +729,9 @@ func main() {
 							h.Expected = d["selected"] == true
 							h.Unlock()
 							if event["event"] == "receiverEvicted" {
+								h.Lock()
+								h.Closed = true
+								h.Unlock()
 								delete(known, id)
 							}
 						}
@@ -719,6 +748,10 @@ func main() {
 							}
 							value, _ := sessions.Load(pc)
 							h, e := value.(*dynamicSession).add(raw)
+							if e != nil && (strings.Contains(e.Error(), "policy_paused") || strings.Contains(e.Error(), "Unknown consumer")) {
+								emit(M{"receiver": i, "dynamicAudioPolicyRaced": id})
+								continue
+							}
 							if e != nil {
 								mu.Lock()
 								failures++
