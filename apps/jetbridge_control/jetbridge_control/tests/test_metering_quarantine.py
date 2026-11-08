@@ -83,9 +83,9 @@ def test_rollback_cannot_allow_delivery_and_quarantine_is_visible_after_sealing(
     later=ledger.revision(dict(project=b['project'],period=period,operation_id='seal-after'),seal=True)
     assert later['quantity']==sealed['quantity']=='0'
     assert later['revision']==sealed['revision']
-    assert later['quarantine_receipts'][0]['receipt']==receipt['receipt']
+    assert later['quarantine_appendix']['receipts'][0]['receipt']==receipt['receipt']
     session=frappe.db.get_value('Connection Intent',b['connection'],'session')
-    assert ledger.evidence(dict(project=b['project'],session=session))['quarantine_receipts']==later['quarantine_receipts']
+    assert ledger.evidence(dict(project=b['project'],session=session))['quarantine_receipts']==later['quarantine_appendix']['receipts']
     # This waived cumulative must never become a later charged baseline.
     with pytest.raises(ControlError):ledger.accept({**b,'cumulative':'101'})
 
@@ -147,3 +147,33 @@ def test_valid_checkpoint_cannot_be_quarantined():
     with pytest.raises(ControlError,match='checkpoint_is_valid'):
         quarantine(dict(checkpoint=json.dumps(b),reason='Invalid request to waive valid usage'),'operator')
     assert ledger.accept(b)['quantity']=='100'
+
+def test_later_quarantine_appendix_does_not_replace_hashed_seal_evidence():
+    from jetbridge_control.metering.quarantine import quarantine
+    b=invalid()
+    first=quarantine(dict(checkpoint=json.dumps(b),reason='First invalid window'),'operator')
+    seal=ledger.revision(dict(project=b['project'],period=b['window_end'][:7],operation_id='sealed'),seal=True)
+    later={**b,'sequence':'2','cumulative':'101'}
+    second=quarantine(dict(checkpoint=json.dumps(later),reason='Second invalid window'),'operator')
+    view=ledger.revision(dict(project=b['project'],period=b['window_end'][:7],operation_id='review-after'),seal=True)
+    assert view['quarantine_receipts']==seal['quarantine_receipts']
+    assert view['quarantine_appendix']['sealed_revision']==seal['revision']
+    assert [r['receipt'] for r in view['quarantine_appendix']['receipts']]==[second['receipt']]
+    snapshot={k:v for k,v in view.items() if k not in ('revision','quarantine_appendix')}
+    assert digest(snapshot)==view['revision']
+    assert snapshot['quarantine_receipts'][0]['receipt']==first['receipt']
+
+
+def test_quarantine_review_exposes_exact_window_and_identity():
+    import hashlib
+    from jetbridge_control.metering.quarantine import quarantine
+    b=invalid();b['source_id']='µ-source'
+    raw=json.dumps(b,ensure_ascii=False,indent=2).replace('\n','\r\n')+'\r\n'
+    receipt=quarantine(dict(checkpoint=raw,reason='Reviewed exact original bytes'),'operator')
+    session=frappe.db.get_value('Connection Intent',b['connection'],'session')
+    row=ledger.evidence(dict(project=b['project'],session=session))['quarantine_receipts'][0]
+    for key in ('window_start','window_end','source_id','boot_id','execution_generation','leg_type','sequence'):
+        assert row[key]==b[key]
+    assert row['quantity']=='0' and row['waived'] is True
+    doc=frappe.get_doc('Usage Quarantine Receipt',receipt['receipt'])
+    assert doc.payload==raw and doc.payload_digest==hashlib.sha256(raw.encode()).hexdigest()

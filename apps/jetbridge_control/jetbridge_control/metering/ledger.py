@@ -97,7 +97,9 @@ def revision(b, seal=False):
         seals=_seals(project,period)
         if seals:
             result=json.loads(seals[0].payload)
-            if quarantines: result["quarantine_receipts"]=quarantines
+            captured={r['receipt'] for r in result.get('quarantine_receipts',[])}
+            appended=[r for r in quarantines if r['receipt'] not in captured]
+            if appended: result['quarantine_appendix']=dict(sealed_revision=result['revision'],receipts=appended,quantity='0')
             return result
         rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition','unit'])
         quantity=sum(int(r.quantity) for r in rows if r.unit=='inner_transport_octets')

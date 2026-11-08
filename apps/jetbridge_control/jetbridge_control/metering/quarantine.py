@@ -72,5 +72,13 @@ def quarantine(request,operator):
 def visible(project,period=None,session=None):
     filters=dict(project=project)
     if session: filters['session']=session
-    rows=frappe.get_all('Usage Quarantine Receipt',filters=filters,fields=['name','payload_digest','rejection_reason','operator_identity','operator_reason','periods'])
-    return [dict(receipt=r.name,payload_digest=r.payload_digest,rejection_reason=r.rejection_reason,operator_identity=r.operator_identity,operator_reason=r.operator_reason,quantity='0',disposition='quarantined') for r in sorted(rows,key=lambda r:r.name) if period is None or period in json.loads(r.periods)]
+    rows=frappe.get_all('Usage Quarantine Receipt',filters=filters,fields=['name','payload','payload_digest','rejection_reason','operator_identity','operator_reason','periods'])
+    result=[]
+    for r in sorted(rows,key=lambda r:r.name):
+        if period is not None and period not in json.loads(r.periods): continue
+        checkpoint=json.loads(r.payload)
+        identity={key:checkpoint[key] for key in ('source_id','boot_id','execution_generation','leg_type','sequence','window_start','window_end')}
+        result.append(dict(receipt=r.name,payload_digest=r.payload_digest,rejection_reason=r.rejection_reason,
+                           operator_identity=r.operator_identity,operator_reason=r.operator_reason,
+                           quantity='0',disposition='quarantined',waived=True,**identity))
+    return result

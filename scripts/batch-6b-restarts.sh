@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 for i in {1..5}; do
  echo "RESTART=$i"
- ./scripts/dev.sh stop && ./scripts/dev.sh start
+ time ./scripts/dev.sh stop && time ./scripts/dev.sh start
  ./scripts/check-stack.sh
  echo "RESTART=$i HEALTHY"
 done

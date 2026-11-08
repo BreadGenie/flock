@@ -54,6 +54,9 @@ export class RoomPipes{
      current.producer=await (pair.from===origin.shard?pair.destination:pair.source).produce({id:origin.producer.id,kind:current.consumer.kind,rtpParameters:current.consumer.rtpParameters,paused:origin.producer.paused});
      if(current.closed||this.stopped||origin.producer.closed||!current.references.size)throw Error('Pipe demand became obsolete');
      await this.arm(current);
+     // Native feedback is fail closed before per-publication arming. Prime a
+     // video only after both representations have accepted their bounds.
+     if(current.consumer.kind==='video')await current.consumer.requestKeyFrame();
      const originClosed=()=>this.remove(key,current);origin.producer.observer.once('close',originClosed);current.detachOrigin=()=>origin.producer.observer.off('close',originClosed);
      current.consumer.on('producerpause',()=>{void current.producer?.pause().catch(()=>{});});
      current.consumer.on('producerresume',()=>{void current.producer?.resume().catch(()=>{});});

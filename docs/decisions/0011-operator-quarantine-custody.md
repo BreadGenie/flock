@@ -39,9 +39,12 @@ Quarantine has no ledger quantity, duration, commercial units, price or charged
 baseline. Its cumulative high water is an exclusion floor: later cumulative
 checkpoints cannot reconstruct that waived prefix into usage. Revisions and fleet
 diagnostics include explicit zero-charge quarantine receipts. For a period sealed
-before quarantine, subsequent views attach current quarantine receipts as a review
-appendix while preserving the stored accounting snapshot, quantity and revision
-hash. Both endpoint months of a cross-month window expose the receipt. Reviewers
+before quarantine, subsequent views with fresh operation IDs attach newly appended receipts under
+`quarantine_appendix` with the original `sealed_revision` and zero quantity.
+The stored accounting snapshot (including its original `quarantine_receipts`),
+quantity and revision hash remain unchanged. The appendix is explicitly outside
+that hash. Replaying an old operation returns its exact original response; request
+a new review operation to see later receipts. Both endpoint months of a cross-month window expose the receipt. Reviewers
 must inspect this appendix as well as the sealed snapshot.
 
 Restart-tail custody moves transactionally to a dedicated durable spool table

@@ -12,7 +12,7 @@ if [[ "${1:-status}" == start && "${JETBRIDGE_SERVICE:-0}" != 1 ]]; then
   for name in PATH LD_LIBRARY_PATH JETBRIDGE_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT JETBRIDGE_WORKERS JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE JETBRIDGE_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS JETBRIDGE_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
     [[ ! -v "$name" ]] || launch_env+=("$name=${!name}")
   done
-  systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes \
+  systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=10s \
     env "${launch_env[@]}" "$ROOT/scripts/dev.sh" "$@"
   exec "$ROOT/scripts/dev.sh" status
 fi
