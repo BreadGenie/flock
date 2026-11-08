@@ -92,6 +92,15 @@ func handle(c net.Conn) {
 func run(c net.Conn, cfg Config, server bool) {
 	send := server == cfg.Reverse
 	if cfg.Protocol == "tcp" {
+		// The setup decoder may read ahead: wait for server acknowledgement before bulk data.
+		if server {
+			_, e := c.Write([]byte{1})
+			must(e)
+		} else {
+			b := make([]byte, 1)
+			_, e := io.ReadFull(c, b)
+			must(e)
+		}
 		tcp(c, cfg, send, server)
 		return
 	}

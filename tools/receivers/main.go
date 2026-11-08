@@ -44,7 +44,7 @@ var output sync.Mutex
 func emit(v any) { output.Lock(); defer output.Unlock(); json.NewEncoder(os.Stdout).Encode(v) }
 
 type signal struct {
- receiver int
+	receiver  int
 	ws        *websocket.Conn
 	id        int
 	durations M
@@ -67,8 +67,10 @@ func (s *signal) call(method string, data any) (M, error) {
 		if err := s.ws.ReadJSON(&m); err != nil {
 			return nil, err
 		}
-		if m["event"] == "consumerLayers" { emit(M{"receiver":s.receiver,"consumerLayers":m["data"]}) }
-        if m["id"] == float64(s.id) {
+		if m["event"] == "consumerLayers" {
+			emit(M{"receiver": s.receiver, "consumerLayers": m["data"]})
+		}
+		if m["id"] == float64(s.id) {
 			if m["error"] != nil {
 				return nil, fmt.Errorf("%s: %v", method, m["error"])
 			}
@@ -376,7 +378,12 @@ func main() {
 	width := flag.Int("burst", 20, "concurrent joins")
 	warmup := flag.Duration("warmup", 3*time.Second, "settle before hold baseline")
 	hold := flag.Duration("hold", 10*time.Second, "media hold after final join")
+	thumbnailLayer := flag.Int("camera-layer", 2, "camera spatial layer (0 for thumbnail workload)")
+	pinExtra := flag.Bool("pin-extra", false, "request one full-resolution camera beyond the visible 25")
 	flag.Parse()
+	if *thumbnailLayer < 0 || *thumbnailLayer > 2 {
+		panic("camera-layer must be 0..2")
+	}
 	if *n < 1 || *n > 1000 || *width < 1 || *width > 1000 || *hold <= 0 || *warmup < 0 || *room == "" {
 		fmt.Fprintln(os.Stderr, "require room, 1..1000 receivers/burst, positive hold and nonnegative warmup")
 		os.Exit(1)
@@ -438,7 +445,7 @@ func main() {
 				bad(e)
 				return
 			}
-			s := &signal{ws: ws, receiver:i,durations: M{}}
+			s := &signal{ws: ws, receiver: i, durations: M{}}
 			mu.Lock()
 			closers = append(closers, func() { ws.Close() })
 			mu.Unlock()
@@ -451,10 +458,39 @@ func main() {
 			}
 			timings["joinReplyMs"] = float64(time.Since(begin).Microseconds()) / 1000
 			sources := list(joined["producers"])
-            visible:=[]any{};pins:=[]any{};selected:=[]any{};audioCount:=0
-            for _,raw:=range sources{source:=obj(raw);if source["kind"]=="video"{if source["source"]=="screen"{pins=append(pins,M{"producerId":source["id"],"spatialLayer":0,"temporalLayer":0})}else{if len(visible)>=25{continue};visible=append(visible,M{"producerId":source["id"],"spatialLayer":2,"temporalLayer":2})}}else{if audioCount>=3{continue};audioCount++};selected=append(selected,raw)}
-            if _,e=s.call("setReceiverDemand",M{"revision":1,"visible":visible,"pins":pins});e!=nil{bad(e);return};sources=selected
-            if len(sources) == 0 {
+			visible := []any{}
+			pins := []any{}
+			selected := []any{}
+			audioCount := 0
+			extraPinned := false
+			for _, raw := range sources {
+				source := obj(raw)
+				if source["kind"] == "video" {
+					if source["source"] == "screen" {
+						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 0, "temporalLayer": 2})
+					} else if len(visible) < 25 {
+						visible = append(visible, M{"producerId": source["id"], "spatialLayer": *thumbnailLayer, "temporalLayer": 2})
+					} else if *pinExtra && !extraPinned {
+						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 2, "temporalLayer": 2})
+						extraPinned = true
+					} else {
+						continue
+					}
+				} else {
+					if audioCount >= 3 {
+						continue
+					}
+					audioCount++
+				}
+				selected = append(selected, raw)
+			}
+			if _, e = s.call("setReceiverDemand", M{"revision": 1, "visible": visible, "pins": pins}); e != nil {
+				bad(e)
+				return
+			}
+			emit(M{"receiver": i, "requestedDemand": M{"visible": visible, "pins": pins}, "inventoryCount": len(sources)})
+			sources = selected
+			if len(sources) == 0 {
 				bad(fmt.Errorf("no publications"))
 				return
 			}
@@ -478,9 +514,13 @@ func main() {
 			go func() {
 				ws.SetReadDeadline(time.Time{})
 				for {
-                    var event M
-                    if e:=ws.ReadJSON(&event);e!=nil{return}
-                    if event["event"]=="consumerLayers"{emit(M{"receiver":i,"consumerLayers":event["data"]})}
+					var event M
+					if e := ws.ReadJSON(&event); e != nil {
+						return
+					}
+					if event["event"] == "consumerLayers" {
+						emit(M{"receiver": i, "consumerLayers": event["data"]})
+					}
 				}
 			}()
 		}(i)
