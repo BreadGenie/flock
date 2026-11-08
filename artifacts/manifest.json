@@ -5,7 +5,7 @@
     "revision": "39940b786092554e9632c1391d1e0636c0ef77d8",
     "access": "read-only"
   },
-  "sourceBase": "b0b88dd756c038eb0d44899e45fe91d2551bf3d5",
+  "sourceBase": "2fc66285743ed0786bc87f6dbea40878f60a08da",
   "sourceSnapshot": {
     ".node-version": "73fb1b615e2043a933be1c0895cde4358036acc28d785692509b822aa53c761f",
     ".scratch/phase-d/issues/01-meet-parity.md": "0afdc9d04bc781bc49698606abe3cef08e49d684e30af28db85718b8d5c2b967",
@@ -193,7 +193,7 @@
     "tests/browser/audio-selection.spec.ts": "4641dab40bc6b702ff98d598402f294ee9489b624ed2222f4c8a3cf4a06eeeff",
     "tests/browser/audio-startup.spec.ts": "e003b779f3c926f4f4db82f8466b848e9c07ff73d74895e88e6ecd1474e4264b",
     "tests/browser/authority-fault.spec.ts": "b6c2656cfd8ba7a199fd1eec3cf19b33d87b53a229665778bd1555fdf7872964",
-    "tests/browser/authority-wire.spec.ts": "8475141e789f61f28fa8c1c2e305d12a4b85342f899741adbf6d3e1cd5862439",
+    "tests/browser/authority-wire.spec.ts": "6eb2b02fc10e7f09d4f5d783de9799005155e5ee6f84ed572a7d06ff4856990b",
     "tests/browser/central-local.spec.ts": "8797c3dd74f6d162f8398ffa9c835f7b473556567d1b003bc9ade77a3b7a2e6e",
     "tests/browser/decode-stall.spec.ts": "5a671c05ce9856bd8f93db5186a8b8e28d0876a08bc55d906fd03676fe7bb389",
     "tests/browser/diagnostics.spec.ts": "8b2bc0d6d10754673542f715733be88ac414d1e8344531be79b2bb87950c6cb4",

@@ -42,7 +42,8 @@ async function proxy(port:number){
 }
 for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinationLease',0],['revocation',0],['destinationLease',8000]] as const)test(`native publication ${kind}${requestDelay?' with pending delayed feedback':''} cuts feedback and cached endpoint retransmission while its shared-pipe neighbour continues`,async({browser})=>{
  test.setTimeout(45000);
- const child=fork(new URL('../fixtures/authority-wire-host.ts',import.meta.url),[],{env:{...process.env,WIRE_KEYFRAME_DELAY_MS:String(process.env.WIRE_KEYFRAME_DELAY_MS??requestDelay)},execArgv:['--import','tsx'],stdio:['ignore','pipe','pipe','ipc']});
+ const injectedKeyframeDelay=Number(process.env.WIRE_KEYFRAME_DELAY_MS??requestDelay);
+ const child=fork(new URL('../fixtures/authority-wire-host.ts',import.meta.url),[],{env:{...process.env,WIRE_KEYFRAME_DELAY_MS:String(injectedKeyframeDelay)},execArgv:['--import','tsx'],stdio:['ignore','pipe','pipe','ipc']});
  let stderr='',stopped=false;child.stderr!.on('data',s=>stderr+=s);
  const ready=await new Promise<any>((resolve,reject)=>{child.once('message',resolve);child.once('exit',()=>reject(Error(stderr)));});
  for(const pid of ready.workerPids)expect(Number(readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[1])).toBe(child.pid);
@@ -74,7 +75,11 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   await receiver.evaluate(({config,consumers})=>(window as any).startReceiver(config,consumers),{config:config(ready.endpoint,endpointBridge.port),consumers});
   const count=(ssrc:number)=>endpointBridge.state.rtp.get(ssrc)??0;
   await expect.poll(()=>Math.min(...ssrcs.map((s:any)=>count(s.rtx))),{timeout:10000}).toBeGreaterThan(0);
-  await expect.poll(async()=>{const rows=await receiver.evaluate(()=>(window as any).inbound());return rows.filter((s:any)=>s?.frames>0).length;}).toBe(2);
+  // The delayed-request fault also delays an initial keyframe. Establish the
+  // positive decode control before arming the unchanged native expiry window.
+  const decodeAt=Date.now();
+  await expect.poll(async()=>{const rows=await receiver.evaluate(()=>(window as any).inbound());return rows.filter((s:any)=>s?.frames>0).length;},{timeout:5000+injectedKeyframeDelay}).toBe(2);
+  console.log('PUBLICATION_WIRE_READY',JSON.stringify({kind,injectedKeyframeDelay,decodeWaitMs:Date.now()-decodeAt,frames:await receiver.evaluate(()=>(window as any).inbound())}));
   const pli=(ssrc:number)=>{const p=Buffer.alloc(12);p[0]=0x81;p[1]=206;p.writeUInt16BE(2,2);p.writeUInt32BE(424242,4);p.writeUInt32BE(ssrc,8);a.send(p,ready.pipePorts[0],'127.0.0.1');};
   for(let i=0;i<5;i++){for(const s of ssrcs)pli(s.pipe);await wait(150);}
   expect(sourceBridges.every(s=>s.state.pli>0)).toBe(true);
