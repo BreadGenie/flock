@@ -15,8 +15,11 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
   const room='meter-'+randomUUID();
   const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
   const evidence=async()=>{
+   const requestedAt=Date.now();
    const response=await fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
-   expect(response.ok).toBe(true);return response.json();
+   expect(response.ok).toBe(true);const view=await response.json();
+   if(process.env.METER_TRACE==='1')console.log('METER_CONTROL_EVIDENCE',JSON.stringify({path,requestedAt,at:Date.now(),elapsedMs:Date.now()-requestedAt,serverTiming:response.headers.get('server-timing'),watermarks:view.watermarks.filter((m:any)=>m.leg_type==='direct')}));
+   return view;
   };
   const context=await browser.newContext({permissions:['camera','microphone']});
   await context.addInitScript(()=>{
@@ -78,6 +81,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     console.log('METER_QUIET_REPAIRS',JSON.stringify({path,repair}));
     expect(repair.flat(),'quiescent boundaries must not trigger sender repair').toHaveLength(0);
     const target=Date.now()-1000;let view:any;
+    console.log('METER_BOUNDARY_REQUEST',JSON.stringify({path,at:Date.now(),target}));
     await expect.poll(async()=>{
      view=await evidence();
      // Direct checkpoints are emitted for every transport, including zero

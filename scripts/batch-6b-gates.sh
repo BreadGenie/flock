@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 cd "$(dirname "$0")/.."
-attempt=${1:?attempt 1 or 2}
-[[ "$attempt" =~ ^[12]$ ]] || exit 1
+attempt=${1:?attempt 1 through 4}
+[[ "$attempt" =~ ^[1-4]$ ]] || exit 1
 out=docs/batch-6b-artifacts/gate-attempt-$attempt
 [[ ! -e "$out" ]] || { echo 'Attempt already exists'; exit 1; }
 mkdir -p "$out"
@@ -23,6 +23,7 @@ run packages yarn test:packages
 git restore examples/react-meeting/package-lock.json examples/vue-meeting/package-lock.json examples/two-person/package-lock.json
 run node-1 yarn test
 run node-2 yarn test
+run node-3 yarn test
 browser chromium-1 env PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 RUN_AUTHORITY_FAULT=1 JETBRIDGE_CENTRAL_LIVE=1 yarn test:browser
 browser chromium-2 env PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 RUN_AUTHORITY_FAULT=1 JETBRIDGE_CENTRAL_LIVE=1 yarn test:browser
 browser firefox-1 ./scripts/firefox-faults.sh
