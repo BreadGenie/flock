@@ -2,8 +2,8 @@
 # Every command runs sequentially on one committed revision; preserve all failures.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-attempt=${1:?attempt number 1 through 5}
-[[ "$attempt" =~ ^[1-5]$ ]] || exit 1
+attempt=${1:?attempt number 1 through 6}
+[[ "$attempt" =~ ^[1-6]$ ]] || exit 1
 # The user-requested resize interrupted attempt 1. Count completed sequences,
 # rather than spending an attempt on a reboot that terminated the test runner.
 python3 - <<'PYLIMIT'
@@ -13,10 +13,10 @@ completed=0
 for p in Path('docs/batch-6a-artifacts').glob('gate-attempt-*/results.json'):
     rows=json.loads(p.read_text())['commands']
     completed+=bool(rows) and all('EXIT' in r.get('meta',{}) for r in rows)
-# The continuation explicitly authorizes two additional completed sequences.
-# Attempts 2 and 3 are retained failures; attempts 4 and 5 are the new allowance.
-if completed>=4:
-    sys.exit('Refusing a fifth completed full gate: continuation allowance exhausted')
+# The latest check-in authorizes exactly one final sequence after attempts 4/5.
+# Attempt 1 was interrupted by the deliberate resize; 2 through 5 completed.
+if completed>=5:
+    sys.exit('Refusing a sixth completed full gate: final allowance exhausted')
 PYLIMIT
 [[ $? == 0 ]] || exit 1
 out=docs/batch-6a-artifacts/gate-attempt-$attempt

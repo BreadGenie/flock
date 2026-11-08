@@ -118,7 +118,7 @@ export class Call {
   private statsReads = new WeakMap<object,Promise<any[]>>();
   private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
   private healthPhases: {at:number;endedAt:number;ms:number;activation:number;id:string;phase:string}[] = [];
-  private layerSyncs = new Map<string,{spatial?:number;at:number;pending:boolean;timer?:ReturnType<typeof setTimeout>}>();
+  private layerSyncs = new Map<string,{spatial?:number;changedAt:number;revision:number;pending:boolean;timer?:ReturnType<typeof setTimeout>}>();
   private keyframeRequests = new Map<string,Promise<void>>();
   private requestVideoKeyFrame(consumer:types.Consumer):Promise<void> {
     const generation=this.generation;
@@ -136,20 +136,30 @@ export class Call {
     const consumer=this.consumers.get(data.producerId);
     if(!consumer||consumer.closed||consumer.id!==data.consumerId||consumer.kind!=='video'||this.policyPaused.has(data.producerId))return;
     let sync=this.layerSyncs.get(consumer.id);
-    if(!sync){sync={at:0,pending:false};this.layerSyncs.set(consumer.id,sync);}
+    if(!sync){sync={changedAt:0,revision:0,pending:false};this.layerSyncs.set(consumer.id,sync);}
     if(!data.layers){clearTimeout(sync.timer);sync.timer=undefined;sync.spatial=undefined;return;}
     if(sync.spatial===data.layers.spatialLayer)return;
-    sync.spatial=data.layers.spatialLayer;
-    if(sync.timer||sync.pending)return;
+    sync.spatial=data.layers.spatialLayer;sync.changedAt=Date.now();++sync.revision;
+    if(sync.pending)return;
     const generation=this.generation,state=sync;
-    // The receiver has committed its SDP before requesting a fresh reference
-    // frame for the new spatial stream. Coalesce temporal/layer event bursts.
-    state.timer=setTimeout(()=>{
-      state.timer=undefined;
-      if(generation!==this.generation||this.state!=='joined'||consumer.closed||this.consumers.get(data.producerId)!==consumer||this.policyPaused.has(data.producerId))return;
-      state.at=Date.now();state.pending=true;
-      void this.requestVideoKeyFrame(consumer).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{state.pending=false;});
-    },Math.max(100,500-(Date.now()-state.at)));
+    // Let layer-switch feedback settle before requesting a fresh reference.
+    // An early request can be acknowledged while the encoder continues deltas.
+    // Each spatial change restarts this window; temporal-only updates do not.
+    const owned=()=>generation===this.generation&&this.state==='joined'&&!consumer.closed&&this.consumers.get(data.producerId)===consumer&&!this.policyPaused.has(data.producerId)&&this.layerSyncs.get(consumer.id)===state&&state.spatial!==undefined;
+    const schedule=()=>{
+      clearTimeout(state.timer);
+      state.timer=setTimeout(()=>{
+        state.timer=undefined;if(!owned())return;
+        const revision=state.revision;state.pending=true;
+        void this.requestVideoKeyFrame(consumer).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{
+          state.pending=false;
+          // A different spatial update during an in-flight request still earns
+          // its own settled reference; keep at most one request in flight.
+          if(owned()&&state.revision!==revision)schedule();
+        });
+      },Math.max(0,500-(Date.now()-state.changedAt)));
+    };
+    schedule();
   }
   private clearDecoderLayer(id:string) {
     clearTimeout(this.layerSyncs.get(id)?.timer);this.layerSyncs.delete(id);
