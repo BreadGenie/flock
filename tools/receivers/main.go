@@ -22,7 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
+	"jetbridge/receivers/internal/samplebuilder"
 )
 
 type M = map[string]any
@@ -271,7 +271,11 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 				}
 			}
 		}
-		builder := samplebuilder.New(128, &codecs.VP8Packet{}, 90000)
+		captureReady := false
+		var builder *samplebuilder.SampleBuilder
+		if kind == "video" {
+			builder = samplebuilder.New(512, &codecs.VP8Packet{}, 90000)
+		}
 		for {
 			p, _, e := track.ReadRTP()
 			if e != nil {
@@ -320,12 +324,20 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 				builder.Push(p)
 				for sample := builder.Pop(); sample != nil; sample = builder.Pop() {
 					h.Frames++
-					writeFrame(sample.Data)
 					b := sample.Data
 					if len(b) >= 10 && b[0]&1 == 0 && b[3] == 0x9d && b[4] == 1 && b[5] == 0x2a {
 						h.Keyframes++
 						h.Width = (int(b[6]) | int(b[7])<<8) & 16383
 						h.Height = (int(b[8]) | int(b[9])<<8) & 16383
+					}
+					if sample.PrevDroppedPackets > 0 {
+						captureReady = false
+					}
+					if len(b) >= 10 && b[0]&1 == 0 && b[3] == 0x9d && b[4] == 1 && b[5] == 0x2a {
+						captureReady = true
+					}
+					if captureReady {
+						writeFrame(sample.Data)
 					}
 					if h.Width > 0 && h.Height > 0 {
 						key := fmt.Sprintf("%dx%d", h.Width, h.Height)
@@ -529,6 +541,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 	return pc, hs, nil
 }
 func main() {
+	subjectPrefix := flag.String("subject-prefix", "native", "participant subject prefix for independent receiver shards")
 	base := flag.String("url", "http://127.0.0.1:7898", "grant/signaling host")
 	room := flag.String("room", "", "publisher room")
 	n := flag.Int("n", 1, "receivers")
@@ -590,7 +603,7 @@ func main() {
 			start := time.Now()
 			timings := M{}
 			bad := func(e error) { mu.Lock(); failures++; mu.Unlock(); emit(M{"receiver": i, "error": e.Error()}) }
-			body, _ := json.Marshal(M{"room": *room, "subject": fmt.Sprintf("native-%d", i), "actions": []string{"subscribe"}})
+			body, _ := json.Marshal(M{"room": *room, "subject": fmt.Sprintf("%s-%d", *subjectPrefix, i), "actions": []string{"subscribe"}})
 			client := http.Client{Timeout: 35 * time.Second}
 			resp, e := client.Post(*base+"/grant", "application/json", bytes.NewReader(body))
 			if e != nil {
