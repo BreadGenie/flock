@@ -50,3 +50,20 @@ test('ordinary 2-, 3- and 10-person rooms stay on one Worker without pipes; new 
   }
  }finally{for(const ws of sockets)ws.terminate();await app.close();}
 });
+
+test('a spilled room fills its next eligible home before opening another Worker',async()=>{
+ const app=await start({port:0,rtcPort:50146,workerCount:3,roomWorkerParticipantLimit:2,testParticipantLimit:6});
+ const base=`http://127.0.0.1:${(app.server.address() as any).port}`,sockets:WebSocket[]=[],ports:number[]=[];
+ const room='spill-affinity-'+randomUUID();
+ try{
+  for(let i=0;i<6;i++){
+   const grant=await(await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify({room,subject:'p'+i,actions:['subscribe']})})).json();
+   const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));let sequence=0;
+   const request=(method:string,data:any)=>new Promise<any>((resolve,reject)=>{const id=++sequence;const receive=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){ws.off('message',receive);m.error?reject(Error(JSON.stringify(m.error))):resolve(m.result)}};ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
+   await request('join',{...grant,protocol:1});
+   const t=await request('createTransport',{direction:'recv'});ports.push(t.iceCandidates.find((c:any)=>c.protocol==='udp').port);
+  }
+  console.log('SPILL_AFFINITY_PROOF',JSON.stringify({ports}));
+  assert.deepEqual(ports,[50146,50146,50147,50147,50148,50148],'A full first home must not scatter the next receivers over every idle Worker');
+ }finally{for(const ws of sockets)ws.terminate();await app.close();}
+});

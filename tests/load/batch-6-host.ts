@@ -2,7 +2,7 @@
 import {start} from '../../packages/server/src/index.js';
 import {createServer,request} from 'node:http';
 import {readFileSync} from 'node:fs';
-const app=await start({port:7899,rtcPort:50109,testParticipantLimit:1004,workerCount:12,roomWorkerParticipantLimit:84});
+const app=await start({port:7899,rtcPort:50109,testParticipantLimit:1004,workerCount:12,roomWorkerParticipantLimit:4});
 const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
 const room=`batch6-${Date.now()}`;
 const allowed=(ip:string|undefined)=>['127.0.0.1','103.48.90.246'].includes((ip??'').replace('::ffff:',''));
@@ -26,4 +26,4 @@ server.on('upgrade',(req,socket,head)=>{
 });
 server.listen(7898,'0.0.0.0');
 for(const sig of ['SIGINT','SIGTERM'] as const)process.on(sig,()=>{server.close();void app.close().then(()=>process.exit());});
-console.log('BATCH6_HOST_READY',room);
+console.log('BATCH6_HOST_READY',room,JSON.stringify({workers:12,affinityThreshold:4,participantTestLimit:1004}));

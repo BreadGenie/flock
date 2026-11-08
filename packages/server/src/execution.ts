@@ -88,10 +88,12 @@ export class ExecutionPool{
   let loads=this.roomLoads.get(roomKey);
   if(!loads){loads=new Map();this.roomLoads.set(roomKey,loads);}
   const least=candidates.reduce((best,current)=>current.s.load<best.s.load?current:best);
-  const home=candidates.reduce((best,current)=>(loads!.get(current.index)??0)>(loads!.get(best.index)??0)?current:best);
-  // Include pending reservations: simultaneous joins must share the same home.
-  // The limit is total Worker load, including other rooms, not admission capacity.
-  const index=(loads.get(home.index)??0)>0&&home.s.load<this.options.roomWorkerParticipantLimit! ?home.index:least.index;
+  const eligibleHomes=candidates.filter(({s,index})=>(loads!.get(index)??0)>0&&s.load<this.options.roomWorkerParticipantLimit!);
+  const home=eligibleHomes.reduce<typeof eligibleHomes[number]|undefined>((best,current)=>!best||(loads!.get(current.index)??0)>(loads!.get(best.index)??0)?current:best,undefined);
+  // Include pending reservations and fill an existing eligible home before
+  // opening another Router. Once every home reaches the affinity threshold,
+  // balance additional reservations by total Worker load.
+  const index=home?.index??least.index;
   loads.set(index,(loads.get(index)??0)+1);
   const slot=this.slots[index];slot.load++;
   let released=false;
