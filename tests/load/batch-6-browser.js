@@ -79,11 +79,11 @@ window.startSpot=async({room,subject})=>{
   const cameras=pubs.filter(p=>p.kind==='video'&&p.source==='camera'),screens=pubs.filter(p=>p.source==='screen');
   if(!cameras.length)return;
   selection={visible:cameras.slice(0,1).map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2})),pins:[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))]};
-  demandPromise=call.setReceiverDemand(1,selection);
+  demandPromise=call.setReceiverDemand(2,selection);
  };
  const began=Date.now();
  const grant=await(await fetch('/grant',{method:'POST',body:JSON.stringify({room,subject,actions:['subscribe']})})).json();
- await call.connect('ws://'+location.host+'/signal');await call.join(grant);await demandPromise;
+ await call.connect('ws://'+location.host+'/signal');await call.join({...grant,initialReceiverDemand:{revision:1,visible:[],pins:[]}});await demandPromise;
  const pubs=call.getPublications(),cameras=pubs.filter(p=>p.kind==='video'&&p.source==='camera'),screens=pubs.filter(p=>p.source==='screen');
  const visible=cameras.slice(0,1).map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}));
  const pins=[...cameras.slice(-1).map(p=>({producerId:p.id,spatialLayer:2,temporalLayer:2})),...screens.map(p=>({producerId:p.id,spatialLayer:0,temporalLayer:2}))];

@@ -450,6 +450,8 @@ func main() {
 			closers = append(closers, func() { ws.Close() })
 			mu.Unlock()
 			grant["protocol"] = 1
+			grant["receiverDemandProtocol"] = 1
+			grant["initialReceiverDemand"] = M{"revision": 1, "visible": []any{}, "pins": []any{}}
 			begin := time.Now()
 			joined, e := s.call("join", grant)
 			if e != nil {
@@ -487,7 +489,7 @@ func main() {
 				}
 				selected = append(selected, raw)
 			}
-			if _, e = s.call("setReceiverDemand", M{"revision": 1, "visible": visible, "pins": pins}); e != nil {
+			if _, e = s.call("setReceiverDemand", M{"revision": 2, "visible": visible, "pins": pins}); e != nil {
 				bad(e)
 				return
 			}

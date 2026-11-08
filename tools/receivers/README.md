@@ -70,3 +70,13 @@ and serializes complete child lines against local supervisor samples. For older
 raw captures, `scripts/scale_records.py` recovers only exact complete JSON objects
 and records hashes/spans; final observations require counts to match the client
 summary. Raw captures remain unchanged.
+
+Batch 6's receiver declares explicit empty initial demand with its admission,
+then replaces revision 2 with the selected source inventory. This requires the
+initial-demand join extension (acknowledged by `receiverDemandRevision`); it
+avoids briefly requesting the default 25 full-resolution sources while joining.
+`-camera-layer 0 -pin-extra` requests up to 25 quarter-resolution cameras plus
+one additional full-resolution camera and both offered screens. The CLI still
+observes encoded frames, not decoded pixels, and cannot dynamically recreate
+an audio Consumer after a speaker-selection change. Browser spot observations
+remain necessary. Omitted initial demand preserves existing client defaults.

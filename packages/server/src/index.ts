@@ -334,6 +334,13 @@ export async function start(
                   "unsupported_protocol",
                   "Only protocol 1 is supported",
                 );
+              // Commit explicit initial receiver intent before any room-wide layer aggregation.
+              // Omission preserves protocol-1 default selection for existing clients.
+              const admissionDemand=new ReceiverDemand();
+              if(b.initialReceiverDemand!==undefined){
+                if(b.receiverDemandProtocol!==1||!b.initialReceiverDemand||typeof b.initialReceiverDemand!=='object')throw new AuthError('invalid_demand','Initial intent requires receiver-demand protocol 1');
+                admissionDemand.replace(b.initialReceiverDemand.revision,b.initialReceiverDemand.visible,b.initialReceiverDemand.pins??[]);
+              }
               const admissionStarted=performance.now();
               const scaleTiming:{queueMs:number;consume?:unknown;activate?:unknown}={queueMs:0};
               const admissionKey=roomKey(String(b.project),String(b.room));
@@ -359,6 +366,7 @@ export async function start(
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
                 const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() }, timing=>{scaleTiming.consume=timing;});
                 consumed=g;
+                if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
                 const key = roomKey(g.project, g.room);
                 room = rooms.get(key);
                 try{home=await pool.reserve(g.project,g.session);}catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
@@ -392,7 +400,7 @@ export async function start(
 
                 peer = {
                   shard:home.shard,releaseHome:home.release,
-                  demand:new ReceiverDemand(),demandProtocol:b.receiverDemandProtocol===1,
+                  demand:admissionDemand,demandProtocol:b.receiverDemandProtocol===1,
                   ws,
                   authority: bootMs() + (g.exp * 1000 - Date.now()) - 100,
                   grant: g,
@@ -414,7 +422,7 @@ export async function start(
                 result = {
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
-                  rosterProtocol:1,receiverDemandProtocol:1,
+                  rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
                   iceServers: turnCredentials(g),
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,

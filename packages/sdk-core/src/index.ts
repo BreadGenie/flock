@@ -606,9 +606,11 @@ export class Call {
     return result;
   }
   setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
-  async join(options: { token: string; project: string; room: string }) {
+  async join(options: { token: string; project: string; room: string; initialReceiverDemand?:{revision:number;visible:LayerDemand[];pins?:LayerDemand[]} }) {
     if (this.state !== "connected")
       throw new JetbridgeError("invalid_state", "Connect before joining");
+    const initial=options.initialReceiverDemand;
+    const initialDemand=initial?{revision:initial.revision,visible:initial.visible.map(d=>({...d})),pins:(initial.pins??[]).map(d=>({...d}))}:undefined;
     const generation = this.generation;
     const check = () => {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Join superseded");
@@ -618,7 +620,7 @@ export class Call {
       let joined:any,attempt=0;
       for(;;){
         check();
-        try{joined=await this.request("join",{...options,protocol:1,receiverDemandProtocol:1},Math.max(1,deadline-performance.now()));break;}
+        try{joined=await this.request("join",{...options,...(initialDemand?{initialReceiverDemand:initialDemand}:{}),protocol:1,receiverDemandProtocol:1},Math.max(1,deadline-performance.now()));break;}
         catch(e){
           if(e instanceof JetbridgeError&&e.code==='request_timeout')throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
           if(!(e instanceof JetbridgeError)||e.code!=='room_busy')throw e;
@@ -629,6 +631,10 @@ export class Call {
         }
       }
       check();
+      if(initialDemand&&joined.receiverDemandRevision===initialDemand.revision){
+        this.demandConfigured=true;this.demandRevision=initialDemand.revision;this.nextDemandRevision=initialDemand.revision;
+        this.visibleDemand=initialDemand.visible;this.pinnedDemand=initialDemand.pins;
+      }
       let budgetTimer:ReturnType<typeof setTimeout>|undefined;
       try{
         await Promise.race([this.prepareMedia(joined,generation),new Promise<never>((_,reject)=>{budgetTimer=setTimeout(()=>reject(new JetbridgeError('join_budget_exceeded','Join preparation exceeded the 3 second budget')),Math.max(0,deadline-performance.now()));})]);
