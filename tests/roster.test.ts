@@ -1,7 +1,8 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {createServer} from 'node:http';
 import {start} from '../packages/server/src/index.js';
@@ -9,7 +10,7 @@ import {start} from '../packages/server/src/index.js';
 test('roster pages are bounded and cursor deltas recover missed joins and leaves',async()=>{
  const app=await start({port:7896,rtcPort:30606,testParticipantLimit:4,testRtcTcp:true});
  const sockets:WebSocket[]=[];
- const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const secret=fixture.alpha.secret;
  const room='roster-'+randomUUID();
  async function connect(subject:string){
   const grant=await(await fetch('http://127.0.0.1:7896/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
@@ -43,7 +44,7 @@ test('roster pages are bounded and cursor deltas recover missed joins and leaves
 
 test('concurrent admissions reserve room capacity and leave other rooms usable',async()=>{
  const app=await start({port:7868,rtcPort:50117});const sockets:WebSocket[]=[];
- const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const secret=fixture.alpha.secret;
  async function join(room:string,subject:string){
   const g=await(await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
   const ws=new WebSocket('ws://127.0.0.1:7868/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));

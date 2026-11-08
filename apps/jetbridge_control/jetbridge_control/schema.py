@@ -19,6 +19,8 @@ def after_migrate():
         ('Usage Ledger Entry', ['project', 'session']),
         ('Usage Ledger Entry', ['project', 'connection', 'leg_type', 'disposition', 'window_end']),
         ('Usage Revision', ['project', 'period', 'sealed']),
+        ('Usage Quarantine Receipt', ['project', 'connection']),
+        ('Usage Quarantine Receipt', ['project', 'session']),
         ('Outbox', ['delivered_at', 'topic']),
     ]:
         frappe.db.add_index(doctype, fields)

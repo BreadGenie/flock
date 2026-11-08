@@ -4,6 +4,40 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { Spool } from '../packages/server/src/metering/spool.js';
+test('batch delivery acknowledges only the committed ordered prefix across restart',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-batch-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,'spool.sqlite');let spool=new Spool(path);
+ const sample={project:'p',source_id:'source',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ spool.append(sample);spool.append({...sample,cumulative:'999'});spool.append({...sample,cumulative:'1000'});
+ await assert.rejects(spool.flushBatch(async rows=>{
+  assert.deepEqual(rows.map((r:any)=>r.sequence),['1','2','3']);
+  return {results:[{accepted:true}],error:{code:'ambiguous_window'}};
+ }),/ambiguous_window/);
+ spool.close();spool=new Spool(path);
+ try{
+  const sent:string[][]=[];
+  // Lost HTTP response after control commit must leave the exact suffix pending.
+  await assert.rejects(spool.flushBatch(async rows=>{sent.push(rows.map((r:any)=>r.sequence));throw Error('lost response');}),/lost response/);
+  await spool.flushBatch(async rows=>{sent.push(rows.map((r:any)=>r.sequence));return {results:rows.map(()=>({accepted:true}))};});
+  assert.deepEqual(sent,[['2','3'],['2','3']]);
+  await spool.flushBatch(async()=>{throw Error('already acknowledged');});
+ }finally{spool.close();}
+});
+test('batch delivery bounds payloads and preserves Project order without dropping evidence',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-batch-size-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'));
+ try{
+  for(let i=0;i<35;i++)spool.append({project:i===17?'q':'p',source_id:'source',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:String(i),reason:'x'.repeat(1500)});
+  const delivered:any[]=[];let calls=0;
+  await spool.flushBatch(async checkpoints=>{
+   calls++;assert.ok(checkpoints.length<=16);assert.equal(new Set(checkpoints.map(r=>r.project)).size,1);
+   assert.ok(Buffer.byteLength(JSON.stringify({checkpoints}))<=16384);
+   delivered.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};
+  });
+  assert.deepEqual(delivered.map(r=>r.cumulative),Array.from({length:35},(_,i)=>String(i)));
+  assert.ok(calls>3);assert.ok(calls<35);
+ }finally{spool.close();}
+});
 test('durable checkpoint survives restart and unknown acceptance without inflation', async (t) => {
  const path=join(mkdtempSync(join(tmpdir(),'meter-')),'spool.sqlite');
  t.after(()=>rmSync(dirname(path),{recursive:true,force:true}));
@@ -90,4 +124,23 @@ test('finished cursor custody is bounded without reopening an old cumulative sou
   assert.throws(()=>spool.append({...sample,source_id:'two'}),/metering_cursor_full/);
   assert.equal(spool.append(sample).sequence,'3');
  } finally {spool.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('a full spool preserves restart custody until rejected delivery has a durable receipt',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev','spool-full-recovery-'));
+ const path=join(dir,'spool.sqlite');let spool=new Spool(path,1);
+ const bad={project:'p',source_id:'old',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'999',window_start:'2026-11-06 00:00:02',window_end:'2026-11-06 00:00:01'};
+ try{
+  spool.append(bad);spool.close();spool=new Spool(path,1);
+  assert.doesNotThrow(()=>spool.recover());
+  const rejected:any[]=[];
+  await assert.rejects(spool.flush(async b=>{rejected.push(b);throw Error('ambiguous_window');}),/ambiguous_window/);
+  assert.equal(rejected[0].sequence,'1');
+  const accepted:any[]=[];
+  await spool.flush(async b=>{accepted.push(b);return {accepted:true,disposition:'quarantined',receipt:'durable-control-receipt'};});
+  await spool.flush(async b=>{accepted.push(b);return {accepted:true};});
+  assert.equal(accepted.length,2);assert.equal(accepted[0].sequence,'1');assert.equal(accepted[1].sequence,'2');
+  assert.equal(accepted[1].reason,'gateway_restart');assert.equal(accepted[1].waived,true);
+  assert.equal(spool.append({...bad,source_id:'new'}).sequence,'1');
+ }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
 });

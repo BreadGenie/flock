@@ -14,7 +14,7 @@ const utc=()=>new Date().toISOString().replace('T',' ').slice(0,19);
 export function metering(store:{call:(method:string,body:any)=>Promise<any>},instance:string) {
  const dir=process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data');
  const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`));
- spool.recover();
+ try{spool.recover();}catch(error){spool.close();throw error;}
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined; let offset=0,inode=0,partial='';
@@ -94,7 +94,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  }
  function deliver() {
   if(delivery)return delivery;
-  delivery=spool.flush(b=>store.call('usage-checkpoint',b))
+  delivery=spool.flushBatch(checkpoints=>store.call('usage-checkpoints',{checkpoints}))
    .catch(e=>{console.error('Metering delivery pending:',(e as Error).message);})
    .finally(()=>{delivery=undefined;});
   return delivery;
@@ -108,6 +108,6 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
    t.on('iceselectedtuplechange',()=>row.epoch++);
   },
   renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
-  async close(){clearInterval(timer);await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flush(b=>store.call('usage-checkpoint',b)).catch(()=>{});spool.close();},
+  async close(){clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flushBatch(checkpoints=>store.call('usage-checkpoints',{checkpoints})).catch(()=>{});}finally{spool.close();}},
  };
 }

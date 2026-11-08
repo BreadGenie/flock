@@ -113,3 +113,7 @@ _Avoid_: Room, Media Session
 **Execution Cohort**:
 Execution Shards that share one coordination authority for a Media Session.
 _Avoid_: Execution Assignment generation, Home Worker
+
+**Quarantine Receipt**:
+An operator-authorized, append-only acknowledgement that preserves an invalid usage checkpoint as explicitly unprovable, zero-charge evidence so delivery can continue.
+_Avoid_: Accepted usage, reconstructed usage

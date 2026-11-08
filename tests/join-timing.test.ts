@@ -1,6 +1,7 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('test-profile join correlates queue, consume and activate timings; production omits them',async()=>{
@@ -8,7 +9,7 @@ test('test-profile join correlates queue, consume and activate timings; producti
   const app=await start({port:7853,rtcPort:50122,...(measured?{testParticipantLimit:3}:{})});
   let ws:WebSocket|undefined;
   try{
-   const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+   const secret=fixture.alpha.secret;
    const grant=await(await fetch('http://127.0.0.1:7853/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room:'timing-'+crypto.randomUUID(),subject:'timing'})})).json();
    ws=new WebSocket('ws://127.0.0.1:7853/signal');await new Promise(r=>ws!.once('open',r));
    const reply=new Promise<any>(r=>ws!.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m)}));

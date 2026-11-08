@@ -1,0 +1,60 @@
+"""Ordered delivery through the real authenticated WSGI transaction boundary."""
+import io
+import json
+import os
+from datetime import datetime, timedelta
+import frappe
+import pytest
+from jetbridge_control.tests.test_metering_ledger import sample
+
+
+@pytest.fixture(autouse=True)
+def database():
+    frappe.init(site='control.localhost', sites_path=os.getcwd()); frappe.connect()
+    yield
+    frappe.db.rollback(); frappe.destroy()
+
+
+def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quarantine(tmp_path, monkeypatch):
+    from jetbridge_control.api import application
+    from jetbridge_control.metering.quarantine import quarantine
+    b = sample()
+    bad = {**b, 'sequence': '2', 'cumulative': '999',
+           'window_start': str(datetime.fromisoformat(b['window_end']) + timedelta(seconds=1))}
+    later = {**b, 'sequence': '3', 'cumulative': '1000'}
+    session = frappe.db.get_value('Connection Intent', b['connection'], 'session')
+    frappe.db.commit()
+    (tmp_path/'fleet-secret').write_text('batch-test-fleet')
+    monkeypatch.setenv('JETBRIDGE_DATA_DIR', str(tmp_path))
+
+    def request(method, body):
+        payload = json.dumps(body).encode(); status = []
+        result = application(dict(HTTP_AUTHORIZATION='Bearer batch-test-fleet',
+            HTTP_X_JETBRIDGE_PROTOCOL='1', REQUEST_METHOD='POST',
+            PATH_INFO='/internal/v1/'+method, CONTENT_LENGTH=str(len(payload)),
+            **{'wsgi.input': io.BytesIO(payload)}), lambda value, headers: status.append(value))
+        frappe.init(site='control.localhost', sites_path=os.getcwd()); frappe.connect()
+        assert status == ['200 OK']
+        return json.loads(b''.join(result))
+
+    batch = dict(checkpoints=[b, bad, later])
+    first = request('usage-checkpoints', batch)
+    assert len(first['results']) == 1 and first['results'][0]['quantity'] == '100'
+    assert first['error']['code'] == 'ambiguous_window'
+    assert request('usage-checkpoints', batch) == first
+    view = lambda: request('usage-evidence', dict(project=b['project'], session=session))
+    assert view()['direct'] == '100' and view()['watermarks'][0]['sequence'] == '1'
+    receipt_request = dict(checkpoint=json.dumps(bad), reason='Unprovable historical window')
+    quarantine(receipt_request, 'batch-test-operator')
+    frappe.db.rollback()  # Receipt did not commit: delivery must still stop.
+    assert request('usage-checkpoints', batch) == first
+    quarantine(receipt_request, 'batch-test-operator'); frappe.db.commit()
+    accepted = request('usage-checkpoints', batch)
+    assert len(accepted['results']) == 3 and 'error' not in accepted
+    assert accepted['results'][1]['disposition'] == 'quarantined'
+    assert accepted['results'][1]['quantity'] == '0'
+    assert accepted['results'][2]['quantity'] == '1'
+    assert request('usage-checkpoints', batch) == accepted
+    assert view()['direct'] == '101'
+    print('METER_BATCH_CUSTODY', json.dumps(dict(prefix=1, rejected='ambiguous_window',
+          uncommitted_receipt_blocks=True, committed_quantity='101', quarantined_quantity='0')))

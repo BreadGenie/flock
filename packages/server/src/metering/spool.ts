@@ -11,6 +11,7 @@ export class Spool {
    CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, body TEXT NOT NULL, ack INTEGER NOT NULL DEFAULT 0);
    CREATE INDEX IF NOT EXISTS records_pending ON records(ack,id);
    CREATE TABLE IF NOT EXISTS active(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS restart_tails(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS cursors(identity TEXT PRIMARY KEY, sequence TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS capacity(id INTEGER PRIMARY KEY CHECK(id=1), pending INTEGER NOT NULL, bytes INTEGER NOT NULL, active INTEGER NOT NULL);
    INSERT OR IGNORE INTO capacity SELECT 1, COUNT(*), COALESCE(SUM(length(CAST(body AS BLOB))),0), (SELECT COUNT(*) FROM active) FROM records WHERE ack=0;
@@ -41,6 +42,10 @@ export class Spool {
    this.db.prepare('DELETE FROM records WHERE ack=1').run();
    this.db.prepare('INSERT INTO records(body) VALUES(?)').run(JSON.stringify(body));
    this.db.prepare('INSERT INTO active VALUES(?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body').run(identity,JSON.stringify(body));
+   if(sample.waived===true && sample.reason==='gateway_restart'){
+    this.db.prepare('DELETE FROM active WHERE identity=?').run(identity);
+    this.db.prepare('DELETE FROM restart_tails WHERE identity=?').run(identity);
+   }
    this.db.exec('COMMIT'); return body;
   } catch(e) { this.db.exec('ROLLBACK');throw e; }
  }
@@ -50,11 +55,48 @@ export class Spool {
    if(result.accepted!==true) throw Error('usage_not_accepted');
    this.db.prepare('UPDATE records SET ack=1 WHERE id=?').run(row.id);
   }
+  this.drainRestartTails();
+ }
+ async flushBatch(send:(checkpoints:any[])=>Promise<{results:{accepted:boolean}[];error?:{code:string}}>) {
+  const pending=this.db.prepare('SELECT id,body FROM records WHERE ack=0 ORDER BY id LIMIT 100').all() as any[];
+  while(pending.length){
+   const batch:typeof pending=[],checkpoints:any[]=[];
+   const project=JSON.parse(pending[0].body).project;
+   for(const row of pending){
+    const checkpoint=JSON.parse(row.body);
+    if(batch.length===16 || checkpoint.project!==project)break;
+    if(Buffer.byteLength(JSON.stringify({checkpoints:[...checkpoints,checkpoint]}))>16384)break;
+    batch.push(row);checkpoints.push(checkpoint);
+   }
+   if(!batch.length)throw Error('usage_checkpoint_too_large');
+   const result=await send(checkpoints);
+   if(!Array.isArray(result.results)||result.results.length>batch.length||result.results.some(r=>r.accepted!==true))throw Error('usage_not_accepted');
+   // The response acknowledges only the committed prefix. A lost response or
+   // an invalid acknowledgement leaves custody unchanged for idempotent replay.
+   this.db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const row of batch.slice(0,result.results.length))this.db.prepare('UPDATE records SET ack=1 WHERE id=?').run(row.id);
+    this.db.exec('COMMIT');
+   }catch(error){this.db.exec('ROLLBACK');throw error;}
+   if(result.error)throw Error(result.error.code);
+   if(result.results.length!==batch.length)throw Error('usage_not_accepted');
+   pending.splice(0,batch.length);
+  }
+  this.drainRestartTails();
  }
  recover(){
-  for(const row of this.db.prepare('SELECT identity,body FROM active').all() as any[]){
-   this.append({...JSON.parse(row.body),waived:true,reason:'gateway_restart'});
-   this.db.prepare('DELETE FROM active WHERE identity=?').run(row.identity);
+  // Reserve restart custody independently of the full pending-record budget.
+  // The source cursor and every pending checkpoint remain untouched.
+  this.db.exec('BEGIN IMMEDIATE');
+  try{
+   this.db.exec('INSERT OR IGNORE INTO restart_tails SELECT identity,body FROM active; DELETE FROM active; COMMIT');
+  }catch(error){this.db.exec('ROLLBACK');throw error;}
+  this.drainRestartTails();
+ }
+ private drainRestartTails(){
+  for(const row of this.db.prepare('SELECT body FROM restart_tails').all() as any[]){
+   try{this.append({...JSON.parse(row.body),waived:true,reason:'gateway_restart'});}
+   catch(error){if((error as Error).message==='metering_spool_full')return;throw error;}
   }
  }
  finish(source:string){

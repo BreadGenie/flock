@@ -13,9 +13,15 @@ def application(environ, start_response):
     lock_ms = 0.0
     status = '200 OK'
     try:
-        fleet = Path(os.environ['JETBRIDGE_DATA_DIR'], 'fleet-secret').read_text().strip()
-        if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
-            raise ControlError('invalid_fleet_credentials')
+        path=environ.get('PATH_INFO','')
+        operator=None
+        if path=='/operator/v1/usage-quarantine':
+            from jetbridge_control.metering.quarantine import authenticate
+            operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
+        else:
+            fleet = Path(os.environ['JETBRIDGE_DATA_DIR'], 'fleet-secret').read_text().strip()
+            if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
+                raise ControlError('invalid_fleet_credentials')
         if environ.get('HTTP_X_JETBRIDGE_PROTOCOL') != '1':
             raise ControlError('unsupported_protocol')
         if environ.get('REQUEST_METHOD') != 'POST':
@@ -33,7 +39,10 @@ def application(environ, start_response):
         # no policy callback or request mutation has run at this point.
         frappe.db.rollback()
         path = environ['PATH_INFO']
-        if path == '/internal/v1/issue-grant':
+        if path == '/operator/v1/usage-quarantine':
+            from jetbridge_control.metering.quarantine import quarantine
+            result=quarantine(b,operator)
+        elif path == '/internal/v1/issue-grant':
             result = grants.issue(grants.backend(b.get('backend_authorization')), b['request'])
         elif path == '/internal/v1/consume-grant':
             result = grants.consume(b)
@@ -43,7 +52,7 @@ def application(environ, start_response):
             result = enforcement.moderate(grants.backend(b.get('backend_authorization')), b['request'])
         elif path.removeprefix('/internal/v1/') in ('lease','activate','pending','receipt','reconcile','retire'):
             result = getattr(enforcement,path.removeprefix('/internal/v1/'))(b)
-        elif path.removeprefix('/internal/v1/') in ('usage-checkpoint','usage-revision','usage-seal','usage-evidence'):
+        elif path.removeprefix('/internal/v1/') in ('usage-checkpoint','usage-checkpoints','usage-revision','usage-seal','usage-evidence'):
             from jetbridge_control.metering.ledger import dispatch
             result = dispatch(path.removeprefix('/internal/v1/'), b)
         elif path == '/internal/v1/room':

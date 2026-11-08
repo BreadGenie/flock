@@ -19,6 +19,24 @@ alive() {
   cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || return 1
   [[ "$cwd" == "$BENCH" || "$cwd" == "$BENCH/"* ]]
 }
+# Central shares this DB/Redis. Keep control outside the media stack's cgroup.
+control_unit="jetbridge-control-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
+if [[ "${1:-status}" == start && "${JETBRIDGE_CONTROL_SERVICE:-0}" != 1 ]]; then
+  owned=1
+  for name in mariadb redis control; do
+    if ! alive "$name" || ! grep -Fq "$control_unit" "/proc/$(cat "$BENCH/$name.pid" 2>/dev/null)/cgroup" 2>/dev/null; then owned=0; fi
+  done
+  if systemctl --user is-active --quiet "$control_unit" && [[ "$owned" == 1 ]]; then exit 0; fi
+  if alive mariadb || alive redis || alive control || systemctl --user is-active --quiet "$control_unit"; then
+    echo 'Recovering owned control daemons in their independent service'
+    env JETBRIDGE_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" stop
+  fi
+  control_env=(JETBRIDGE_CONTROL_SERVICE=1)
+  for name in PATH LD_LIBRARY_PATH JETBRIDGE_DATA_DIR CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS; do
+    [[ ! -v "$name" ]] || control_env+=("$name=${!name}")
+  done
+  exec systemd-run --user --quiet --collect --unit="$control_unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=15s env "${control_env[@]}" "$ROOT/scripts/control-bench.sh" start
+fi
 services() {
   mkdir -p "$BENCH/mariadb" "$BENCH/logs"
   if [[ ! -d "$BENCH/mariadb/mysql" ]]; then
@@ -82,6 +100,9 @@ stop)
       for i in {1..100}; do alive "$name" || break; sleep .1; done
     fi
   done
+  if systemctl --user show "$control_unit" --property=LoadState --value 2>/dev/null | grep -qx loaded; then
+    systemctl --user stop "$control_unit"
+  fi
   ;;
 status) for name in mariadb redis control; do if alive "$name"; then echo "$name running"; else echo "$name stopped"; fi; done ;;
 migrate) services; cli --site control.localhost migrate ;;

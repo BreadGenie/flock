@@ -1,4 +1,5 @@
 import {test, expect, type Page} from '@playwright/test';
+import {observeJoins,joinObservations,joinNetworkObservations} from './join-observations';
 const demo='http://127.0.0.1:7881';
 async function join(page: Page, room: string, subject: string) {
   await page.goto(demo);
@@ -21,7 +22,8 @@ async function join(page: Page, room: string, subject: string) {
   }finally{
     page.off('response',grant);
     const stages=await page.evaluate(()=>{const w=window as any;w.joinObserver.disconnect();return w.joinStages;}).catch(()=>[]);
-    if(!joined)console.error('JOIN_TIMING',JSON.stringify({grantMs:grantAt,totalMs:Date.now()-start,stages}));
+    if(!joined)console.error('JOIN_TIMING',JSON.stringify({room,subject,grantMs:grantAt,totalMs:Date.now()-start,stages,observations:await joinObservations(page)}));
+    else if(Date.now()-start>750)console.log('JOIN_SLOW',JSON.stringify({room,subject,grantMs:grantAt,totalMs:Date.now()-start,stages,observations:await joinNetworkObservations(page)}));
   }
 }
 async function flowing(page: Page) {
@@ -33,6 +35,7 @@ async function flowing(page: Page) {
     return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId && v.bytesReceived>s.bytesReceived && (v.kind!=="video" || v.framesDecoded>s.framesDecoded) && (typeof s.totalAudioEnergy!=="number" || v.totalAudioEnergy>s.totalAudioEnergy)));
   }).toBe(true);
 }
+for(let iteration=0;iteration<Number(process.env.READINESS_LOOP??1);iteration++)test.describe(process.env.READINESS_LOOP?'readiness iteration '+iteration:'',()=>{
 test('failed readiness rolls back and retries before announcing flowing media',async({browser})=>{
   const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
   const a=await context.newPage(), b=await context.newPage();
@@ -84,11 +87,12 @@ for(const method of ['consume','resume']) test(`lost ${method} reply is cleaned 
 });
 
 test('native receiver setup rejection rolls back server allocation before retry',async({browser})=>{
- const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});const a=await context.newPage(),b=await context.newPage();
+ const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});await observeJoins(context);const a=await context.newPage(),b=await context.newPage();
  try{
   const room='local-readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');
   await b.evaluate(()=>{const original=RTCPeerConnection.prototype.setRemoteDescription;let first=true;(window as any).rejected=false;RTCPeerConnection.prototype.setRemoteDescription=async function(description){if(first){first=false;(window as any).rejected=true;throw new Error('Injected native setup failure');}return original.call(this,description);};});
   await a.locator('#mic').click();await a.locator('#camera').click();await expect.poll(()=>b.evaluate(()=>(window as any).rejected)).toBe(true);
   await flowing(b);expect((await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers).toHaveLength(2);await expect(b.locator('#status')).toHaveText('joined');
  }finally{await context.close();}
+});
 });

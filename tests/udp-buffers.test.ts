@@ -1,3 +1,5 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {start} from '../packages/server/src/index.js';

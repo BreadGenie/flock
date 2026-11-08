@@ -1,12 +1,13 @@
+import {nodeControl} from './fixtures/node-control.js';
+const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('gateway cleanup is connection-owned and idempotent, and readiness accepts retries',async()=>{
  const app=await start({port:7895,rtcPort:50102});const sockets:WebSocket[]=[];
- const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret,room='cleanup-'+randomUUID();
+ const secret=fixture.alpha.secret,room='cleanup-'+randomUUID();
  async function client(subject:string){
   const grant=await (await fetch('http://127.0.0.1:7895/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
   const ws=new WebSocket('ws://127.0.0.1:7895/signal');sockets.push(ws);await new Promise<void>(r=>ws.once('open',r));let sequence=0;

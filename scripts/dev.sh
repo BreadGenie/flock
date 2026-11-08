@@ -6,11 +6,13 @@ ROOT="$PWD"
 # in its own user service so ending the invoking agent cannot kill every daemon.
 unit="jetbridge-dev-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
 if [[ "${1:-status}" == start && "${JETBRIDGE_SERVICE:-0}" != 1 ]]; then
+  # Shared control services must live outside this media-only transient unit.
+  ./scripts/control-bench.sh start
   launch_env=(JETBRIDGE_SERVICE=1)
   for name in PATH LD_LIBRARY_PATH JETBRIDGE_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT JETBRIDGE_WORKERS JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE JETBRIDGE_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS JETBRIDGE_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
     [[ ! -v "$name" ]] || launch_env+=("$name=${!name}")
   done
-  systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes \
+  systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=10s \
     env "${launch_env[@]}" "$ROOT/scripts/dev.sh" "$@"
   exec "$ROOT/scripts/dev.sh" status
 fi
@@ -46,8 +48,14 @@ stop() {
     if running "$name"; then
       pid=$(cat ".dev/$name.pid")
       kill "$pid"
-      for i in {1..50}; do running "$name" || break; sleep .1; done
-      if running "$name"; then echo "$name did not exit; refusing to remove PID file"; return 1; fi
+      # Metering drains durable checkpoints before closing native Workers.
+      for i in {1..450}; do running "$name" || break; sleep .1; done
+      if running "$name"; then
+        echo "$name exceeded 45s graceful shutdown; escalating owned process $pid"
+        kill -KILL "$pid"
+        for i in {1..50}; do running "$name" || break; sleep .1; done
+      fi
+      if running "$name"; then echo "$name still alive; retaining PID file"; return 1; fi
     fi
     rm -f ".dev/$name.pid"
   done
@@ -104,7 +112,17 @@ case "${1:-status}" in
     [[ ! -f .dev/public-url ]] || cat .dev/public-url
     echo "Jetbridge ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"
     ;;
-  stop) stop; ./scripts/control-bench.sh stop; systemctl --user stop "$unit" 2>/dev/null || true ;;
+  stop)
+    stop
+    # Stop/reap the entire owned cgroup, including native Worker children.
+    if systemctl --user show "$unit" --property=LoadState --value 2>/dev/null | grep -qx loaded; then
+      systemctl --user stop "$unit"
+    fi
+    state=$(systemctl --user show "$unit" --property=ActiveState --value 2>/dev/null || true)
+    [[ "$state" != active && "$state" != deactivating ]] || { echo "Owned unit still $state"; exit 1; }
+    # Control DB/Redis are shared with Jetbridge's local Central. Keep them up.
+    echo 'Dev stack stopped (owned processes and transient unit reaped)'
+    ;;
   status) ./scripts/control-bench.sh status; for name in server demo turn tunnel; do if running "$name"; then echo "$name running PID $(cat ".dev/$name.pid")"; else echo "$name stopped"; fi; done ;;
   *) echo 'Usage: scripts/dev.sh start [--public]|stop|status'; exit 2 ;;
 esac
