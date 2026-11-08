@@ -1,12 +1,13 @@
+import {server as proxy} from './batch-6-proxy.mjs';
 import {chromium} from 'playwright';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
-const base='http://103.48.90.155:7898',total=Number(process.env.TOTAL??250),publishers=Number(process.env.PUBLISHERS??49);
+const direct='http://103.48.90.155:7898',base='http://127.0.0.1:17898',total=Number(process.env.TOTAL??250),publishers=Number(process.env.PUBLISHERS??49);
 const room=await(await fetch(base+'/room')).text();
 const browser=await chromium.launch({headless:true,args:['--no-sandbox','--use-fake-device-for-media-stream=fps=30','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required',`--unsafely-treat-insecure-origin-as-secure=${base}`]});
 const pages=[],spots=[];let child;
 const deadline=setTimeout(()=>{console.log('ROW_DEADLINE');process.exitCode=3;void close()},540000);
-async function close(){clearTimeout(deadline);child?.kill('SIGTERM');await browser.close();}
+async function close(){clearTimeout(deadline);child?.kill('SIGTERM');await browser.close();proxy.closeAllConnections();await new Promise(r=>proxy.close(r));}
 try{
  console.log('BATCH6_ROW',JSON.stringify({total,publishers,room,browser:browser.version(),at:Date.now()}));
  for(let i=0;i<publishers;i++){
@@ -24,7 +25,7 @@ try{
  const n=total-publishers-spots.length;
  let ready=0,failures=0,qualityBegan=false;const samples=[];
  async function quality(){if(qualityBegan)return;qualityBegan=true;for(let i=0;i<3;i++){console.log('SPOT_SAMPLE',JSON.stringify(await Promise.all(spots.map(p=>p.evaluate(()=>window.spot.sample())))));await new Promise(r=>setTimeout(r,2000));}}
- child=spawn('.dev/scale-batch-2/receivers',['-url',base,'-room',room,'-n',String(n),'-burst',process.env.BURST??'10','-hold','30s','-camera-layer','0','-pin-extra'],{stdio:['ignore','pipe','inherit']});
+ child=spawn('.dev/scale-batch-2/receivers',['-url',direct,'-room',room,'-n',String(n),'-burst',process.env.BURST??'10','-hold','30s','-camera-layer','0','-pin-extra'],{stdio:['ignore','pipe','inherit']});
  for await(const line of createInterface({input:child.stdout})){
   console.log(line);try{const row=JSON.parse(line);if(row.timings)ready++;if(row.error)failures++;if(ready+failures===n&&!qualityBegan)void quality();}catch{}
  }
