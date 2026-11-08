@@ -166,11 +166,12 @@ export async function start(
     });
     await deadlineBatch(updates);
   }
-  async function refreshOrigins(room:Room){
-    await room.pipes.refresh();
+  async function refreshOrigins(room:Room,onlyOrigin?:Peer){
+    await room.pipes.refresh(onlyOrigin?new Set(onlyOrigin.producers.keys()):undefined);
     const updates:Array<()=>Promise<void>>=[];
     for(const receiver of [...room.peers])for(const c of [...receiver.consumers.values()]){
       const origin=c.appData.origin as Peer|undefined;
+      if(onlyOrigin&&origin!==onlyOrigin)continue;
       const t=receiver.transports.get(String(c.appData.transportId));
       if(origin&&t)updates.push(async()=>{
         if(c.closed||t.transport.closed||!room.peers.has(origin)||!room.peers.has(receiver))return;
@@ -490,7 +491,7 @@ export async function start(
                   const next = before + (g.exp*1000-Date.now()) - 100;
                   for (const {transport} of peer.transports.values()) await deadlines(transport,next,peer.shard.lease);
                   peer.grant = g; peer.authority = next;
-                  if(peer.producers.size)await refreshOrigins(room);
+                  if(peer.producers.size)await refreshOrigins(room,peer);
                   meter.renew(g.connection,g.exp);
                   clearTimeout(peer.timer);
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
