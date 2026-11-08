@@ -14,7 +14,7 @@ const server=createServer(async(req,res)=>{
    const result=await fetch('http://127.0.0.1:7899/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body});res.statusCode=result.status;res.end(await result.text());
   }else if(req.url==='/probe.js'){res.setHeader('Content-Type','text/javascript');res.end(readFileSync('.dev/scale-batch-1/probe.js'));}
   else if(req.url==='/room')res.end(room);
-  else if(req.url==='/health'){const r=await fetch('http://127.0.0.1:7899/health');res.setHeader('Content-Type','application/json');res.end(await r.text());}
+  else if(req.url==='/health'){const r=await fetch('http://127.0.0.1:7899/health');const data=await r.json();data.hostMetrics={observedAt:Date.now(),network:Object.fromEntries(['dev','snmp','udp','softnet_stat'].map(k=>[k,readFileSync('/proc/net/'+k,'utf8')])),stat:readFileSync('/proc/stat','utf8'),meminfo:readFileSync('/proc/meminfo','utf8'),pressure:Object.fromEntries(['cpu','memory','io'].map(k=>[k,readFileSync('/proc/pressure/'+k,'utf8')]))};res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));}
   else res.end('<script type="module" src="/probe.js"></script>');
  }catch(e){res.statusCode=500;res.end(String(e));}
 });

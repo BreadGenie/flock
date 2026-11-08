@@ -64,7 +64,7 @@ try:
             rss = int(Path(f'/proc/{child.pid}/status').read_text().split('VmRSS:')[1].split()[0])
         except (FileNotFoundError,IndexError):
             rss = None
-        print(json.dumps({'probeSupervisorPid': child.pid, 'network': {name:Path('/proc/net/'+name).read_text() for name in ('dev','snmp','udp')}, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid), 'elapsedSeconds': time.monotonic()-started, 'controlProcesses': processes(int(Path('.dev/control-bench/control.pid').read_text())), 'databaseProcesses': processes(int(Path('.dev/control-bench/mariadb.pid').read_text()))}), flush=True)
+        print(json.dumps({'probeSupervisorPid': child.pid, 'meminfo':Path('/proc/meminfo').read_text(), 'network': {name:Path('/proc/net/'+name).read_text() for name in ('dev','snmp','udp')}, 'pressure': sample, 'launcherRssKiB': rss, 'ownedProcesses': processes(child.pid), 'elapsedSeconds': time.monotonic()-started, 'controlProcesses': processes(int(Path('.dev/control-bench/control.pid').read_text())), 'databaseProcesses': processes(int(Path('.dev/control-bench/mariadb.pid').read_text()))}), flush=True)
         if os.environ.get('PROBE_ABORT_AFTER_REMOTE_READY')=='1' and remote_ready.is_set():
             raise RuntimeError('Injected remote readiness abort')
         if os.environ.get('PROBE_QUIET_MEET') == '1':

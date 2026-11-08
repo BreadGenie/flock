@@ -623,6 +623,7 @@ func main() {
 			}
 			timings["joinReplyMs"] = float64(time.Since(begin).Microseconds()) / 1000
 			timings["admittedMs"] = float64(time.Since(start).Microseconds()) / 1000
+			emit(M{"receiver": i, "admitted": true, "admittedMs": timings["admittedMs"], "execution": joined["execution"]})
 			inventory := list(joined["producers"])
 			sources := inventory
 			visible := []any{}

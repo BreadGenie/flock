@@ -8,7 +8,7 @@ const input=JSON.parse(readFileSync('.dev/scale-batch-6/inputs.json','utf8'));le
 const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject});
 try{
  console.log('NATIVE_ROW',JSON.stringify({total,publishers,room,input,at:Date.now()}));
- pub=spawn('.dev/scale-batch-6/publishers',['-url',direct,'-room',room,'-n',String(publishers),...Object.entries(input).flatMap(([k,v])=>['-'+k,v])],{stdio:['pipe','pipe','inherit']});
+ pub=spawn('.dev/scale-batch-6/publishers',['-url',direct,'-room',room,'-n',String(publishers),'-hold','30m',...Object.entries(input).flatMap(([k,v])=>['-'+k,v])],{stdio:['pipe','pipe','inherit'],env:{...process.env,GOGC:'50',GOMEMLIMIT:'1GiB'}});
  const pubReader=(async()=>{for await(const l of createInterface({input:pub.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.publishersReady)readyResolve(x);if(x.nativePublisherStats)stats=x.nativePublisherStats;}catch{}}})();
  pub.once('exit',code=>readyReject(Error('Native publishers exited '+code)));await ready;
  browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
@@ -28,7 +28,7 @@ try{
    }
   }
  }
- receivers=spawn('.dev/scale-batch-2/receivers',['-url',direct,'-room',room,'-n',String(n),'-burst',process.env.BURST??'5','-hold',process.env.HOLD??'30s','-camera-layer','0','-pin-extra'],{stdio:['ignore','pipe','inherit']});
+ receivers=spawn('.dev/scale-batch-2/receivers',['-url',direct,'-room',room,'-n',String(n),'-burst',process.env.BURST??'5','-hold',process.env.HOLD??'30s','-camera-layer','0','-pin-extra'],{stdio:['ignore','pipe','inherit'],env:{...process.env,GOGC:'25',GOMEMLIMIT:'16GiB'}});
  const result=new Promise(r=>receivers.once('exit',r));
  for await(const l of createInterface({input:receivers.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.timings)count++;if(x.error)errors++;if(count+errors===n&&!quality)quality=observe();}catch{}}
  const code=await result;if(!quality)quality=observe();await quality;

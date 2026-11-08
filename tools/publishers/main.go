@@ -480,9 +480,17 @@ func main() {
 		case <-end.C:
 			return
 		case <-ticker.C:
+			ingress := map[string]any{}
+			for _, client := range clients {
+				evidence := client.call("mediaEvidence", M{"detail": "health"})
+				for _, raw := range list(evidence["producers"]) {
+					p := obj(raw)
+					ingress[str(p["id"])] = p["stats"]
+				}
+			}
 			rows := []M{}
 			for _, s := range all {
-				rows = append(rows, M{"publisher": s.publisher, "id": s.id, "kind": s.kind, "source": s.source, "packets": s.packets.Load(), "bytes": s.bytes.Load(), "state": pcs[s.publisher].ConnectionState().String(), "layerFrames": []uint64{s.layerFrames[0].Load(), s.layerFrames[1].Load(), s.layerFrames[2].Load()}, "layerBytes": []uint64{s.layerBytes[0].Load(), s.layerBytes[1].Load(), s.layerBytes[2].Load()}})
+				rows = append(rows, M{"publisher": s.publisher, "id": s.id, "kind": s.kind, "source": s.source, "packets": s.packets.Load(), "bytes": s.bytes.Load(), "state": pcs[s.publisher].ConnectionState().String(), "ingress": ingress[s.id], "layerFrames": []uint64{s.layerFrames[0].Load(), s.layerFrames[1].Load(), s.layerFrames[2].Load()}, "layerBytes": []uint64{s.layerBytes[0].Load(), s.layerBytes[1].Load(), s.layerBytes[2].Load()}})
 			}
 			emit(M{"nativePublisherStats": rows, "at": time.Now().UnixMilli()})
 		}
