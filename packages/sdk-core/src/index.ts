@@ -110,7 +110,7 @@ export class Call {
   private serverPackets = new Map<string,number>();
   private healthTimer?: ReturnType<typeof setTimeout>;
   private healthEpoch = 0;
-  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; maxAttempts?:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
+  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; started?:boolean; confirmed?:boolean; maxAttempts?:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
   private transportRepairs = new Set<string>();
   private mediaIce: {iceServers:RTCIceServer[];iceTransportPolicy?:"all"|"relay"} = {iceServers:[]};
@@ -192,9 +192,12 @@ export class Call {
       const active=this.sourceActive(p);
       const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
       const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active,typeof ingress==="number"?"ingress":"sender");
-      // Once a stall is confirmed, allow two observations per escalation.
-      if(!path || path.flat<(path.attempts===0?3:2) || path.attempts>=4 || this.publications.get(source)!==p)continue;
-      path.flat=0;path.state="recovering";path.attempts++;
+      // Preserve the initial three-second confidence window; confirmed
+      // escalations need only two observations at the faster sample cadence.
+      // After republish, a fresh flat RTP observation plus ongoing capture
+      // confirms the earlier repairs failed; do not repeat their confidence wait.
+      if(!path || path.flat<(path.confirmed?(path.attempts===3?1:2):6) || path.attempts>=4 || this.publications.get(source)!==p)continue;
+      path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
       this.recordHealth(p.id,["replace_track","restart_send_ice","republish","replace_send_transport"][path.attempts-1]);
       const track=p.track;
       if(!track)continue;
@@ -230,6 +233,14 @@ export class Call {
           await this.publish(source);
           const replacement=this.publications.get(source);
           if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
+          // Republish retains the capture track. Preserve its independent
+          // activity observer while resetting the new activation's RTP baseline.
+          if(replacement?.track===track){
+            const video=this.videoMeters.get(p.id);
+            if(video){this.videoMeters.delete(p.id);this.videoMeters.set(replacement.id,video);}
+            const audio=this.meters.get(p.id);
+            if(audio){this.meters.delete(p.id);this.meters.set(replacement.id,audio);}
+          }
         }
       }
     }
@@ -255,8 +266,8 @@ export class Call {
         const path=this.observeHealth(c.id,count,eligible);
         // A second recreation on the same failed video transport adds no repair.
         if(path)path.maxAttempts=c.kind==="video"?3:4;
-        if(!path || path.flat<(path.attempts===0?3:2) || path.attempts>=(path.maxAttempts??4) || this.consumers.get(producer.id)!==c)continue;
-        path.flat=0;path.state="recovering";path.attempts++;
+        if(!path || path.flat<(path.confirmed?2:6) || path.attempts>=(path.maxAttempts??4) || this.consumers.get(producer.id)!==c)continue;
+        path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
         if(c.kind==="video" && path.attempts===1){
           this.recordHealth(c.id,"request_keyframe");
           await this.request("requestKeyFrame",{consumerId:c.id});continue;
@@ -292,16 +303,19 @@ export class Call {
   private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver") {
     let path=this.healthPaths.get(id);
     if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
+    // A positive counter proves this activation has started; subsequent stalls
+    // need confidence, not a fresh initial-media startup grace.
+    if(typeof packets==="number" && packets>0)path.started=true;
     // Sender egress and SFU ingress do not share a counter baseline.
     if(path.counterOrigin!==counterOrigin){path.counterOrigin=counterOrigin;path.packets=undefined;path.reset=false;path.flat=0;path.moving=0;}
     path.expectedActivity=eligible?"active":"unknown";
     if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;
     if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
     if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible || path.reset){if(path.state!=="exhausted")path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
-    if(packets>path.packets){path.flat=0;if(++path.moving>=3)path.state="healthy";}
-    else if(path.attempts>0 || Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
+    if(packets>path.packets){path.flat=0;if(++path.moving>=3){path.state="healthy";path.confirmed=false;}}
+    else if(path.started || path.attempts>0 || Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
     path.packets=packets;
-    if(path.flat>=2 && path.attempts>=(path.maxAttempts??4)){
+    if(path.flat>=(path.confirmed?2:6) && path.attempts>=(path.maxAttempts??4)){
       path.state="exhausted";
       if(!path.reported){
         path.reported=true;

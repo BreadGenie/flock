@@ -330,7 +330,7 @@ export async function start(
               // Only a still-queued request can expire here. Once consumption
               // starts, preserve its unambiguous commit/activation outcome.
               const queueDeadline=new Promise<never>((_,reject)=>{
-                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},200);
+                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},750);
               });
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
                 clearTimeout(queueTimer);

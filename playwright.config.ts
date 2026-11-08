@@ -26,7 +26,7 @@ export default defineConfig({
         ...(process.env.TEST_UNTRUSTED_TURN_TLS === "1"
           ? ["--ignore-certificate-errors"]
           : []),
-        "--use-fake-device-for-media-stream=fps=30",
+        "--use-fake-device-for-media-stream",
         "--use-fake-ui-for-media-stream",
         "--autoplay-policy=no-user-gesture-required",
         "--auto-select-desktop-capture-source=Entire screen",
