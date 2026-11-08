@@ -21,11 +21,12 @@ export async function observeReceiveEpochs(context:BrowserContext) {
   await context.addInitScript(()=>{
     const w=window as any;
     w.receiveNegotiations=new Set<RTCPeerConnection>();
-    w.progressPeer=crypto.randomUUID();w.nativeProgressReports=new Map();
-    const remember=(report:RTCStatsReport)=>{
+    w.progressPeer=crypto.randomUUID();w.nativeProgressReports=new Map();w.nativePeerIds=new WeakMap();w.nativeReceiverPeers=new WeakMap();
+    const peerId=(pc:RTCPeerConnection)=>{if(!w.nativePeerIds.has(pc))w.nativePeerIds.set(pc,crypto.randomUUID());return w.nativePeerIds.get(pc);};
+    const remember=(report:RTCStatsReport,pc?:RTCPeerConnection,receiver?:RTCRtpReceiver)=>{
       for(const row of report.values())if(row.type==='inbound-rtp'){
         const history=w.nativeProgressReports.get(row.id)??[];
-        history.push({timestamp:row.timestamp,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived,ssrc:row.ssrc,
+        history.push({timestamp:row.timestamp,receiveEpoch:w.receiveEpoch??0,negotiating:[...w.receiveNegotiations].some((p:any)=>p.signalingState!=='closed'),peerId:pc?peerId(pc):undefined,trackId:receiver?.track.id,codec:report.get(row.codecId)?.mimeType,mid:row.mid,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived,ssrc:row.ssrc,
           framesDecoded:row.framesDecoded,framesReceived:row.framesReceived,framesDropped:row.framesDropped,
           keyFramesDecoded:row.keyFramesDecoded,frameWidth:row.frameWidth,frameHeight:row.frameHeight});
         w.nativeProgressReports.set(row.id,history.slice(-8));
@@ -34,15 +35,16 @@ export async function observeReceiveEpochs(context:BrowserContext) {
       return report;
     };
     const stats=RTCPeerConnection.prototype.getStats;
-    RTCPeerConnection.prototype.getStats=async function(...args){return remember(await stats.apply(this,args));};
+    RTCPeerConnection.prototype.getStats=async function(...args){return remember(await stats.apply(this,args),this);};
     // Chromium's mediasoup handler reads the receiver directly; Firefox reads
     // the PeerConnection. Capture both public native interfaces.
     const receiverStats=RTCRtpReceiver.prototype.getStats;
-    RTCRtpReceiver.prototype.getStats=async function(){return remember(await receiverStats.call(this));};
+    RTCRtpReceiver.prototype.getStats=async function(){return remember(await receiverStats.call(this),w.nativeReceiverPeers.get(this),this);};
     const remote=RTCPeerConnection.prototype.setRemoteDescription;
     RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
       if(args[0]?.type==='offer')w.receiveNegotiations.add(this);
       await remote.apply(this,args);
+      for(const receiver of this.getReceivers())w.nativeReceiverPeers.set(receiver,this);
     };
     const local=RTCPeerConnection.prototype.setLocalDescription;
     RTCPeerConnection.prototype.setLocalDescription=async function(...args){

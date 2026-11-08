@@ -44,6 +44,7 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
   const after=(await reading).find((r:any)=>r.producerId===before.producerId);
   expect(settledDuringAnswer).toBe(false);
   expect(after.receiveEpoch).toBeGreaterThan(before.receiveEpoch);
+  console.log('RECEIVE_COUNTER_EPOCH',JSON.stringify({before,after}));
   expectMediaProgress(before,after);
   await b.waitForTimeout(1000);
   expectMediaProgress(after,(await sampleInbound(b)).find((r:any)=>r.producerId===before.producerId));
