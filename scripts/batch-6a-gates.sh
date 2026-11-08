@@ -2,8 +2,21 @@
 # Every command runs sequentially on one committed revision; preserve all failures.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-attempt=${1:?attempt number 1 or 2}
-[[ "$attempt" == 1 || "$attempt" == 2 ]] || exit 1
+attempt=${1:?attempt number 1, 2 or 3}
+[[ "$attempt" == 1 || "$attempt" == 2 || "$attempt" == 3 ]] || exit 1
+# The user-requested resize interrupted attempt 1. Count completed sequences,
+# rather than spending an attempt on a reboot that terminated the test runner.
+python3 - <<'PYLIMIT'
+from pathlib import Path
+import json,sys
+completed=0
+for p in Path('docs/batch-6a-artifacts').glob('gate-attempt-*/results.json'):
+    rows=json.loads(p.read_text())['commands']
+    completed+=bool(rows) and all('EXIT' in r.get('meta',{}) for r in rows)
+if completed>=2:
+    sys.exit('Refusing a third completed full gate')
+PYLIMIT
+[[ $? == 0 ]] || exit 1
 out=docs/batch-6a-artifacts/gate-attempt-$attempt
 [[ ! -e "$out" ]] || exit 1
 mkdir -p "$out"

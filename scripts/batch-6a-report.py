@@ -11,7 +11,7 @@ for path in sorted(root.rglob('*.log')):
     for line in lines:
         if any(line.startswith(k+'=') for k in ('HOST','SHA','COMMAND','EXIT')):
             k,v=line.split('=',1);meta[k]=v
-    signal=[l for l in lines if re.search(r'^# (tests|pass|fail|cancelled|skipped|duration_ms) |\b\d+ (passed|failed|skipped)\b|^\s*not ok |failureType:|Expected:|Received:|PIN_|THUMBNAIL_|BASE_ONLY_|RENEWAL_.*PROOF|SDK_STORM|detection/repair ms|keyframe/recreate/first media ms|give-up/observed ms',l)]
+    signal=[l for l in lines if re.search(r'^# (tests|pass|fail|cancelled|skipped|duration_ms) |\b\d+ (passed|failed|skipped)\b|^\s*not ok |^# Interrupted|failureType:|Expected:|Received:|PIN_|THUMBNAIL_|BASE_ONLY_|RENEWAL_.*PROOF|SDK_STORM|detection/repair ms|keyframe/recreate/first media ms|give-up/observed ms',l)]
     records.append(dict(log=str(path),**meta,rawResultLines=signal))
 report=dict(reportHead=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),records=records)
 (root/'index.json').write_text(json.dumps(report,indent=2)+'\n')
