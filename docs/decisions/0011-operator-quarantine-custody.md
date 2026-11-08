@@ -35,6 +35,15 @@ quantity: 0`; only this committed acknowledgement allows the spool to advance.
 A changed checkpoint at that identity conflicts. Operator replay additionally
 requires identical original bytes, operator and reason.
 
+Fleet delivery may use `POST /internal/v1/usage-checkpoints` to send up to 16
+ordered checkpoints from one Project within the existing 16-KiB request limit.
+Every checkpoint still passes through `operations.execute`. A savepoint isolates
+the first rejected checkpoint; no subsequent checkpoint is attempted. The WSGI
+boundary commits the accepted prefix before returning its receipts and the first
+rejection. The spool acknowledges exactly that prefix. An unknown HTTP outcome
+retains the exact pending payloads for ordinary idempotent delivery. Batching
+does not authorize quarantine, skip a rejection, or alter charge calculation.
+
 Quarantine has no ledger quantity, duration, commercial units, price or charged
 baseline. Its cumulative high water is an exclusion floor: later cumulative
 checkpoints cannot reconstruct that waived prefix into usage. Revisions and fleet

@@ -57,6 +57,33 @@ export class Spool {
   }
   this.drainRestartTails();
  }
+ async flushBatch(send:(checkpoints:any[])=>Promise<{results:{accepted:boolean}[];error?:{code:string}}>) {
+  const pending=this.db.prepare('SELECT id,body FROM records WHERE ack=0 ORDER BY id LIMIT 100').all() as any[];
+  while(pending.length){
+   const batch:typeof pending=[],checkpoints:any[]=[];
+   const project=JSON.parse(pending[0].body).project;
+   for(const row of pending){
+    const checkpoint=JSON.parse(row.body);
+    if(batch.length===16 || checkpoint.project!==project)break;
+    if(Buffer.byteLength(JSON.stringify({checkpoints:[...checkpoints,checkpoint]}))>16384)break;
+    batch.push(row);checkpoints.push(checkpoint);
+   }
+   if(!batch.length)throw Error('usage_checkpoint_too_large');
+   const result=await send(checkpoints);
+   if(!Array.isArray(result.results)||result.results.length>batch.length||result.results.some(r=>r.accepted!==true))throw Error('usage_not_accepted');
+   // The response acknowledges only the committed prefix. A lost response or
+   // an invalid acknowledgement leaves custody unchanged for idempotent replay.
+   this.db.exec('BEGIN IMMEDIATE');
+   try{
+    for(const row of batch.slice(0,result.results.length))this.db.prepare('UPDATE records SET ack=1 WHERE id=?').run(row.id);
+    this.db.exec('COMMIT');
+   }catch(error){this.db.exec('ROLLBACK');throw error;}
+   if(result.error)throw Error(result.error.code);
+   if(result.results.length!==batch.length)throw Error('usage_not_accepted');
+   pending.splice(0,batch.length);
+  }
+  this.drainRestartTails();
+ }
  recover(){
   // Reserve restart custody independently of the full pending-record budget.
   // The source cursor and every pending checkpoint remain untouched.

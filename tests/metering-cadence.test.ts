@@ -13,7 +13,7 @@ test('connected duration observations continue while checkpoint acceptance is he
  let entered!:()=>void;const sending=new Promise<void>(r=>entered=r);
  // Native transport adapter and control acceptance are the module boundaries.
  const transport=Object.assign(new EventEmitter(),{id:'cadence',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
- const meter=metering({call:async(_method,body)=>{entered();await held;rows.push(body);return {accepted:true};}},'cadence');
+ const meter=metering({call:async(method,body)=>{assert.equal(method,'usage-checkpoints');entered();await held;rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'cadence');
  try{
   meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
   await sending;await delay(2200);release();await delay(700);

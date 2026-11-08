@@ -117,7 +117,32 @@ def revision(b, seal=False):
 def dispatch(method,b):
     if method=='usage-evidence': return evidence(b)
     if method=='usage-checkpoint': return accept(b)
+    if method=='usage-checkpoints': return accept_batch(b)
     return revision(b,seal=method=='usage-seal')
+
+
+def accept_batch(b):
+    """Accept an ordered prefix, with unchanged per-checkpoint custody rules.
+
+    The WSGI boundary commits this prefix before returning any acknowledgement.
+    No later checkpoint is attempted after a rejection, including quarantine.
+    Keep one Project per request so transactions cannot acquire Project locks
+    in conflicting orders across concurrent gateway deliveries.
+    """
+    checkpoints=b.get('checkpoints')
+    if (not isinstance(checkpoints,list) or not 1<=len(checkpoints)<=16 or
+        any(not isinstance(row,dict) or not isinstance(row.get('project'),str) for row in checkpoints) or
+        len({row['project'] for row in checkpoints})!=1):
+        raise ControlError('invalid_request')
+    results=[]
+    for checkpoint in checkpoints:
+        frappe.db.savepoint('checkpoint_acceptance')
+        try:
+            results.append(accept(checkpoint))
+        except ControlError as error:
+            frappe.db.rollback(save_point='checkpoint_acceptance')
+            return dict(results=results,error=dict(code=error.code))
+    return dict(results=results)
 
 
 def evidence(b):

@@ -94,7 +94,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  }
  function deliver() {
   if(delivery)return delivery;
-  delivery=spool.flush(b=>store.call('usage-checkpoint',b))
+  delivery=spool.flushBatch(checkpoints=>store.call('usage-checkpoints',{checkpoints}))
    .catch(e=>{console.error('Metering delivery pending:',(e as Error).message);})
    .finally(()=>{delivery=undefined;});
   return delivery;
@@ -108,6 +108,6 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
    t.on('iceselectedtuplechange',()=>row.epoch++);
   },
   renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
-  async close(){clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flush(b=>store.call('usage-checkpoint',b)).catch(()=>{});}finally{spool.close();}},
+  async close(){clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flushBatch(checkpoints=>store.call('usage-checkpoints',{checkpoints})).catch(()=>{});}finally{spool.close();}},
  };
 }
