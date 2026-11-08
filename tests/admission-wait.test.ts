@@ -22,9 +22,10 @@ test('queued join returns typed overload before socket timeout and leaves its pr
  try{
   const g1=await mint('first'),g2=await mint('second'),c1=await client(),c2=await client();
   first=c1.request(1,'join',g1);await blocked;
+  const queuedAt=performance.now();
   const waiting=c2.request(1,'join',g2);
   const response=await Promise.race([waiting,new Promise<any>(r=>{timer=setTimeout(()=>r({error:{code:'timeout'}}),6000)})]);
-  assert.equal(response.error?.code,'room_busy');release();assert.ok((await first).result);
+  assert.equal(response.error?.code,'room_busy');assert.ok(performance.now()-queuedAt<1000,'Queued proof must return to SDK retry pacing within 1000ms');release();assert.ok((await first).result);
   const retry=await client();assert.ok((await retry.request(1,'join',g2)).result,'Expired queued proof must remain usable');
   assert.equal((await c2.request(2,'mediaInventory',{})).error.code,'not_joined','Expired queued call must not allocate later');
  }finally{clearTimeout(timer);release();await first?.catch(()=>{});for(const ws of sockets)ws.terminate();await app.close();await new Promise<void>(r=>proxy.close(()=>r()));if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original}

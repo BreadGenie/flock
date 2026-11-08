@@ -31,6 +31,9 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   },id);
   expect(retainedLayer).toBe(0);
 
+  const decoded=()=>b.evaluate(async()=>{const stats=await (window as any).jetbridge.inboundStats();return [...document.querySelectorAll('video')].filter(v=>!v.muted).map(v=>({id:v.id,width:v.videoWidth,height:v.videoHeight,frames:stats.find((s:any)=>s.producerId===v.id)?.framesDecoded,at:performance.now()}));});
+  await expect.poll(async()=>(await decoded()).some((s:any)=>s.height===180)).toBe(true);
+  console.log('THUMBNAIL_DECODE',JSON.stringify(await decoded()));
   const encodings=()=>a.evaluate(()=>(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video').flatMap((s:RTCRtpSender)=>s.getParameters().encodings).map((e:RTCRtpEncodingParameters)=>({active:e.active,scale:e.scaleResolutionDownBy,rid:e.rid})));
   expect(await encodings()).toHaveLength(3);
   const began=Date.now();await b.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(3,{visible:[]}));
@@ -40,14 +43,14 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const downshiftObservedMs=Date.now()-began;
   const sourceStats=()=>a.evaluate(async()=>{
     const senders=(window as any).testConnections.flatMap((p:RTCPeerConnection)=>p.getSenders()).filter((s:RTCRtpSender)=>s.track?.kind==='video');
-    return (await Promise.all(senders.map(async(s:RTCRtpSender)=>{const report=await s.getStats();return [...report.values()].filter((r:any)=>r.type==='outbound-rtp'&&(r.kind??r.mediaType)==='video'&&!/rtx$/i.test(report.get(r.codecId)?.mimeType??'')).map((r:any)=>({rid:r.rid,ssrc:r.ssrc,bytes:r.bytesSent,frames:r.framesEncoded,width:r.frameWidth,height:r.frameHeight}));}))).flat();
+    return (await Promise.all(senders.map(async(s:RTCRtpSender)=>{const report=await s.getStats();return [...report.values()].filter((r:any)=>r.type==='outbound-rtp'&&(r.kind??r.mediaType)==='video'&&!/rtx$/i.test(report.get(r.codecId)?.mimeType??'')).map((r:any)=>({rid:r.rid,ssrc:r.ssrc,bytes:r.bytesSent,frames:r.framesEncoded,at:r.timestamp,width:r.frameWidth,height:r.frameHeight,fps:r.framesPerSecond,qualityLimitationReason:r.qualityLimitationReason,targetBitrate:r.targetBitrate}));}))).flat();
   });
   const uploadBefore=await sourceStats();await a.waitForTimeout(1200);const uploadAfter=await sourceStats();
   expect(uploadBefore).toHaveLength(3);expect(uploadAfter).toHaveLength(3);
   let advancing=0;
   for(const before of uploadBefore){
     const after=uploadAfter.find((r:any)=>r.ssrc===before.ssrc);expect(after).toBeTruthy();
-    if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);}
+    if(after.bytes>before.bytes){advancing++;expect(after.frames).toBeGreaterThan(before.frames);expect((after.frames-before.frames)*1000/(after.at-before.at)).toBeGreaterThan(24);}
     else {expect(after.bytes).toBe(before.bytes);expect(after.frames).toBe(before.frames);}
   }
   expect(advancing).toBe(1);
@@ -56,11 +59,19 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   const hiddenReport=JSON.parse(await a.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
   expect(hiddenReport.recovery.filter((r:any)=>r.action==='replace_track')).toHaveLength(0);
   console.log('LAYER_DOWNSHIFT_MS',downshiftObservedMs,JSON.stringify(await encodings()));
-  await b.evaluate(async(id)=>(window as any).jetbridge.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),id);
+  const pinAt=Date.now();await b.evaluate(async(id)=>(window as any).jetbridge.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),id);
   await expect.poll(async()=>(await encodings()).filter((e:any)=>e.active).length).toBe(3);
   await expect.poll(async()=>(await sample()).some((s:any)=>s.producerId===id&&s.framesDecoded>0)).toBe(true);
+  console.log('PIN_DECODE_BEFORE',JSON.stringify(await decoded()));
+  await expect.poll(async()=>(await decoded()).some((s:any)=>s.height===720),{timeout:Math.max(1,5000-(Date.now()-pinAt))}).toBe(true);
+  const first720Ms=Date.now()-pinAt;
+  // Temporal-layer metadata varies across browser encoders. Native decode,
+  // rather than a claimed T2 label, establishes the full camera frame cadence.
+  await expect.poll(async()=>{const before=(await decoded()).find((s:any)=>s.height===720);if(!before)return false;await b.waitForTimeout(1000);const after=(await decoded()).find((s:any)=>s.id===before.id);const fps=after?(after.frames-before.frames)*1000/(after.at-before.at):0;console.log('PIN_CADENCE',JSON.stringify({fps,before,after,source:await sourceStats()}));return after?.height===720&&fps>24;},{timeout:Math.max(1,8000-(Date.now()-pinAt)),intervals:[100]}).toBe(true);
+  const fullAt=Date.now();expect(fullAt-pinAt).toBeLessThan(8000);const beforeDecode=(await decoded()).find((s:any)=>s.height===720)!;await b.waitForTimeout(2000);const afterDecode=(await decoded()).find((s:any)=>s.id===beforeDecode.id)!;const fps=(afterDecode.frames-beforeDecode.frames)*1000/(afterDecode.at-beforeDecode.at);console.log('PIN_PROBE',JSON.stringify({fps,before:beforeDecode,after:afterDecode,source:await sourceStats(),inventory:await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())}));expect(afterDecode.height).toBe(720);expect(fps).toBeGreaterThan(24);
+  console.log('PIN_DECODE',JSON.stringify({first720Ms,pinToFullMs:fullAt-pinAt,fps,before:beforeDecode,after:afterDecode}));
   console.log('PIN_LAYERS',JSON.stringify(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())));
   await a.evaluate(async()=>(window as any).jetbridge.unpublish('camera'));
   await expect.poll(()=>b.evaluate((id)=>(window as any).jetbridge.getPublications().some((p:any)=>p.id===id),id)).toBe(false);
- }finally{await context.close();await app.close();}
+ }catch(error){try{console.error('PIN_FAILURE',JSON.stringify(await b.evaluate(async()=>({stats:await(window as any).jetbridge.inboundStats(),inventory:await(window as any).jetbridge.mediaInventory()}))));}catch{}throw error;}finally{await context.close();await app.close();}
 });

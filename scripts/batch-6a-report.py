@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Retain exact provenance and signal lines, including every non-ok TAP name."""
+from pathlib import Path
+import json,re,subprocess
+root=Path('docs/batch-6a-artifacts')
+ansi=re.compile(r'\x1b\[[0-9;]*m')
+records=[]
+for path in sorted(root.rglob('*.log')):
+    lines=ansi.sub('',path.read_text(errors='replace')).splitlines()
+    meta={}
+    for line in lines:
+        if any(line.startswith(k+'=') for k in ('HOST','SHA','COMMAND','EXIT')):
+            k,v=line.split('=',1);meta[k]=v
+    signal=[l for l in lines if re.search(r'^# (tests|pass|fail|cancelled|skipped|duration_ms) |\b\d+ (passed|failed|skipped)\b|^\s*not ok |failureType:|Expected:|Received:|PIN_|THUMBNAIL_|BASE_ONLY_|RENEWAL_.*PROOF|SDK_STORM|detection/repair ms|keyframe/recreate/first media ms|give-up/observed ms',l)]
+    records.append(dict(log=str(path),**meta,rawResultLines=signal))
+report=dict(reportHead=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),records=records)
+(root/'index.json').write_text(json.dumps(report,indent=2)+'\n')
+md=['# Batch 6a raw result index','',f'Report HEAD: {report["reportHead"]}. Focused dirty-parent runs are explained in ../batch-6a-evidence.md.','']
+for r in records:
+    md+=['## '+r['log'],'','```text']+[k+'='+r.get(k,'MISSING') for k in ('HOST','SHA','COMMAND','EXIT')]+r['rawResultLines']+['```','']
+(root/'index.md').write_text('\n'.join(md))
+print(json.dumps(dict(head=report['reportHead'],logs=len(records),incomplete=[r['log'] for r in records if 'EXIT' not in r])))

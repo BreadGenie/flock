@@ -110,7 +110,7 @@ export class Call {
   private serverPackets = new Map<string,number>();
   private healthTimer?: ReturnType<typeof setTimeout>;
   private healthEpoch = 0;
-  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
+  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; maxAttempts?:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
   private transportRepairs = new Set<string>();
   private mediaIce: {iceServers:RTCIceServer[];iceTransportPolicy?:"all"|"relay"} = {iceServers:[]};
@@ -173,9 +173,9 @@ export class Call {
     const tick=async()=>{
       if(epoch!==this.healthEpoch || generation!==this.generation || this.state!=="joined")return;
       try {await this.sampleHealth(generation);} catch { /* unavailable is unknown */ }
-      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,1000);
+      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,500);
     };
-    this.healthTimer=setTimeout(tick,1000);
+    this.healthTimer=setTimeout(tick,500);
   }
   private async sampleHealth(generation:number) {
     if(typeof document!=="undefined" && document.visibilityState==="hidden"){for(const p of this.healthPaths.values()){p.flat=0;p.moving=0;p.packets=undefined;if(p.state!=="exhausted")p.state="unknown";}return;}
@@ -192,7 +192,8 @@ export class Call {
       const active=this.sourceActive(p);
       const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
       const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active,typeof ingress==="number"?"ingress":"sender");
-      if(!path || path.flat<3 || path.attempts>=4 || this.publications.get(source)!==p)continue;
+      // Once a stall is confirmed, allow two observations per escalation.
+      if(!path || path.flat<(path.attempts===0?3:2) || path.attempts>=4 || this.publications.get(source)!==p)continue;
       path.flat=0;path.state="recovering";path.attempts++;
       this.recordHealth(p.id,["replace_track","restart_send_ice","republish","replace_send_transport"][path.attempts-1]);
       const track=p.track;
@@ -236,7 +237,7 @@ export class Call {
       for(const producer of evidence.producers){
         if(producer.connection===evidence.connection||this.policyPaused.has(producer.id))continue;
         if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
-        const packets=producer.stats.find((s:any)=>s.type==="inbound-rtp")?.packetsReceived;
+        const packets=sourceCounters(producer.stats,"inbound-rtp").packetsReceived;
         const previous=this.serverPackets.get(producer.id);
         if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
         if(!this.seenProducers.has(producer.id) && !this.tombstones.has(producer.id))this.subscribe(producer.id,producer.connection);
@@ -246,19 +247,21 @@ export class Call {
         if(generation!==this.generation)return;
         const r=rows.find(r=>r.type==="inbound-rtp");
         // Sparse DTX and static sources provide insufficient evidence of expected media.
-        const eligible=!producer.paused && typeof previous==="number" && packets-previous>10;
+        const eligible=!producer.paused && typeof packets==="number" && typeof previous==="number" && packets-previous>5;
         // A natively muted receiver plus positive exact-Producer ingress is
         // independent evidence of no delivery, even before its first RTP report.
         const paused=evidence.consumers.find((v:any)=>v.id===c.id)?.paused===true;
         const count=(c.kind==="video" ? r?.framesDecoded : r?.packetsReceived) ?? ((paused||c.track.muted)?0:undefined);
         const path=this.observeHealth(c.id,count,eligible);
-        if(!path || path.flat<3 || path.attempts>=4 || this.consumers.get(producer.id)!==c)continue;
+        // A second recreation on the same failed video transport adds no repair.
+        if(path)path.maxAttempts=c.kind==="video"?3:4;
+        if(!path || path.flat<(path.attempts===0?3:2) || path.attempts>=(path.maxAttempts??4) || this.consumers.get(producer.id)!==c)continue;
         path.flat=0;path.state="recovering";path.attempts++;
         if(c.kind==="video" && path.attempts===1){
           this.recordHealth(c.id,"request_keyframe");
           await this.request("requestKeyFrame",{consumerId:c.id});continue;
         }
-        if(path.attempts===4){
+        if(path.attempts===path.maxAttempts){
           this.recordHealth(c.id,"replace_recv_transport");
           await this.replaceMediaTransport("recv",generation);
           const replacement=this.consumers.get(producer.id);
@@ -296,9 +299,9 @@ export class Call {
     if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
     if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible || path.reset){if(path.state!=="exhausted")path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
     if(packets>path.packets){path.flat=0;if(++path.moving>=3)path.state="healthy";}
-    else if(Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
+    else if(path.attempts>0 || Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
     path.packets=packets;
-    if(path.flat>=3 && path.attempts>=4){
+    if(path.flat>=2 && path.attempts>=(path.maxAttempts??4)){
       path.state="exhausted";
       if(!path.reported){
         path.reported=true;
@@ -542,7 +545,7 @@ export class Call {
           if(!(e instanceof JetbridgeError)||e.code!=='room_busy')throw e;
           const remaining=deadline-performance.now();
           if(remaining<=0)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
-          await new Promise(r=>setTimeout(r,Math.min(remaining,Math.min(800,50*2**Math.min(attempt++,5))*(0.5+Math.random()*0.5))));
+          await new Promise(r=>setTimeout(r,Math.min(remaining,Math.min(200,50*2**Math.min(attempt++,3))*(0.5+Math.random()*0.5))));
           if(performance.now()>=deadline)throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
         }
       }
@@ -721,10 +724,14 @@ export class Call {
       for (const t of old) if (t) {t.close(); await this.request("closeTransport", {transportId:t.id});}
       if (next !== this.generation) return;
       await this.prepareMedia(renewed, next);
-      for (const [source,track] of this.retained) {
+      // Desired sources include capture/produce work still awaiting its reply.
+      // Recheck intent after each await so unpublish/leave cannot recapture it.
+      for (const source of [...this.desired]) {
+        if(next !== this.generation || !this.desired.has(source))continue;
+        const track=this.retained.get(source);
         const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
         if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) await this.publish(source);
-        else {track.stop();this.retained.delete(source);this.desired.delete(source);}
+        else {track?.stop();this.retained.delete(source);this.desired.delete(source);}
       }
       this.scheduleRenewal(renewed.expires_at);
     } catch (error) {if(next === this.generation){this.socket?.close();this.dispose();}throw error;}

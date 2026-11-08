@@ -330,7 +330,7 @@ export async function start(
               // Only a still-queued request can expire here. Once consumption
               // starts, preserve its unambiguous commit/activation outcome.
               const queueDeadline=new Promise<never>((_,reject)=>{
-                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},5000);
+                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},200);
               });
               const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
                 clearTimeout(queueTimer);
@@ -485,6 +485,9 @@ export async function start(
                     throw new Error("Invalid or duplicate transport");
                   const t = await peer.shard.router.createWebRtcTransport({
                     webRtcServer: peer.shard.rtc,
+                    // Start with the negotiated three-layer camera budget;
+                    // receiver congestion feedback can reduce the estimate.
+                    initialAvailableOutgoingBitrate: 3_000_000,
                     enableUdp: true,
                     enableTcp: options.testRtcTcp??false,
                   });
