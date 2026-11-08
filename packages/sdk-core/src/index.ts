@@ -119,6 +119,19 @@ export class Call {
   private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
   private healthPhases: {at:number;endedAt:number;ms:number;activation:number;id:string;phase:string}[] = [];
   private layerSyncs = new Map<string,{spatial?:number;at:number;pending:boolean;timer?:ReturnType<typeof setTimeout>}>();
+  private keyframeRequests = new Map<string,Promise<void>>();
+  private requestVideoKeyFrame(consumer:types.Consumer):Promise<void> {
+    const generation=this.generation;
+    const current=()=>generation===this.generation&&this.state==='joined'&&!consumer.closed&&this.consumers.get(consumer.producerId)===consumer&&!this.policyPaused.has(consumer.producerId);
+    if(!current())return Promise.reject(new JetbridgeError('obsolete_activation','Decoder ownership changed'));
+    const existing=this.keyframeRequests.get(consumer.id);if(existing)return existing;
+    const work=this.request('requestKeyFrame',{consumerId:consumer.id}).then(()=>{
+      if(!current())throw new JetbridgeError('obsolete_activation','Decoder ownership changed');
+    });
+    this.keyframeRequests.set(consumer.id,work);
+    void work.finally(()=>{if(this.keyframeRequests.get(consumer.id)===work)this.keyframeRequests.delete(consumer.id);}).catch(()=>{});
+    return work;
+  }
   private syncDecoderLayer(data:{producerId:string;consumerId:string;layers?:{spatialLayer:number}|null}) {
     const consumer=this.consumers.get(data.producerId);
     if(!consumer||consumer.closed||consumer.id!==data.consumerId||consumer.kind!=='video'||this.policyPaused.has(data.producerId))return;
@@ -135,11 +148,12 @@ export class Call {
       state.timer=undefined;
       if(generation!==this.generation||this.state!=='joined'||consumer.closed||this.consumers.get(data.producerId)!==consumer||this.policyPaused.has(data.producerId))return;
       state.at=Date.now();state.pending=true;
-      void this.request('requestKeyFrame',{consumerId:consumer.id}).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{state.pending=false;});
+      void this.requestVideoKeyFrame(consumer).catch(()=>{/* health retains its bounded fallback */}).finally(()=>{state.pending=false;});
     },Math.max(100,500-(Date.now()-state.at)));
   }
   private clearDecoderLayer(id:string) {
     clearTimeout(this.layerSyncs.get(id)?.timer);this.layerSyncs.delete(id);
+    this.keyframeRequests.delete(id);
   }
   private recordHealthPhase(id:string,phase:string,at:number,activation:number) {
     const endedAt=Date.now();
@@ -219,7 +233,7 @@ export class Call {
     // A snapshot may not delete Consumers announced while that read was pending.
     const inventoryConsumers=[...this.consumers];
     let evidence:any;
-    try {evidence=await this.request("mediaEvidence");}catch{}
+    try {evidence=await this.request("mediaEvidence",{detail:'health'});}catch{}
     if(generation!==this.generation)return;
     this.serverEvidence=evidence;
     for(const [source,p] of this.publications){
@@ -309,7 +323,7 @@ export class Call {
         path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
         if(c.kind==="video" && path.attempts===1){
           this.recordHealth(c.id,"request_keyframe");
-          await this.request("requestKeyFrame",{consumerId:c.id});continue;
+          await this.requestVideoKeyFrame(c);continue;
         }
         if(path.attempts===path.maxAttempts){
           this.recordHealth(c.id,"replace_recv_transport");
@@ -725,7 +739,7 @@ export class Call {
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
     }else{
       this.recv=t;
-      const evidence=await this.request("mediaEvidence");
+      const evidence=await this.request("mediaEvidence",{detail:'health'});
       if(generation!==this.generation)return;
       for(const p of evidence.producers)if(p.connection!==evidence.connection&&!this.tombstones.has(p.id))this.subscribe(p.id,p.connection);
       await this.subscriptions;
@@ -1002,8 +1016,14 @@ export class Call {
       const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
       return {id:t.id,direction:t.direction,state:t.connectionState,localClass:local?.candidateType??null,remoteClass:remote?.candidateType??null,protocol:local?.protocol??null};
     }));
+    // Background health uses the cheap source/selection projection. A problem
+    // report explicitly requests the full OS/Worker observations once.
+    let diagnosticEvidence=this.serverEvidence;
+    if(this.state==='joined'&&this.socket?.readyState===WebSocket.OPEN){
+      try{diagnosticEvidence=await this.request('mediaEvidence');}catch{}
+    }
     if(generation!==this.generation)throw new JetbridgeError("obsolete_activation","Diagnostic activation changed");
-    const report={version:1,at:Date.now(),activation:generation,state:this.state,lastCloseReason:this.lastCloseReason,server:this.serverEvidence??null,
+    const report={version:1,at:Date.now(),activation:generation,state:this.state,lastCloseReason:this.lastCloseReason,server:diagnosticEvidence??null,
       media,paths,health:this.mediaHealth(),recovery:this.healthEvents.slice(-60),recoveryPhases:this.healthPhases.slice(-160),
       playback:playback.filter(p=>this.consumers.has(p.producerId)).slice(0,32).map(p=>({producerId:p.producerId,paused:typeof p.paused==="boolean"?p.paused:undefined,readyState:typeof p.readyState==="number"?p.readyState:undefined,playRejected:typeof p.playRejected==="boolean"?p.playRejected:undefined}))};
     let encoded=JSON.stringify(report);
@@ -1080,6 +1100,7 @@ export class Call {
     ++this.generation;
     this.transportRepairs.clear();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
+    this.keyframeRequests.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();
     ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
     for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
