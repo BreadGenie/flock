@@ -55,6 +55,16 @@ export async function start(
   const ownCleanup = (task:Promise<unknown>) => {
     cleanupTasks.add(task);void task.then(()=>cleanupTasks.delete(task),()=>cleanupTasks.delete(task));
   };
+  let connectionReleases:Promise<unknown>=Promise.resolve();
+  const releaseConnection=(peer:Peer)=>{
+    const {project,connection}=peer.grant;
+    // Closing a large Room must not fill the shared control service's request
+    // queue ahead of live admission/renewal. Native transport closure remains
+    // immediate; the shutdown barrier owns even releases not yet submitted.
+    connectionReleases=connectionReleases.then(()=>store.call("release-connection",{project,connection}))
+      .catch(e=>console.error("Connection release pending",e.code));
+    ownCleanup(connectionReleases);
+  };
   let pool:ExecutionPool;
   try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??125),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onFailure:async shards=>{
     for(const room of [...rooms.values()])for(const shard of shards)if(room.shards.has(shard)){
@@ -124,7 +134,7 @@ export async function start(
     for(const id of peer.producers.keys())testBlackholes.delete(peer.grant.connection+":"+id);
     // Fault entries are receiver-owned, including publications owned by another peer.
     for(const key of testBlackholes.keys())if(key.startsWith(peer.grant.connection+":"))testBlackholes.delete(key);
-    ownCleanup(store.call("release-connection", { project: peer.grant.project, connection: peer.grant.connection }).catch((e) => console.error("Connection release pending", e.code)));
+    releaseConnection(peer);
     clearTimeout(peer.timer);
     for (const p of peer.producers.values()) {
       for (const other of room.peers)
