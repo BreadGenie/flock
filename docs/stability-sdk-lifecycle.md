@@ -104,8 +104,15 @@ at Join. Core rejects reconnect/renew grants targeting another project or room.
 The signaling endpoint remains fixed for recovery. Leave cancels pending work.
 
 `selectDevice` uses core `replaceInput`: acquire/validate, replace the existing
-Producer track, then stop the old input. Failed replacement preserves the working
-track; preview reuse and automatic unplug recovery remain deferred. Playback
+Producer track, then stop the old input. Acquisition/native rejection and
+successful rollback preserve the working publication. Capture transferred to
+retained or newer publication ownership cannot be stopped by obsolete work;
+retained ownership lasts through republish commit. If rollback itself fails,
+core visibly removes/closes the broken publication and reports the error. The
+original live track remains explicitly retained for a user-requested republish;
+unpublish/Leave stops it. Failed server retirement disposes the call. Retained
+capture is not presented as a working publication. No automatic retry is added.
+Preview reuse and automatic unplug recovery remain deferred. Playback
 attachments expose a current-owner-only retry and blocked notification; UI retry
 does not rejoin or capture. See [scoped evidence](small-meeting-session-evidence.md)
 for actual qualification and the open Firefox direct-renewal gate.
