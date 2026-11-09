@@ -79,6 +79,10 @@ export class Call {
   localTracks():Readonly<Partial<Record<Source,MediaStreamTrack>>> {
     return Object.freeze(Object.fromEntries([...this.publications].filter(([,p])=>p.track?.readyState==='live').map(([source,p])=>[source,p.track!])));
   }
+  private stopUnownedTrack(track?: MediaStreamTrack | null) {
+    if(track?.readyState==='live' && ![...this.retained.values()].includes(track) &&
+      ![...this.publications.values()].some(p=>p.track===track))track.stop();
+  }
   private emitLocalTracks(){this.onLocalTracks?.(this.localTracks());}
   onMediaHealth?: (health:ReturnType<Call['mediaHealth']>)=>void;
   private rosterCursor=0;
@@ -1046,7 +1050,8 @@ export class Call {
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.send === send;
     const retained = this.retained.get(source);
-    this.retained.delete(source);
+    // Keep the transfer owner until produce commits, including while waiting
+    // for an obsolete replacement to release the source tail.
     const stream = retained ? new MediaStream([retained]) :
       source === "screen"
         ? await navigator.mediaDevices.getDisplayMedia({ video: {width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:15,max:20}} })
@@ -1056,7 +1061,7 @@ export class Call {
           });
     const track = stream.getTracks()[0];
     if (!current()) {
-      stream.getTracks().forEach((t) => t.stop());
+      stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
       throw new JetbridgeError("invalid_state", "Call left during capture");
     }
     const previous = this.sourceTails.get(source) ?? Promise.resolve();
@@ -1074,14 +1079,15 @@ export class Call {
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
         throw new JetbridgeError("obsolete_capture", "Publication superseded");
       }
-      this.publications.set(source, producer);this.applySenderDemand(producer.id);this.emitLocalTracks();
+      this.publications.set(source, producer);if(this.retained.get(source)===track)this.retained.delete(source);this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
         void this.unpublish(source).catch((e) => this.onError?.(e));
       });
       return track;
     } catch (e) {
-      stream.getTracks().forEach((t) => t.stop());
+      if(current() && this.retained.get(source)===track)this.retained.delete(source);
+      stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
       throw e;
     } finally {
       release();
@@ -1089,7 +1095,8 @@ export class Call {
     }
   }
   /** Acquire first; replace the existing Producer track only after validation.
-   * Latest input intent wins. A failed replacement retains the working input. */
+   * Latest input intent wins. Failed rollback retires the publication and retains
+   * working capture for explicit republish; it never claims rollback succeeded. */
   async replaceInput(source: "mic" | "camera", deviceId: string): Promise<MediaStreamTrack> {
     const producer=this.publications.get(source);
     if(!producer)return this.publish(source,deviceId);
@@ -1111,8 +1118,24 @@ export class Call {
       if(!track||track.readyState!=='live')throw new JetbridgeError('invalid_capture','Replacement input is unavailable');
       await producer.replaceTrack({track});
       if(!current()){
-        if(generation===this.generation && this.publications.get(source)===producer && old?.readyState==='live')await producer.replaceTrack({track:old});
-        else if(old?.readyState==='live')old.stop();
+        if(generation===this.generation && this.publications.get(source)===producer && old?.readyState==='live'){
+          try {await producer.replaceTrack({track:old});}
+          catch(rollbackError){
+            // Native rollback failed: the candidate is still the Producer track.
+            // Retire that publication visibly; retain working capture for an
+            // explicit publish, rather than claiming it is still being sent.
+            if(this.publications.get(source)===producer){
+              this.publications.delete(source);this.desired.delete(source);
+              if(old.readyState==='live'&&!this.retained.has(source))this.retained.set(source,old);
+              producer.close();this.emitLocalTracks();
+              this.onError?.(rollbackError as Error);
+              try {await this.request('closeProducer',{producerId:producer.id});}
+              catch {this.socket?.close();this.dispose();}
+            }
+            throw rollbackError;
+          }
+        }
+        else this.stopUnownedTrack(old);
         throw new JetbridgeError('obsolete_capture','Input replacement superseded');
       }
       const meter=this.videoMeters.get(producer.id);if(meter){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(producer.id);}
@@ -1123,7 +1146,8 @@ export class Call {
       this.emitLocalTracks();
       return track;
     }catch(error){
-      for(const captured of stream.getTracks())if(captured.readyState!=='ended')captured.stop();
+      for(const captured of stream.getTracks())this.stopUnownedTrack(captured);
+      this.stopUnownedTrack(old);
       throw error;
     }finally{release();if(this.sourceTails.get(source)===tail)this.sourceTails.delete(source);}
   }
