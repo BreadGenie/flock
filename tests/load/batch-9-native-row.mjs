@@ -11,7 +11,8 @@ try{
  console.log('NATIVE_ROW',JSON.stringify({total,publishers,room,input,at:Date.now()}));
  pub=spawn('.dev/scale-batch-6/publishers',['-url',direct,'-room',room,'-n',String(publishers),'-hold','30m',...Object.entries(input).flatMap(([k,v])=>['-'+k,v])],{stdio:['pipe','pipe','inherit'],env:{...process.env,GOGC:'50',GOMEMLIMIT:'1GiB'}});
  const pubReader=(async()=>{for await(const l of createInterface({input:pub.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.publishersReady)readyResolve(x);if(x.nativePublisherStats)stats=x.nativePublisherStats;}catch{}}})();
- pub.once('exit',code=>readyReject(Error('Native publishers exited '+code)));await ready;
+ let pubDead=null;
+ pub.once('exit',code=>{if(code!==0&&code!==null){pubDead=Error('Native publishers exited '+code);console.log('NATIVE_ROW_ERROR',String(pubDead));}readyReject(pubDead??Error('Native publishers exited '+code));});await ready;
  browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
  for(let i=0;i<2;i++){const p=await browser.newPage();spots.push(p);p.on('console',m=>{if(m.text().startsWith('SPOT_'))console.log(m.text())});p.on('pageerror',e=>console.log('SPOT_PAGE_ERROR',String(e)));await p.goto(base);await p.waitForFunction(()=>typeof window.startSpot==='function');console.log('SPOT_JOIN',JSON.stringify(await p.evaluate(({room,i})=>window.startSpot({room,subject:i===0?'native-sample':'native-recorder'}),{room,i})));}
  const n=total-publishers-spots.length;let count=0,errors=0;let quality;
@@ -37,5 +38,6 @@ try{
  const code=await result;if(!quality)quality=observe().catch(e=>{qualityErrors.push(String(e));console.log("SPOT_OBSERVATION_ERROR",String(e));});await quality;
  if(recording){try{const rec=await spots[1].evaluate(()=>window.spot.stopRecording());if(rec){const data=Buffer.from(rec.data.split(',')[1],'base64');delete rec.data;const path=`docs/scale-batch-9-artifacts/record-n${total}-${runAt}.webm`;writeFileSync(path,data);console.log('RECORDER_RESULT',JSON.stringify({...rec,path,sha256:createHash('sha256').update(data).digest('hex')}));}}catch(e){qualityErrors.push(String(e));console.log('RECORDER_ERROR',String(e))}}
  for(let i=0;i<spots.length;i++){try{const shot=await spots[i].evaluate(()=>{const p=window.spot.call.getPublications().find(p=>p.source==='screen');return p?{id:p.id,data:window.spot.frame(p.id)}:null});if(shot?.data){const data=Buffer.from(shot.data.split(',')[1],'base64'),path=`docs/scale-batch-9-artifacts/screen-n${total}-${runAt}-${i}.png`;writeFileSync(path,data);console.log('SCREEN_FRAME',JSON.stringify({id:shot.id,path,sha256:createHash('sha256').update(data).digest('hex')}));}}catch(e){console.log('SCREEN_FRAME_ERROR',String(e))}}
+ if(pubDead)qualityErrors.push(String(pubDead));
  console.log('NATIVE_ROW_RESULT',JSON.stringify({total,publishers,n,ready:count,setupErrors:errors,receiverExit:code,qualityErrors,browser:browser.version(),at:Date.now()}));if(code!==0||qualityErrors.length)process.exitCode=2;
 } catch(e){console.log('NATIVE_ROW_ERROR',String(e),e.stack);process.exitCode=1;}finally{receivers?.kill('SIGTERM');pub?.kill('SIGTERM');await browser?.close();proxy.closeAllConnections();await new Promise(r=>proxy.close(r));}

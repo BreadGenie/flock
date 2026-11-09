@@ -341,7 +341,27 @@ func publisher(api *webrtc.API, base, room string, i int, camera [][][]byte, aud
 			case <-stop:
 				return
 			case <-ticker.C:
-				fresh := grant(base, room, subject)
+				// A transient grant-mint failure must not kill all publishers:
+				// retry with backoff, then skip this renewal round loudly.
+				var fresh M
+				renewed := false
+				for attempt := 0; attempt < 8; attempt++ {
+					if attempt > 0 {
+						time.Sleep(time.Duration(attempt*attempt) * time.Second)
+					}
+					func() {
+						defer func() { _ = recover() }()
+						fresh = grant(base, room, subject)
+						renewed = fresh != nil
+					}()
+					if renewed {
+						break
+					}
+				}
+				if !renewed {
+					emit(M{"publisherRenewFailed": i, "at": time.Now().UnixMilli()})
+					continue
+				}
 				r.call("renew", fresh)
 				emit(M{"publisherRenewed": i, "at": time.Now().UnixMilli()})
 			}
