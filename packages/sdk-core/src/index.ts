@@ -86,7 +86,7 @@ export class Call {
   onParticipantDelta?: (change:{cursor:number;participant?:import("./session.js").Participant;removed?:string;reset?:boolean})=>void;
   /** Shared stage most recently reported by the joined gateway (undefined before join). */
   sharedStage?: SharedStageState;
-  onSharedStage?: (stage:SharedStageState)=>void;
+  onSharedStage?: (stage:SharedStageState|undefined)=>void;
   /** Apply a versioned epoch-gated stage update; stale updates are ignored. */
   applySharedStage(data:any):void{
     if(!data||typeof data.version!=='number'||typeof data.epoch!=='number')return;
@@ -561,6 +561,7 @@ export class Call {
         "invalid_state",
         "Leave before connecting again",
       );
+    this.sharedStage = undefined; this.onSharedStage?.(undefined);
     this.signalingUrl = url;
     const generation = ++this.generation;
     this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
@@ -1212,6 +1213,7 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
+    this.sharedStage = undefined; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;

@@ -61,7 +61,7 @@ export class MeetingSession {
       this.update({
         state,
         ...(state === "closed"
-          ? { participants: [], publications:[],localTracks: {}, remoteTracks: [] }
+          ? { participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined }
           : {}),
       });
     call.onError = (error) => this.reportError(error);
@@ -102,7 +102,7 @@ export class MeetingSession {
         ...(patch.remoteTracks ?? this.snapshot.remoteTracks),
       ]),
       visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
-      sharedStage: patch.sharedStage ?? this.snapshot.sharedStage,
+      sharedStage: "sharedStage" in patch ? patch.sharedStage : this.snapshot.sharedStage,
     });
     this.listeners.forEach((fn) => fn());
   }
