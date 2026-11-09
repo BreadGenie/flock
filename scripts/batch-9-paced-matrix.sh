@@ -15,7 +15,7 @@ for n in ${BATCH9_COUNTS:-250 500 750 1000};do
  status=$?
  printf 'PACED_MATRIX target=%s exit=%s sha=%s\n' "$n" "$status" "$(git rev-parse HEAD)"
  ./scripts/scale-evidence.sh "$prefix-after.log" curl --max-time 15 -fsS http://103.48.90.155:7898/health
- if rg -q 'admissionProbeStop' "$prefix.log";then echo GENERATOR_GUARD_STOP_ESCALATION;exit 3;fi
+ if grep -q 'admissionProbeStop' "$prefix.log";then echo GENERATOR_GUARD_STOP_ESCALATION;exit 3;fi
  [[ $status == 0 || $status == 2 ]] || exit "$status"
 done
 # Admission-only 1000-person simultaneous storm against a fresh remote room.
