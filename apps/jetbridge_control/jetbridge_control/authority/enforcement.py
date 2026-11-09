@@ -6,18 +6,32 @@ import time
 from datetime import datetime, timezone
 import frappe
 from frappe.utils import get_datetime, now_datetime
-from .operations import ControlError, execute, digest, insert, lock
+from .operations import ControlError, execute, digest, insert, lock_room, lock_session
 from .grants import name, allowed
 
 def moderate(project, b):
     kind = b.get('kind')
-    if kind not in ('remove_participant','ban_subject','end_room') or not b.get('operation_id'):
+    if kind not in ('remove_participant','ban_subject','end_room','spotlight') or not b.get('operation_id'):
         raise ControlError('invalid_request')
     room = name(b.get('room'))
-    subject = name(b.get('subject')) if kind != 'end_room' else None
+    if kind == 'spotlight' and b.get('subject') is None:
+        subject = None
+    else:
+        subject = name(b.get('subject')) if kind != 'end_room' else None
     def apply():
         rid = digest([project,room])
-        if not frappe.db.exists('Room',rid): raise ControlError('not_found')
+        # Order against concurrent activations of this room; unrelated rooms
+        # only share the project lock above, as before.
+        if lock_room(project, room) is None: raise ControlError('not_found')
+        if kind == 'spotlight':
+            if subject is not None:
+                session = digest([project,room,1])
+                held = frappe.db.get_value('Connection Intent',
+                    {'project': project, 'session': session, 'subject': subject,
+                     'status': ['in', ['intended','active']]}, 'name')
+                if not held: raise ControlError('not_found')
+            frappe.db.set_value('Room',rid,'spotlight_subject',subject)
+            return dict(accepted=True,project=project,room=room,subject=subject,reason=kind,connections=[],assignments={},unassigned=[])
         if kind == 'end_room':
             frappe.db.set_value('Room',rid,'status','ended')
         if kind == 'ban_subject':
@@ -43,7 +57,9 @@ def lease(b):
     if protocol not in (1,2) or (protocol==1 and b.get('shard_id')): raise ControlError('unsupported_execution_protocol')
     shard=name(b.get('shard_id')) if protocol==2 else ''
     cohort=name(b.get('cohort_id')) if protocol==2 else ''
-    lock(project)
+    # Per-session serialization (decision 0007): concurrent leases for
+    # different rooms proceed together; takeover of one session stays atomic.
+    lock_session(session)
     if frappe.db.get_value('Session',session,'project') != project: raise ControlError('scope_mismatch')
     row = frappe.get_doc('Session', session)
     room = frappe.db.get_value('Room',row.room,'room_id')
@@ -76,8 +92,12 @@ def lease(b):
     return dict(expires_at=now+60,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
 
 def activate(b):
-    lock(b['project'])
-    row=frappe.get_doc('Connection Intent',b['connection'])
+    # Same-connection activation serializes on the Intent row; ban fencing
+    # rides the Room row lock shared with moderate(). No project-wide wait.
+    row=frappe.get_doc('Connection Intent',b['connection'],for_update=True)
+    session_room=frappe.db.get_value('Session',row.session,'room')
+    if session_room:
+        frappe.db.sql('select name from `tabRoom` where name=%s for update',session_room)
     assignment=frappe.db.get_value('Execution Assignment',digest([b['project'],row.session,b['generation']]),['lease_expires_at'],as_dict=True)
     if row.project!=b['project'] or row.status!='intended' or get_datetime(row.expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None) or not assignment or get_datetime(assignment.lease_expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('authority_expired')
     grant=json.loads(frappe.db.get_value('Grant',row.grant,'claims'))
@@ -87,20 +107,16 @@ def activate(b):
 
 def pending(b):
     # Reads do not mark delivered: a lost response/crash redelivers the same row.
-    rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',['remove_participant','ban_subject','end_room']]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
+    rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',['remove_participant','ban_subject','end_room','spotlight']]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
     return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
 
 def receipt(b):
     project=b.get('project')
-    if project:
-        # New callers carry scope so no stale Outbox read precedes serialization.
-        lock(project)
-        row=frappe.get_doc('Outbox',b['id'],for_update=True)
-        if row.project != project: raise ControlError('scope_mismatch')
-    else:
-        # Legacy single-owner callers remain supported; ambiguous conflicts retry.
-        row=frappe.get_doc('Outbox',b['id']); lock(row.project)
-        row=frappe.get_doc('Outbox',b['id'],for_update=True)
+    # The Outbox row lock alone serializes concurrent receipts for different
+    # generations; no project-wide wait. Legacy callers without a project
+    # still serialize on the same row.
+    row=frappe.get_doc('Outbox',b['id'],for_update=True)
+    if project and row.project != project: raise ControlError('scope_mismatch')
     payload=json.loads(row.payload)
     # Freeze the assignment roster at command acceptance. A later owner cannot
     # acknowledge a different execution's native close barrier.
@@ -134,7 +150,9 @@ def reconcile(b):
 
 def retire(b):
     # Trusted fleet only; gateway sends this after native router-close barrier.
-    lock(b['project'])
+    # Per-session serialization matches lease(); nothing else contends here.
+    if frappe.db.exists('Session',b['session']):
+        lock_session(b['session'])
     identity = digest([b['project'],b['session'],b['generation']])
     if frappe.db.exists('Execution Assignment',identity):
         frappe.db.set_value('Execution Assignment',identity,'status','retired')
