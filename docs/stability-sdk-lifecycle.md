@@ -92,3 +92,20 @@ application-supplied playback metadata: playback rejection and actual media loss
 are different observations. RTP and decode may continue while an element cannot
 play. See [batch C evidence](stability-batch-c-evidence.md) for measured local
 bounds; polling is not a real-time scheduling guarantee.
+
+## MeetingSession integration
+
+`new MeetingSession({recovery:{freshGrant,recapture:true}})` configures the same
+Call recovery engine. An existing exclusive Call remains supported. Snapshots
+expose recovery state, per-path media health and reconciled current local tracks;
+React/Vue UI display these independently of blocked element playback. Freeze the
+backend request identity for each activation; the examples capture room/subject
+at Join. Core rejects reconnect/renew grants targeting another project or room.
+The signaling endpoint remains fixed for recovery. Leave cancels pending work.
+
+`selectDevice` uses core `replaceInput`: acquire/validate, replace the existing
+Producer track, then stop the old input. Failed replacement preserves the working
+track; preview reuse and automatic unplug recovery remain deferred. Playback
+attachments expose a current-owner-only retry and blocked notification; UI retry
+does not rejoin or capture. See [scoped evidence](small-meeting-session-evidence.md)
+for actual qualification and the open Firefox direct-renewal gate.
