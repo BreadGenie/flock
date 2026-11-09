@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Exact objects from this batch's initially empty Docker inventory; no prune.
+# Batch 9 never created a throughput container and made no sysctl writes.
 set -euo pipefail
 work=/tmp/jetbridge-batch9.lzSnG5
 hostname
 date -u +%FT%TZ
-[[ "$(readlink -f -- "$work")" == "$work" && -f "$work/throughput" && -d "$work/repo" ]]
-for name in jetbridge-batch9-stack jetbridge-batch9-throughput;do docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{json .Mounts}}' "$name";done
-docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{.State.Status}}' e3665ee1e7d4
-docker stop --time 30 jetbridge-batch9-stack jetbridge-batch9-throughput
-docker rm jetbridge-batch9-stack jetbridge-batch9-throughput e3665ee1e7d4
+[[ "$(readlink -f -- "$work")" == "$work" && -d "$work/repo" ]]
+docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{json .Mounts}}' jetbridge-batch9-stack
+docker stop --time 30 jetbridge-batch9-stack
+docker rm jetbridge-batch9-stack
 docker image rm jetbridge-batch9-runtime:latest ubuntu:26.04
 rm -rf -- "$work"
 printf 'OWNED_DIRECTORY_REMOVED=%s\n' "$work"
@@ -19,4 +19,3 @@ sysctl net.core.rmem_max net.core.wmem_max net.core.netdev_max_backlog net.ipv4.
 docker ps -a
 docker images
 ls /tmp
-ss -lntup
