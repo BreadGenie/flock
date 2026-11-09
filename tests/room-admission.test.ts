@@ -15,7 +15,7 @@ test('a stalled room admission does not stall an independent Room',async(t)=>{
  const slow='slow-'+randomUUID();
  const proxy=createServer(async(req,res)=>{
   let raw='';for await(const c of req)raw+=c;
-  if(req.url?.endsWith('/consume-grant')&&JSON.parse(raw).room===slow){entered();await hold;}
+  if(req.url?.endsWith('/admit')&&JSON.parse(raw).room===slow){entered();await hold;}
   const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1','content-type':'application/json'},body:raw});
   res.statusCode=response.status;res.end(await response.text());
  });

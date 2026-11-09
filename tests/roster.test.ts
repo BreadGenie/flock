@@ -65,7 +65,7 @@ test('signaling flood closes the connection with the defined slow-consumer polic
  const hold=new Promise<void>(r=>release=r),blocked=new Promise<void>(r=>entered=r);
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
-  if(req.url?.endsWith('/consume-grant')){
+  if(req.url?.endsWith('/admit')){
    entered();await hold;
    res.writeHead(403,{'content-type':'application/json'});
    res.end(JSON.stringify({code:'invalid_grant'}));return;
@@ -83,15 +83,19 @@ test('signaling flood closes the connection with the defined slow-consumer polic
  const address=proxy.address();assert.ok(address&&typeof address!=='string');
  process.env.CONTROL_URL=`http://127.0.0.1:${address.port}`;
  app=await start({port:7868,rtcPort:50117});
+ // A real grant reaches the held admit call: placement reserves on the valid
+ // session, then the single admit transaction stays pending at the boundary.
+ const secret=fixture.alpha.secret;
+ const grant=await(await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room:'flood-'+randomUUID(),subject:'flood'})})).json();
  ws=new WebSocket('ws://127.0.0.1:7868/signal');
  await new Promise<void>((resolve,reject)=>{ws!.once('open',resolve);ws!.once('error',reject);});
  const closed=new Promise<any>(r=>ws!.once('close',(code,reason)=>r({code,reason:String(reason)})));
  // Keep one real handler pending at the control boundary. Corking writes cannot
  // guarantee a backlog: TCP may split them across receive turns that drain it.
- ws.send(JSON.stringify({id:0,method:'join',data:{protocol:1,project:'flood',room:randomUUID(),token:'unused'}}));
+ ws.send(JSON.stringify({id:0,method:'join',data:{...grant,protocol:1}}));
  await blocked;
  // Deliberately yield between batches: even segmented delivery must hit 65
- // pending handlers while consume-grant is held. No real grant is consumed.
+ // pending handlers while admit is held. The grant stays unconsumed meanwhile.
  for(let i=1;i<=64;i++){
   ws.send(JSON.stringify({id:i,method:'unknown'}));
   if(i%16===0)await new Promise(r=>setImmediate(r));

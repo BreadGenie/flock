@@ -112,6 +112,57 @@ def consume(b):
         return claims
     return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply)
 
+def admit(b):
+    """Single-transaction join admission: consume-grant plus activation.
+
+    The gateway reserves placement first, then admits with that placement's
+    execution generation in one transaction and one HTTP round trip. Grant
+    single-use rides the Grant row lock; ban fencing rides the Room row lock
+    shared with moderate(); idempotency and outbox atomicity ride
+    execute_fast; metering and quarantine stores are untouched.
+    """
+    token = b.get('token')
+    if not isinstance(token, str) or len(token) > 4096:
+        raise ControlError('invalid_grant')
+    generation = name(b.get('generation'))
+    gid = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, 'name')
+    if not gid:
+        raise ControlError('invalid_grant')
+    # The Grant row lock — not the project row — serializes same-grant
+    # admission. Different grants proceed concurrently.
+    rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
+    grant = frappe._dict(rows[0])
+    claims = json.loads(grant.claims)
+    if claims['project'] != b.get('project') or claims['room'] != b.get('room'):
+        raise ControlError('scope_mismatch')
+    if b.get('protocol') != 1:
+        raise ControlError('unsupported_protocol')
+    def apply():
+        allowed(grant.project, claims['room'], claims['subject'])
+        if claims['exp'] <= time.time():
+            raise ControlError('grant_expired')
+        if grant.consumed_at:
+            raise ControlError('grant_replayed')
+        # Order against concurrent moderation of this room; a ban that commits
+        # first rejects here, one that commits after revokes the new intent.
+        session_room = frappe.db.get_value('Session', grant.session, 'room')
+        if session_room:
+            frappe.db.sql('select name from `tabRoom` where name=%s for update', session_room)
+        allowed(grant.project, claims['room'], claims['subject'])
+        # Placement reserves before admitting, so the execution assignment
+        # must already exist and be live.
+        assignment = frappe.db.get_value('Execution Assignment',
+            digest([grant.project, grant.session, generation]), ['lease_expires_at'], as_dict=True)
+        if (not assignment or get_datetime(assignment.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None)):
+            raise ControlError('authority_expired')
+        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
+        insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
+               subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
+               grant=gid, status='active', generation=generation,
+               expires_at=grant.expires_at)
+        return claims
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply)
+
 def release(b):
     project = name(b.get('project'))
     cid = b.get('connection')

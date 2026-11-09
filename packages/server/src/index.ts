@@ -5,7 +5,7 @@ import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,6 +15,7 @@ import { openStore } from "./store.js";
 import {
   AuthError,
   scope,
+  assertName,
   type Grant,
 } from "./auth.js";
 import { turnCredentials } from "./turn.js";
@@ -96,6 +97,11 @@ export async function start(
   }});
   }catch(error){await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
+  // Session identity mirrors the control app's digest([project, room, 1]);
+  // room names are ASCII-constrained so canonical JSON matches byte for byte.
+  // Placement reserves on this identity before the single admit transaction
+  // consumes the proof, so the admitted generation's assignment is already live.
+  const sessionId = (p: string, r: string) => createHash("sha256").update(JSON.stringify([p, r, 1])).digest("hex");
   const send = (ws: WebSocket, message: unknown) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     const encoded=JSON.stringify(message);
@@ -488,31 +494,37 @@ export async function start(
                 admissionDemand.replace(b.initialReceiverDemand.revision,b.initialReceiverDemand.visible,b.initialReceiverDemand.pins??[]);
               }
               const admissionStarted=performance.now();
-              const scaleTiming:{queueMs:number;consume?:unknown;activate?:unknown}={queueMs:0};
-              const admissionKey=roomKey(String(b.project),String(b.room));
+              const scaleTiming:{queueMs:number;admit?:unknown}={queueMs:0};
+              assertName(b.project);assertName(b.room);
+              const admissionKey=roomKey(b.project,b.room);
               const reserved=reservations.get(admissionKey)??0;
               const available=participantLimit-(rooms.get(admissionKey)?.peers.size??0);
               // Keep one validation lane in a full Room for fresh replacement proofs.
               // Native capacity is still checked after authenticated attachment replacement.
               if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
-              let consumed:Grant|undefined;
+              let admitted:Grant|undefined;
               let home:Awaited<ReturnType<ExecutionPool["reserve"]>>|undefined;
               let key=admissionKey;
               try{
                 // Only a still-queued request can expire here: the 750 ms budget
-                // covers the wait for a lane permit. Once consumption starts,
-                // the join runs to its unambiguous commit/activation outcome.
+                // covers the wait for a lane permit. Once admission starts,
+                // the join runs to its unambiguous commit outcome.
                 await laneEnter(admissionKey);
                 try{
                   if(ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
-                const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() }, timing=>{scaleTiming.consume=timing;});
-                consumed=g;
+                // Placement reserves before the single admit transaction: the
+                // proof is consumed only after a live execution assignment exists.
+                // A reserve failure leaves the grant untouched and reusable.
+                try{home=await pool.reserve(b.project,sessionId(b.project,b.room));}catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
+                // One control transaction consumes the grant and activates the
+                // intent (single use, ban fencing, idempotency, outbox atomicity).
+                const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
+                admitted=g;
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
                 key = roomKey(g.project, g.room);
-                try{home=await pool.reserve(g.project,g.session);}catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
                 // The read and the conditional insert share one synchronous
                 // section, so concurrent first joins converge on one room.
                 room=rooms.get(key);
@@ -522,7 +534,7 @@ export async function start(
                   room.shards.add(home.shard);const currentRoom=room;
                   home.shard.observer.on('volumes',rows=>{currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());reconcileAudio(currentRoom);recomputeStage(currentRoom);});
                 }
-                // Fresh consumed proof excludes the previous attachment before activation.
+                // Fresh admitted proof excludes the previous attachment.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
                   send(old.ws,{event:"authorityClosed",data:{reason:"attachment_replaced"}});
                   cleanup(old,room,true); old.ws.close(4003,"attachment_replaced");
@@ -530,7 +542,6 @@ export async function start(
                 }
                 // cleanup may remove the empty router; allocate on the next fresh proof.
                 if (home.shard.router.closed) throw new AuthError("retry_required","Previous attachment retired; request fresh grant");
-                await store.call("activate", {project:g.project,connection:g.connection,generation:home.shard.generation},timing=>{scaleTiming.activate=timing;});
                 if (ws.readyState !== WebSocket.OPEN) throw new Error("Socket closed");
                 // The limit check stays in the same synchronous section as the
                 // insertion below, so concurrent joins cannot over-admit past it.
@@ -582,7 +593,7 @@ export async function start(
                 }
               }catch(e) {
                 if(!peer)home?.release();
-                if(consumed&&!peer) await store.call("release-connection",{project:consumed.project,connection:consumed.connection}).catch(err=>console.error("Connection release pending",err.code));
+                if(admitted&&!peer) await store.call("release-connection",{project:admitted.project,connection:admitted.connection}).catch(err=>console.error("Connection release pending",err.code));
                 throw e;
               }finally{
                 const count=(reservations.get(admissionKey)??1)-1;
