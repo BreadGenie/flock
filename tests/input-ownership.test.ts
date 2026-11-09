@@ -85,3 +85,29 @@ for(const owner of ['retained','published'])test(`candidate transferred after Pr
  assert.ok(found);assert.match((await first).message,/superseded/);assert.equal(candidate.readyState,'live');assert.equal(old.stops,1);assert.equal(c.retained.get('mic')??c.publications.get('mic').track,candidate);
  await c.unpublish('mic');assert.equal(candidate.stops,1);
 });
+for(const cleanup of ['leave','unpublish','retirement-failure'])test(`failed rollback with real AwaitQueue cleans capture on ${cleanup}`,async()=>{
+ const old=new Track(),candidate=new Track(),p=make(old),c:any=new Call(),q=new AwaitQueue();
+ c.state='joined';c.publications.set('mic',p);c.desired.add('mic');
+ c.request=async()=>{if(cleanup==='retirement-failure')throw Error('retirement failed');return {};};
+ let captures=0;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:async()=>{
+  if(++captures>1)throw Error('newer denied');return {getTracks:()=>[candidate]};
+ }}}});
+ let release!:()=>void,entered!:()=>void;const started=new Promise<void>(r=>entered=r);let native=0;
+ p.on('@replacetrack',(_t,ok,fail)=>q.push(async()=>{
+  if(++native===1){entered();await new Promise<void>(r=>release=r);}else throw Error('rollback failed');
+ }).then(ok).catch(fail));
+ const errors:Error[]=[];c.onError=(e:Error)=>errors.push(e);
+ const first=c.replaceInput('mic','first').catch((e:Error)=>e);await started;
+ await assert.rejects(c.replaceInput('mic','newer'),/newer denied/);release();
+ assert.match((await first).message,/rollback failed/);
+ assert.equal(p.closed,true);assert.equal(c.publications.size,0);assert.equal(c.desired.size,0);
+ assert.deepEqual(c.localTracks(),{});assert.equal(errors.length,1);
+ if(cleanup==='retirement-failure')assert.equal(c.state,'closed');
+ else {
+  assert.equal(c.retained.get('mic'),old);assert.equal(old.readyState,'live');
+  if(cleanup==='leave')await c.leave();else await c.unpublish('mic');
+ }
+ assert.equal(c.retained.size,0);assert.equal(old.stops,1);assert.equal(candidate.stops,1);
+ assert.equal(q.size,0);q.stop();
+});

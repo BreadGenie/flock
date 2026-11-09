@@ -4,12 +4,20 @@ import {observeReceiveEpochs,sampleInbound} from './progress';
 import {readFileSync} from 'node:fs';
 const cycles=Number(process.env.RENEWAL_CYCLES??2);
 if(!Number.isSafeInteger(cycles)||cycles<2||cycles>30)throw Error('RENEWAL_CYCLES must be from 2 to 30');
+// Baseline SDK predates replaceInput; opt out only for matched SDK comparisons.
+const replacement=process.env.RENEWAL_REPLACEMENT!=='0';
 const direct=process.env.RENEWAL_ICE==='direct';
 const relay=!direct&&process.env.RENEWAL_ICE!=='all';
 test(`${relay?'forced relay':direct?'no-TURN direct':'all-candidate direct assertion'} keeps both media directions through ${cycles===2?'two':cycles} authority and credential renewals`,async({browser})=>{
  test.setTimeout(Math.max(65000,cycles*10000));
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  if(direct)await directIce(context);
+ // Serve an isolated consumer build without changing the running demo or SDK.
+ if(process.env.RENEWAL_CONSUMER_DIR)await context.route('http://127.0.0.1:7881/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path!=='/'&&!/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path))return route.fallback();
+  await route.fulfill({path:process.env.RENEWAL_CONSUMER_DIR+'/'+(path==='/'?'index.html':path.slice(1))});
+ });
  await observeReceiveEpochs(context);
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='renewal-'+Date.now();
@@ -53,7 +61,7 @@ test(`${relay?'forced relay':direct?'no-TURN direct':'all-candidate direct asser
  for(let cycle=1;cycle<=cycles;cycle++){
   // Hold the browser's native replacement completion across renewal. The
   // source fixture separately exercises the narrower resolved-AwaitQueue window.
-  if(cycle===2)for(const p of pages){
+  if(cycle===2&&replacement)for(const p of pages){
    await p.evaluate(()=>{
     const w=window as any,call=w.jetbridge,old=call.localTracks().mic;
     w.replacementOld=old;w.replacementEntered=false;
@@ -69,12 +77,12 @@ test(`${relay?'forced relay':direct?'no-TURN direct':'all-candidate direct asser
   }
   phase='renew-'+cycle;const renewal=Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.renew())));
   if(holdInitial&&unsettled&&cycle===1){await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(1);const inventory=await pages[1].evaluate(()=>(window as any).jetbridge.mediaInventory());console.log('RENEWAL_CAPTURE_ORDER_PROOF',JSON.stringify({heldId,epochs,inventory}));releaseHeld!();}
-  if(cycle===2){
+  if(cycle===2&&replacement){
    await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(cycle);
    for(const p of pages)await p.evaluate(()=>(window as any).releaseReplacement());
   }
   await renewal;
-  if(cycle===2)for(const p of pages){
+  if(cycle===2&&replacement)for(const p of pages){
    expect(await p.evaluate(async()=>{const w=window as any;return {obsolete:await w.replacementResult,same:w.jetbridge.localTracks().mic===w.replacementOld,old:w.replacementOld.readyState,candidate:w.replacementCandidate.readyState};})).toEqual({obsolete:true,same:true,old:'live',candidate:'ended'});
   }
   await expect.poll(()=>Math.min(...epochs),{timeout:20000}).toBeGreaterThanOrEqual(cycle);
@@ -93,6 +101,7 @@ test(`${relay?'forced relay':direct?'no-TURN direct':'all-candidate direct asser
  expect(usernames[0].size).toBeGreaterThanOrEqual(3);expect(usernames[1].size).toBeGreaterThanOrEqual(3);
  console.log('RENEWAL_COMPLETE_PROOF',JSON.stringify({cycles,epochs,connections:connections.map(v=>v.size),relayPorts:allocations.map(v=>v.size),credentials:usernames.map(v=>v.size)}));
  }catch(error){
+  if(direct)for(const [participant,p] of pages.entries())try{console.error('DIRECT_ICE_FAILURE',JSON.stringify({participant,peers:await p.evaluate(()=>(window as any).directIceDiagnostics())}));}catch(e){console.error('DIRECT_ICE_FAILURE',String(e));}
   const evidence=[];
   for(const p of pages)try{evidence.push({stats:await sampleInbound(p),...await p.evaluate(async()=>({directIceConfigurations:(window as any).directIceConfigurations,inventory:await(window as any).jetbridge.mediaInventory(),diagnostics:JSON.parse(await(window as any).jetbridge.exportDiagnostics()),publications:(window as any).jetbridge.getPublications(),events:document.querySelector('#events')?.textContent}))});}catch(e){evidence.push({error:String(e)});}
   console.error('RENEWAL_FAILURE_PROOF',JSON.stringify({phase,epochs,traces,evidence}));throw error;
