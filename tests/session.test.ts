@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { MeetingSession, AuthorizationError, DEFAULT_VISIBLE_CAMERA_LIMIT } from "@jetbridge/sdk-core";
 test("visible-camera budget defaults to 16 and follows the joined gateway", async () => {
   assert.equal(DEFAULT_VISIBLE_CAMERA_LIMIT, 16);
-  const session = new MeetingSession({ visibleCameraLimit: 25 } as any);
+  const session = new MeetingSession({ state:"idle", visibleCameraLimit: 25 } as any);
   assert.equal(session.visibleCameraLimit, 25);
-  const fresh = new MeetingSession({} as any);
+  const fresh = new MeetingSession({state:"idle"} as any);
   assert.equal(fresh.visibleCameraLimit, 16);
 });
 test("session exposes immutable connection and typed closure state from one core call", async () => {

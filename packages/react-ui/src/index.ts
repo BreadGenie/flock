@@ -1,5 +1,5 @@
 import { createElement as h, useState, type ReactNode } from "react";
-import { useMeeting, useTrack, type Participant } from "@jetbridge/react";
+import { useMeeting, usePlaybackTrack, type Participant } from "@jetbridge/react";
 export interface Strings {
   controls: string;
   mic: string;
@@ -40,16 +40,16 @@ export function Track({
   track?: MediaStreamTrack;
   local?: boolean;
 }) {
-  const ref = useTrack(track);
+  const {ref,blocked,retry} = usePlaybackTrack(track);
   return track
-    ? h("video", {
+    ? h("span", null, h("video", {
         ref,
         autoPlay: true,
         playsInline: true,
         muted: local,
         "aria-label": track.kind === "audio" ? "Audio" : "Video",
         hidden: track.kind === "audio",
-      })
+      }), blocked ? h("button", {type:"button",onClick:retry}, "Enable playback") : null)
     : null;
 }
 export function ParticipantTile({
@@ -115,7 +115,7 @@ export function Toolbar({ strings }: Labels) {
       {
         type: "button",
         disabled:
-          busy || snapshot.state === "idle" || snapshot.state === "closed",
+          busy || snapshot.state === "idle" || (snapshot.state === "closed" && snapshot.recovery !== "recovering"),
         onClick: () => run(session.leave),
       },
       s.leave,
@@ -159,7 +159,7 @@ export function DeviceChooser({ strings }: Labels) {
           "select",
           {
             "aria-label": s[source] + " device",
-            defaultValue: "",
+            value: snapshot.localTracks[source]?.getSettings().deviceId ?? "",
             onChange: (e) =>
               void run(() =>
                 session.selectDevice(
@@ -216,6 +216,8 @@ export function Meeting({
     "section",
     { className: "jb-meeting" },
     h("output", { "aria-label": "Connection state" }, snapshot.state),
+    h("output", {"aria-label":"Recovery state",role:"status"}, snapshot.recovery ?? "inactive"),
+    h("output", {"aria-label":"Media health"}, snapshot.mediaHealth.map(p=>p.state).join(", ")),
     h(Notice, { strings }),
     layout ? layout(tiles) : tiles,
     h(Toolbar, { strings }),

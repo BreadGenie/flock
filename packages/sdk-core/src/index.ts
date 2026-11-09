@@ -70,6 +70,17 @@ export class Call {
     };
   } = {}) {}
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
+  private authorityRoute?: Readonly<{project:string;room:string}>;
+  private validateRecoveryGrant(grant:{project:string;room:string}) {
+    if (!this.authorityRoute || grant.project !== this.authorityRoute.project || grant.room !== this.authorityRoute.room)
+      throw new AuthorizationError("scope_mismatch", "Fresh authorization must target the active project and room");
+  }
+  onLocalTracks?: (tracks:Readonly<Partial<Record<Source,MediaStreamTrack>>>)=>void;
+  localTracks():Readonly<Partial<Record<Source,MediaStreamTrack>>> {
+    return Object.freeze(Object.fromEntries([...this.publications].filter(([,p])=>p.track?.readyState==='live').map(([source,p])=>[source,p.track!])));
+  }
+  private emitLocalTracks(){this.onLocalTracks?.(this.localTracks());}
+  onMediaHealth?: (health:ReturnType<Call['mediaHealth']>)=>void;
   private rosterCursor=0;
   private rosterMembers=new Map<string,import("./session.js").Participant>();
   private rosterSync?:Promise<void>;
@@ -325,6 +336,7 @@ export class Call {
       if(epoch!==this.healthEpoch || generation!==this.generation || this.state!=="joined")return;
       const started=performance.now();
       try {await this.measureHealthPhase('health','sample',()=>this.sampleHealth(generation));} catch { /* unavailable is unknown */ }
+      if(epoch===this.healthEpoch && generation===this.generation)this.onMediaHealth?.(this.mediaHealth());
       // The sample's native/signaling work belongs inside the cadence. Adding
       // another full interval stretches every confidence and escalation window.
       if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,Math.max(0,500-(performance.now()-started)));
@@ -561,7 +573,8 @@ export class Call {
         "invalid_state",
         "Leave before connecting again",
       );
-    this.sharedStage = undefined; this.onSharedStage?.(undefined);
+    this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
+    if(!this.recovering)this.authorityRoute=undefined;
     this.signalingUrl = url;
     const generation = ++this.generation;
     this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
@@ -708,6 +721,8 @@ export class Call {
   async join(options: { token: string; project: string; room: string; initialReceiverDemand?:{revision:number;visible:LayerDemand[];pins?:LayerDemand[]} }) {
     if (this.state !== "connected")
       throw new JetbridgeError("invalid_state", "Connect before joining");
+    if(this.recovering)this.validateRecoveryGrant(options);
+    else this.authorityRoute=Object.freeze({project:options.project,room:options.room});
     const initial=options.initialReceiverDemand;
     const initialDemand=initial?{revision:initial.revision,visible:initial.visible.map(d=>({...d})),pins:(initial.pins??[]).map(d=>({...d}))}:undefined;
     const generation = this.generation;
@@ -890,6 +905,7 @@ export class Call {
       try {
         const grant = await this.options.recovery.freshGrant("renew");
         if (generation !== this.generation) return;
+        this.validateRecoveryGrant(grant);
         renewed = await this.request("renew", {token:grant.token});
         break;
       } catch (error) {
@@ -926,6 +942,7 @@ export class Call {
         if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) await this.publish(source);
         else {track?.stop();this.retained.delete(source);this.desired.delete(source);}
       }
+      this.emitLocalTracks();
       this.scheduleRenewal(renewed.expires_at);
     } catch (error) {if(next === this.generation){this.socket?.close();this.dispose();}throw error;}
   }
@@ -1057,7 +1074,7 @@ export class Call {
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
         throw new JetbridgeError("obsolete_capture", "Publication superseded");
       }
-      this.publications.set(source, producer);this.applySenderDemand(producer.id);
+      this.publications.set(source, producer);this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
         void this.unpublish(source).catch((e) => this.onError?.(e));
@@ -1070,6 +1087,45 @@ export class Call {
       release();
       if (this.sourceTails.get(source) === tail) this.sourceTails.delete(source);
     }
+  }
+  /** Acquire first; replace the existing Producer track only after validation.
+   * Latest input intent wins. A failed replacement retains the working input. */
+  async replaceInput(source: "mic" | "camera", deviceId: string): Promise<MediaStreamTrack> {
+    const producer=this.publications.get(source);
+    if(!producer)return this.publish(source,deviceId);
+    const generation=this.generation,intent=Symbol(source);
+    this.sourceIntents.set(source,intent);
+    const current=()=>generation===this.generation && this.state==='joined' && this.publications.get(source)===producer && this.sourceIntents.get(source)===intent;
+    const stream=await navigator.mediaDevices.getUserMedia({
+      audio:source==='mic'?{deviceId:{exact:deviceId}}:false,
+      video:source==='camera'?{deviceId:{exact:deviceId},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}:false,
+    });
+    const track=stream.getTracks().find(t=>t.kind===(source==='mic'?'audio':'video'));
+    const previous=this.sourceTails.get(source)??Promise.resolve();
+    let release!:()=>void;
+    const tail=new Promise<void>(r=>{release=r;});this.sourceTails.set(source,tail);
+    await previous;
+    const old=producer.track;
+    try{
+      if(!current())throw new JetbridgeError('obsolete_capture','Input replacement superseded');
+      if(!track||track.readyState!=='live')throw new JetbridgeError('invalid_capture','Replacement input is unavailable');
+      await producer.replaceTrack({track});
+      if(!current()){
+        if(generation===this.generation && this.publications.get(source)===producer && old?.readyState==='live')await producer.replaceTrack({track:old});
+        else if(old?.readyState==='live')old.stop();
+        throw new JetbridgeError('obsolete_capture','Input replacement superseded');
+      }
+      const meter=this.videoMeters.get(producer.id);if(meter){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(producer.id);}
+      const audio=this.meters.get(producer.id);if(audio){void audio.context.close();this.meters.delete(producer.id);}
+      this.healthPaths.delete(producer.id);
+      old?.stop();
+      for(const extra of stream.getTracks())if(extra!==track)extra.stop();
+      this.emitLocalTracks();
+      return track;
+    }catch(error){
+      for(const captured of stream.getTracks())if(captured.readyState!=='ended')captured.stop();
+      throw error;
+    }finally{release();if(this.sourceTails.get(source)===tail)this.sourceTails.delete(source);}
   }
   publishCamera() {
     return this.publish("camera");
@@ -1088,7 +1144,7 @@ export class Call {
     retained?.stop();
     const p = this.publications.get(source);
     if (!p) return;
-    this.publications.delete(source);
+    this.publications.delete(source);this.emitLocalTracks();
     p.close();
     if(p.track!==retained)p.track?.stop();
     p.track?.dispatchEvent(new Event("ended"));
@@ -1180,6 +1236,7 @@ export class Call {
         try {
           const grant = await config.freshGrant("reconnect");
           if (epoch !== this.recoveryEpoch) return;
+          this.validateRecoveryGrant(grant);
           await this.connect(this.signalingUrl!);
           await this.join(grant);
           if (epoch !== this.recoveryEpoch) return;
@@ -1202,6 +1259,7 @@ export class Call {
   }
   async leave() {
     ++this.recoveryEpoch;
+    this.authorityRoute=undefined;
     this.desired.clear();
     const joined = this.state === "joined";
     ++this.generation;
@@ -1213,7 +1271,7 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
-    this.sharedStage = undefined; this.onSharedStage?.(undefined);
+    this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
@@ -1234,7 +1292,7 @@ export class Call {
     this.retained.clear();
     for (const p of this.publications.values()) {p.close();p.track?.stop();}
     for (const c of this.consumers.values()) c.close();
-    this.publications.clear();
+    this.publications.clear();this.emitLocalTracks();this.onMediaHealth?.([]);
     this.consumers.clear();
     this.send?.close();
     this.recv?.close();
@@ -1253,3 +1311,5 @@ export class Call {
 
 export {MeetingSession, attachTrack} from "./session.js";
 export type {MeetingSnapshot, Participant, RemoteTrack, SessionCall} from "./session.js";
+
+export type CallOptions = NonNullable<ConstructorParameters<typeof Call>[0]>;

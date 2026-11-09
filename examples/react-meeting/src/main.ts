@@ -1,9 +1,17 @@
+import { AuthorizationError } from "@jetbridge/sdk-core";
 import { createElement as h, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MeetingProvider, MeetingSession, useMeeting } from "@jetbridge/react";
 import { Meeting } from "@jetbridge/react-ui";
 import "@jetbridge/react-ui/style.css";
-const session = new MeetingSession();
+let activationIdentity: Readonly<{room:string;subject:string}>;
+async function freshGrant() {
+  const result = await fetch("/join-token", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
+  const grant = await result.json();
+  if (!result.ok) throw result.status === 403 ? new AuthorizationError("invalid_grant",grant.message) : new Error(grant.message);
+  return grant;
+}
+const session = new MeetingSession({iceTransportPolicy: new URLSearchParams(location.search).get("ice") === "relay" ? "relay" : "all", recovery:{freshGrant,recapture:true}});
 function App() {
   const { snapshot } = useMeeting();
   const [room, setRoom] = useState("framework-acceptance");
@@ -12,13 +20,8 @@ function App() {
   async function join() {
     setBusy(true);
     try {
-      const result = await fetch("/join-token", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ room, subject }),
-      });
-      const grant = await result.json();
-      if (!result.ok) throw new Error(grant.message);
+      activationIdentity = Object.freeze({room,subject});
+      const grant = await freshGrant();
       await session.join(
         new URL("/signal", location.href.replace(/^http/, "ws")).href,
         grant,
@@ -57,7 +60,7 @@ function App() {
       "button",
       {
         id: "join",
-        disabled: busy || !["idle", "closed"].includes(snapshot.state),
+        disabled: busy || snapshot.recovery === "recovering" || !["idle", "closed"].includes(snapshot.state),
         onClick: join,
       },
       "Join",
