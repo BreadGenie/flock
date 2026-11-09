@@ -17,6 +17,7 @@ import (
 type Config struct {
 	Protocol string
 	Reverse  bool
+	Smooth   bool
 	Seconds  int
 	Mbps     int
 	Streams  int
@@ -49,6 +50,7 @@ func main() {
 	cfg := Config{}
 	flag.StringVar(&cfg.Protocol, "protocol", "udp", "udp or tcp")
 	flag.BoolVar(&cfg.Reverse, "reverse", false, "server to client")
+	flag.BoolVar(&cfg.Smooth, "smooth", false, "single-writer per-packet pacing instead of 1ms batches")
 	flag.IntVar(&cfg.Seconds, "seconds", 10, "send duration")
 	flag.IntVar(&cfg.Mbps, "mbps", 100, "aggregate UDP payload target")
 	flag.IntVar(&cfg.Streams, "streams", 4, "UDP streams")
@@ -169,7 +171,30 @@ func run(c net.Conn, cfg Config, server bool) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var total, packets int64
+	if send && cfg.Smooth {
+		// One writer bounds busy pacing to one core. Report actual sends if it
+		// cannot keep up; never infer bandwidth from the requested rate alone.
+		payload := make([]byte, cfg.Size)
+		end := start.Add(time.Duration(cfg.Seconds) * time.Second)
+		for time.Now().Before(end) {
+			next := start.Add(time.Duration(float64(packets) * float64(cfg.Size) * 8 * 1000 / float64(cfg.Mbps)))
+			for time.Now().Before(next) {
+			}
+			if !time.Now().Before(end) {
+				break
+			}
+			i := int(packets % int64(len(socks)))
+			binary.BigEndian.PutUint64(payload, uint64(packets))
+			n, e := socks[i].WriteToUDP(payload, targets[i])
+			must(e)
+			total += int64(n)
+			packets++
+		}
+	}
 	for i, s := range socks {
+		if send && cfg.Smooth {
+			break
+		}
 		wg.Add(1)
 		go func(i int, s *net.UDPConn) {
 			defer wg.Done()
