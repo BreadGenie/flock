@@ -3,7 +3,7 @@ import {ExecutionPool,type ExecutionShard} from './execution.js';
 import {AudioSelection} from "./selection.js";
 import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
-import {Roster,rosterReader} from "./roster.js";
+import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -34,9 +34,9 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
@@ -57,6 +57,12 @@ export async function start(
   const sharedStageThreshold = options.sharedStageThreshold ?? Number(process.env.JETBRIDGE_SHARED_STAGE_THRESHOLD ?? 25);
   if (!Number.isSafeInteger(sharedStageThreshold) || sharedStageThreshold < 2 || sharedStageThreshold > 1004)
     throw new Error("sharedStageThreshold must be an integer from 2 to 1004");
+  // Large-room roster fan-out coalesces per-member deltas into one periodic
+  // count summary per window instead of one message per change per member.
+  // Small rooms keep immediate per-member deltas; 0 restores legacy fan-out.
+  const rosterCoalesceMs = options.rosterCoalesceMs ?? Number(process.env.JETBRIDGE_ROSTER_COALESCE_MS ?? 200);
+  if (!Number.isSafeInteger(rosterCoalesceMs) || rosterCoalesceMs < 0 || rosterCoalesceMs > 1000)
+    throw new Error("rosterCoalesceMs must be an integer from 0 to 1000");
   if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
@@ -100,15 +106,32 @@ export async function start(
   };
   const notifyParticipants = (room:Room, p:Peer, removed=false) => {
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
-    // One join fans out to every peer; encode once instead of per recipient.
-    // Bytes on the wire are identical to per-peer encoding.
-    const encoded=JSON.stringify({event:"rosterDelta",data});
-    for(const other of room.peers){
-      const ws=other.ws;
-      if (ws.readyState !== WebSocket.OPEN) continue;
-      if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();continue;}
-      ws.send(encoded);
+    const sendEncoded=(encoded:string)=>{
+      for(const other of room.peers){
+        const ws=other.ws;
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();continue;}
+        ws.send(encoded);
+      }
+    };
+    if (room.peers.size<=sharedStageThreshold||rosterCoalesceMs<=0) {
+      // Small rooms keep immediate per-member deltas; legacy escape hatch.
+      sendEncoded(JSON.stringify({event:"rosterDelta",data}));
+      return;
     }
+    // Large rooms coalesce: one count summary per window replaces N
+    // per-member messages. The paged snapshot/cursor model stays the source
+    // of truth; the summary carries the newest cursor, the member count and
+    // the latest deltas so near-current viewers converge without resync.
+    room.rosterPending.push(data);
+    if (room.rosterTimer) return;
+    room.rosterTimer=setTimeout(()=>{
+      room.rosterTimer=undefined;
+      if (!room.peers.size) {room.rosterPending.length=0;return;}
+      const recent=room.rosterPending.splice(0).slice(-32);
+      sendEncoded(JSON.stringify({event:"rosterSummary",data:{cursor:room.roster.cursor,count:room.roster.size,recent}}));
+    },rosterCoalesceMs);
+    room.rosterTimer.unref?.();
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
   const videoDefaults=(room:Room,peer:Peer)=>(()=>{
@@ -212,7 +235,7 @@ export async function start(
     for (const { transport } of peer.transports.values()) transport.close();
     reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
     if (!room.peers.size && !preserve && room.inflight===0) {
-      clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
+      clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();
       for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
       rooms.delete(roomKey(peer.grant.project, peer.grant.room));
     }
@@ -414,7 +437,7 @@ export async function start(
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
   const createRoom=(project:string,session:string):Room=>{
-    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioSlots:new Map(),roster:new Roster(),peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -424,7 +447,7 @@ export async function start(
   // concurrent join entry either sees the room first or creates a fresh one.
   const teardownEmptyRoom=(laneKey:string,room:Room)=>{
     if(room.peers.size===0&&room.inflight===0&&rooms.get(laneKey)===room){
-      clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
+      clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();
       for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
       room.shards.clear();rooms.delete(laneKey);
     }
@@ -916,7 +939,7 @@ export async function start(
         ws.once('close',()=>done());ws.terminate();
       })));
       wss.close();
-      for (const room of rooms.values()){clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
+      for (const room of rooms.values()){clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.publisherDemand.close();room.pipes.close();
         for (const p of room.peers) clearTimeout(p.timer);}
       while(cleanupTasks.size)await Promise.all([...cleanupTasks]);
       await pool.close();

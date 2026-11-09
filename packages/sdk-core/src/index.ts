@@ -74,6 +74,10 @@ export class Call {
   private rosterMembers=new Map<string,import("./session.js").Participant>();
   private rosterSync?:Promise<void>;
   private rosterDirty=false;
+  private lastRosterSyncAt=0;
+  private rosterSummaryTimer?:ReturnType<typeof setTimeout>;
+  /** Latest member count reported by the gateway (large-room summaries or resync). */
+  rosterCount=0;
   /** Page the reconciled roster without copying it into UI state on each change. */
   async *participants():AsyncGenerator<import("./session.js").Participant[]> {
     const members=[...this.rosterMembers.values()];
@@ -91,6 +95,25 @@ export class Call {
     this.sharedStage=Object.freeze({active:!!data.active,version:data.version,epoch:data.epoch,members:Object.freeze([...(data.members??[])]),spotlight:data.spotlight??null});
     this.onSharedStage?.(this.sharedStage);
   }
+  private applyRosterDelta(d:any):boolean{
+    if(!d||typeof d.cursor!=='number')return true;
+    if(d.cursor<=this.rosterCursor)return true;
+    if(d.cursor!==this.rosterCursor+1)return false;
+    if(d.removed)this.rosterMembers.delete(d.removed);
+    else if(d.participant)this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
+    this.rosterCursor=d.cursor;this.onParticipants?.([...this.rosterMembers.values()]);
+    this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
+    return true;
+  }
+  /** Resync at most once per 2 s: a join storm emits many summaries and each
+   * full snapshot costs a page walk, so trailing summaries share one sync. */
+  private kickRosterSync(){
+    if(this.rosterSync){this.rosterDirty=true;return;}
+    const wait=2000-(Date.now()-this.lastRosterSyncAt);
+    if(wait<=0){this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.onError?.(e));return;}
+    if(this.rosterSummaryTimer)return;
+    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.onError?.(e));},wait);
+  }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
     if(this.rosterSync)return this.rosterSync;
@@ -98,6 +121,7 @@ export class Call {
     const work=(async()=>{
       do {
         this.rosterDirty=false;
+        this.lastRosterSyncAt=Date.now();
         const members=new Map<string,import("./session.js").Participant>();
         let next:string|null=null,cursor=0;
         do {
@@ -112,7 +136,7 @@ export class Call {
           cursor=page.cursor;more=page.more;
         }while(more);
         if(generation!==this.generation)return;
-        this.rosterMembers=members;this.rosterCursor=cursor;
+        this.rosterMembers=members;this.rosterCursor=cursor;this.rosterCount=members.size;
         this.onParticipants?.([...members.values()]);
         this.onParticipantDelta?.({cursor,reset:true});
       }while(this.rosterDirty);
@@ -488,7 +512,7 @@ export class Call {
       );
     this.signalingUrl = url;
     const generation = ++this.generation;
-    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();
+    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onmessage = (e) => {
@@ -524,14 +548,15 @@ export class Call {
       } else if (m.event === "sharedStage") {
         this.applySharedStage(m.data);
       } else if (m.event === "rosterDelta") {
-        const d=m.data;
         if(this.rosterSync){this.rosterDirty=true;return;}
-        if(d.cursor<=this.rosterCursor)return;
-        if(d.cursor!==this.rosterCursor+1){void this.syncRoster().catch(e=>this.onError?.(e));return;}
-        if(d.removed)this.rosterMembers.delete(d.removed);
-        else this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
-        this.rosterCursor=d.cursor;this.onParticipants?.([...this.rosterMembers.values()]);
-        this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
+        if(!this.applyRosterDelta(m.data))this.kickRosterSync();
+      } else if (m.event === "rosterSummary") {
+        const d=m.data??{};
+        if(typeof d.count==='number'&&Number.isSafeInteger(d.count)&&d.count>=0)this.rosterCount=d.count;
+        if(this.rosterSync){this.rosterDirty=true;return;}
+        let gap=false;
+        for(const r of (Array.isArray(d.recent)?d.recent:[]))if(!this.applyRosterDelta(r)){gap=true;break;}
+        if(gap||(typeof d.cursor==='number'&&d.cursor>this.rosterCursor))this.kickRosterSync();
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
       } else if(m.event==='consumerLayers'){
@@ -1151,7 +1176,7 @@ export class Call {
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
     this.socket = undefined;
-    clearTimeout(this.renewalTimer);
+    clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;
     for (const track of this.retained.values()) track.stop();
     this.retained.clear();
     for (const p of this.publications.values()) {p.close();p.track?.stop();}
