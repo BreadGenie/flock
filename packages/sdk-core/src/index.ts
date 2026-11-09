@@ -106,13 +106,34 @@ export class Call {
     if(joined.rosterProtocol){this.rosterDirty=true;this.kickRosterSync();return;}
     this.onParticipants?.(joined.participants??[]);
   }
+  private lastParticipantsEmitAt=0;
+  private participantsEmitTimer?:ReturnType<typeof setTimeout>;
+  /** Coalesce rapid full-roster emissions: a storm applying hundreds of
+   * deltas per second must not rebuild and fan out the member array per
+   * delta. Single deltas still emit promptly; bursts share one trailing
+   * emission. Incremental consumers use onParticipantDelta. */
+  private emitParticipants(){
+    const now=Date.now();
+    if(now-this.lastParticipantsEmitAt>=100){
+      this.lastParticipantsEmitAt=now;
+      if(this.participantsEmitTimer){clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;}
+      this.onParticipants?.([...this.rosterMembers.values()]);
+      return;
+    }
+    if(this.participantsEmitTimer)return;
+    this.participantsEmitTimer=setTimeout(()=>{
+      this.participantsEmitTimer=undefined;
+      this.lastParticipantsEmitAt=Date.now();
+      this.onParticipants?.([...this.rosterMembers.values()]);
+    },100);
+  }
   private applyRosterDelta(d:any):boolean{
     if(!d||typeof d.cursor!=='number')return true;
     if(d.cursor<=this.rosterCursor)return true;
     if(d.cursor!==this.rosterCursor+1)return false;
     if(d.removed)this.rosterMembers.delete(d.removed);
     else if(d.participant)this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
-    this.rosterCursor=d.cursor;this.onParticipants?.([...this.rosterMembers.values()]);
+    this.rosterCursor=d.cursor;this.emitParticipants();
     this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
     return true;
   }
@@ -542,7 +563,7 @@ export class Call {
       );
     this.signalingUrl = url;
     const generation = ++this.generation;
-    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;
+    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onmessage = (e) => {
@@ -1206,7 +1227,7 @@ export class Call {
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
     this.socket = undefined;
-    clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;
+    clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
     for (const track of this.retained.values()) track.stop();
     this.retained.clear();
     for (const p of this.publications.values()) {p.close();p.track?.stop();}
