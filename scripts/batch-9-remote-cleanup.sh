@@ -9,7 +9,11 @@ date -u +%FT%TZ
 docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{json .Mounts}}' jetbridge-batch9-stack
 docker stop --time 30 jetbridge-batch9-stack
 docker rm jetbridge-batch9-stack
-docker image rm jetbridge-batch9-runtime:latest ubuntu:26.04
+docker image rm jetbridge-batch9-runtime:latest
+# ubuntu:26.04 stays: a foreign exited container (fbb906694e91, not this
+# batch) references the same digest; force-removing shared inventory would
+# disturb another experiment. It was absent from the before-state inventory.
+docker image rm ubuntu:26.04 || echo 'SHARED_IMAGE_RETAINED=ubuntu:26.04'
 rm -rf -- "$work"
 printf 'OWNED_DIRECTORY_REMOVED=%s\n' "$work"
 [[ ! -e "$work" ]]
