@@ -579,6 +579,9 @@ export async function start(
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
                   maxVisibleCameras,sharedStage:stageView(room),
+                  // Large rooms skip the eager full walk and converge at
+                  // quiescence; the count lets viewers size the room now.
+                  memberCount:room.peers.size,
                   iceServers: turnCredentials(g),
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
@@ -653,6 +656,7 @@ export async function start(
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     iceServers:turnCredentials(g),rtpCapabilities:peer.shard.router.rtpCapabilities,
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:stageView(room!),
+                    memberCount:room.peers.size,
                     producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),
                   };
                   break;
