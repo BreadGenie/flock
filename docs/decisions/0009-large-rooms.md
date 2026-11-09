@@ -262,3 +262,7 @@ Confirmed by the user; these replace the corresponding assumptions above.
 - **Latency:** join under 3 s, active-speaker switch under 1 s, media recovery under 10 s.
 - **Browsers:** current Chromium, Firefox and Safari, desktop first.
 - **Deployment:** one region, one 1000-participant room at a time to start.
+
+## Visible-camera cap revised (user, 2026-11-09)
+
+Scale batch 6 measured about 8.1 Mbit/s per receiver for the original shape (25 visible thumbnails, a pin and two screenshares), about 8 Gbit/s at 1000 receivers against a measured media-host ceiling of about 5.6–6.8 Gbit/s (TCP), with every Worker near one core from 250 participants. The user reduced the default to **16 visible cameras per receiver**, plus pins and the recorder; screenshares are unchanged. The user also asked to evaluate Meet's shared stage as a model for large rooms, so that most receivers watch the same server-chosen set instead of independent selections.
