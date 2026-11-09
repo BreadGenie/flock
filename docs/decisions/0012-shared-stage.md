@@ -1,7 +1,6 @@
 # 0012 — Server-side shared stage for large rooms
 
-Status: **proposed** (2026-11-09). Not accepted; no implementation in this
-batch. The user decides after reading `docs/research/shared-stage.md`.
+Status: **accepted** (2026-11-09, user agreed to the recommended answers below). Implementation follows in a later batch; see `docs/research/shared-stage.md` for background.
 
 ## Proposal
 
@@ -50,3 +49,14 @@ through Receiver Demand defaults with red→green public-interface tests
 (WebSocket demand, SDK snapshot, React/Vue bindings); recorder scoped-demand
 proof; pipe-representation bounds measured at 250/500/1000 against batch 6;
 no regression in the 0009 budgets (join under 3 s, switch under 1 s).
+
+## Decisions (user, 2026-11-09)
+
+1. **Stage size: 16**, the same as the default visible-camera cap.
+2. **Spotlight: both.** Automatic by active speaker, with a moderator override that can spotlight a participant.
+3. **Viewer override: personal pins only.** Pins sit inside the viewer's 16-camera budget; everything else follows the shared stage.
+4. **Recorder: records the shared stage** (as Meet's ADR 0011).
+5. **Stability: per-capacity slot orders** (as Meet #1082): retained members keep their slots, entrants fill vacancies.
+6. **Screenshares: always delivered,** not stage members.
+7. **Audio: independent** 3-loudest selection, not coupled to the stage.
+8. **Rollout: large rooms only,** above a configurable participant threshold (default about 25). Smaller rooms keep independent selections.
