@@ -532,7 +532,12 @@ export async function start(
                 room.inflight++;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
-                  home.shard.observer.on('volumes',rows=>{currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());reconcileAudio(currentRoom);recomputeStage(currentRoom);});
+                  // Volume reports only feed the level history; selection and the
+                  // shared stage recompute on the room's 200 ms cadence. Fanning
+                  // a full reconciliation out to every peer per shard report
+                  // (12 shards at 4 Hz) wedges the loop in large rooms while
+                  // buying nothing for the sub-second switch budget.
+                  home.shard.observer.on('volumes',rows=>{currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());});
                 }
                 // Fresh admitted proof excludes the previous attachment.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
