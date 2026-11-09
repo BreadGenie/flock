@@ -2,7 +2,7 @@ import {directIce} from './direct-ice';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 
-test('packed sessions preserve failed input, replace successfully, recover pinned room and retry playback',async({browser})=>{
+test('packed sessions preserve failed input, replace successfully, recover pinned room and automatically resume playback',async({browser})=>{
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  if(process.env.SESSION_ICE==='direct')await directIce(context);
  await context.addInitScript(()=>{
@@ -60,21 +60,24 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
     return {rejected,live:s.getSnapshot().localTracks.mic.readyState,old:old.readyState};
    })).toEqual({rejected:true,live:'live',old:'ended'});
    // Reject only this element's next play; a later user gesture retries it.
-   await p.evaluate(()=>{const proto=HTMLMediaElement.prototype,play=proto.play;let rejected=false;proto.play=function(){if(!this.muted&&!rejected){rejected=true;(window as any).blockedElement=this;return Promise.reject(new DOMException('Injected autoplay rejection','NotAllowedError'));}return play.call(this);};});
+   await p.evaluate(()=>{const proto=HTMLMediaElement.prototype,play=proto.play;let rejected=false;proto.play=function(){if(!this.muted&&!rejected){rejected=true;this.pause();(window as any).blockedElement=this;(window as any).blockedPlaying=false;this.addEventListener('playing',()=>{(window as any).blockedPlaying=true;},{once:true});return Promise.reject(new DOMException('Injected autoplay rejection','NotAllowedError'));}return play.call(this);};});
    // New receive attachment invokes play again without touching capture.
    const other=pages[1-i];await other.getByRole('button',{name:'Microphone',exact:true}).click();await other.getByRole('button',{name:'Microphone',exact:true}).click();
    const captureCount=await p.evaluate(()=>(window as any).captureCount);
+   const connections=await p.evaluate(()=>(window as any).jetbridge.getSnapshot().participants.map((r:any)=>r.connection).sort());
    await progress(p);
    await p.evaluate(()=>{const e=(window as any).blockedElement as HTMLMediaElement;(window as any).retryElement=e;(window as any).retryTime=e.currentTime;});
-   await p.getByRole('button',{name:'Enable playback',exact:true}).click();
-   await expect.poll(()=>p.evaluate(()=>{const w=window as any,e=w.retryElement as HTMLMediaElement;return e.isConnected&&!e.paused&&e.readyState>=2&&e.currentTime>w.retryTime;})).toBe(true);
+   if(i===0)await p.getByRole('button',{name:'Refresh devices',exact:true}).click();
+   else await p.locator('#subject').press('Shift');
+   await expect.poll(()=>p.evaluate(()=>{const w=window as any,e=w.retryElement as HTMLMediaElement;return w.blockedPlaying&&e.isConnected&&!e.paused&&e.readyState>=2&&e.currentTime>w.retryTime;})).toBe(true);
    await progress(p);
    expect(await p.evaluate(()=>(window as any).captureCount)).toBe(captureCount);
+   expect(await p.evaluate(()=>(window as any).jetbridge.getSnapshot().participants.map((r:any)=>r.connection).sort())).toEqual(connections);
    await expect(p.getByRole('button',{name:'Enable playback',exact:true})).toHaveCount(0);
    if(browser.browserType().name()==='chromium')await p.getByRole('button',{name:'Screen share',exact:true}).click();
    await p.locator('#room').fill('edited-room-must-not-recover');
    await p.evaluate(()=>{const w=window as any;w.testSocket.close();});
-   await expect(p.getByLabel('Recovery state')).toHaveText('media_pending');
+   await expect.poll(()=>p.evaluate(()=>(window as any).jetbridge.getSnapshot().recovery)).toBe('media_pending');
    await expect(p.getByLabel('Connection state')).toHaveText('joined');
    expect(await p.evaluate(()=>(window as any).jetbridge.getSnapshot().localTracks.screen)).toBeUndefined();
    await progress(pages[1-i]);

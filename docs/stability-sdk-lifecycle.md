@@ -12,7 +12,7 @@ energy (where the browser supplies it). Counters must advance across samples of
 the same producer; a connected transport or live track is insufficient evidence.
 `mediaInventory()` returns this authenticated connection's gateway resources.
 
-Applications can opt into recovery with:
+Configure automatic recovery once at the application authorization seam:
 
 ```ts
 const call = new Call({
@@ -58,7 +58,7 @@ attempt counts and `expectedActivity` (`active` or `unknown`). This is separate
 from signaling state. Core owns the sampler and repair ladder; framework bindings
 continue to expose core errors. `onError` receives `JetbridgeError` with code
 `media_recovery_exhausted` when a path gives up. Applications should show that
-error and offer an explicit reconnect or leave. Joined state alone is not health.
+terminal error; the engine does not restart an exhausted ladder indefinitely. Joined state alone is not health.
 
 Video source activity uses changes in a private 16×16 captured-track pixel sample,
 not outbound RTP, encoding counts or frame timestamps. No pixels are exported or
@@ -108,11 +108,29 @@ Producer track, then stop the old input. Acquisition/native rejection and
 successful rollback preserve the working publication. Capture transferred to
 retained or newer publication ownership cannot be stopped by obsolete work;
 retained ownership lasts through republish commit. If rollback itself fails,
-core visibly removes/closes the broken publication and reports the error. The
-original live track remains explicitly retained for a user-requested republish;
+core visibly removes/closes the broken publication and reports a terminal input error. The
+original live track remains retained until an ordinary source enable or unpublish/Leave;
 unpublish/Leave stops it. Failed server retirement disposes the call. Retained
 capture is not presented as a working publication. No automatic retry is added.
-Preview reuse and automatic unplug recovery remain deferred. Playback
-attachments expose a current-owner-only retry and blocked notification; UI retry
-does not rejoin or capture. See [scoped evidence](small-meeting-session-evidence.md)
+Preview reuse and automatic unplug recovery remain deferred. Failed native rollback
+cannot use the existing health ladder after its Producer is retired. Automatically
+republishing here would need new coordination with newer device/mute intents;
+this batch does not introduce that engine. The error is honest and no repair API
+is required or added. It does not claim that retained capture is being sent.
+
+Playback attachments return only detach. Core retries blocked play synchronously
+on trusted document pointer/keyboard input and paused/blocked elements on visible
+resume, pageshow and visibility change. One document listener set serves both
+bindings; one pending play per attachment collapses bursts. Detach, replacement
+and track end release listeners and fence delayed completions. There is no timer
+or capture/signaling work in playback recovery, no audio muting workaround and no
+promise to bypass browser policy. `onBlocked` remains a passive core observation
+of NotAllowedError; a resolved play clears it. React `useTrack(track)` returns a
+ref; Vue `useTrack(element,track)` owns teardown with no return facade.
+`usePlaybackTrack`, attachment `.retry()` and Enable playback buttons are removed
+intentionally before release. Default Meeting UI shows connection state, a plain
+Reconnecting notice during recovery, and errors; raw health rows remain diagnostic
+snapshot data rather than default product fields. The examples already use the
+single `recovery: {freshGrant, recapture:true}` config, pinned to Join identity;
+applications provide authorization, not media repair orchestration. See [scoped evidence](small-meeting-session-evidence.md)
 for actual qualification and the open Firefox direct-renewal gate.

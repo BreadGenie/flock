@@ -207,28 +207,80 @@ export class MeetingSession {
   restartIce = () => this.action(() => this.call.restartIce());
   inboundStats = () => this.call.inboundStats();
 }
-/** Detaches playback without stopping the owned track. Rejection is visible to the caller. */
+/** One document-level listener set shared by all framework attachments. */
+const playbackDocuments = new WeakMap<Document, { add: (resume: (interaction: boolean) => void) => () => void }>();
+function ownPlaybackEvents(document: Document, resume: (interaction: boolean) => void) {
+  let owner = playbackDocuments.get(document);
+  if (!owner) {
+    const attachments = new Set<(interaction: boolean) => void>();
+    const interaction = (event: Event) => {
+      if (event.isTrusted) for (const run of attachments) run(true);
+    };
+    const lifecycle = () => {
+      if (document.visibilityState === 'visible') for (const run of attachments) run(false);
+    };
+    const window = document.defaultView;
+    const listen = (remove: boolean) => {
+      const method = remove ? 'removeEventListener' : 'addEventListener';
+      document[method]('pointerdown', interaction, true);
+      document[method]('keydown', interaction, true);
+      document[method]('visibilitychange', lifecycle);
+      document[method]('resume', lifecycle);
+      window?.[method]('pageshow', lifecycle);
+    };
+    listen(false);
+    owner = { add(run) {
+      attachments.add(run);
+      return () => {
+        attachments.delete(run);
+        if (!attachments.size) { listen(true); playbackDocuments.delete(document); }
+      };
+    } };
+    playbackDocuments.set(document, owner);
+  }
+  return owner.add(resume);
+}
+const playbackOwners = new WeakMap<HTMLMediaElement, () => void>();
+/** Borrow a track for playback. Detach never stops capture; playback retries are core-owned. */
 export function attachTrack(
   element: HTMLMediaElement,
   track: MediaStreamTrack,
   onError: (error: unknown) => void,
-  onBlocked?: (blocked:boolean)=>void,
-) {
+  onBlocked?: (blocked: boolean) => void,
+): () => void {
+  playbackOwners.get(element)?.();
   const stream = new MediaStream([track]);
-  let detached=false,attempt=0;
-  const current=()=>!detached && element.srcObject===stream;
-  const retry=async()=>{
-    if(!current() || track.readyState==='ended')return;
-    const id=++attempt;
-    try{await element.play();if(current()&&id===attempt)onBlocked?.(false);}
-    catch(error){if(current()&&id===attempt){onBlocked?.(true);onError(error);}}
+  let detached = false, pending = false, blocked = false;
+  const current = () => !detached && element.srcObject === stream && track.readyState !== 'ended';
+  const play = async () => {
+    if (!current() || pending) return;
+    pending = true;
+    try {
+      await element.play();
+      if (current()) { blocked = false; onBlocked?.(false); }
+    } catch (error) {
+      if (current()) {
+        blocked = (error as {name?: string})?.name === 'NotAllowedError';
+        onBlocked?.(blocked);
+        onError(error);
+      }
+    } finally { pending = false; }
+  };
+  const release = element.ownerDocument ? ownPlaybackEvents(element.ownerDocument, interaction => {
+    if (blocked || (!interaction && element.paused)) void play();
+  }) : () => {};
+  const detach = () => {
+    if (detached) return;
+    detached = true;
+    release();
+    track.removeEventListener?.('ended', detach);
+    if (playbackOwners.get(element) === detach) playbackOwners.delete(element);
+    if (element.srcObject === stream) { element.pause(); element.srcObject = null; }
   };
   element.srcObject = stream;
+  playbackOwners.set(element, detach);
+  track.addEventListener?.('ended', detach, {once:true});
   onBlocked?.(false);
-  void retry();
-  const detach=()=>{
-    detached=true;++attempt;
-    if(element.srcObject===stream){element.pause();element.srcObject=null;}
-  };
-  return Object.assign(detach,{retry});
+  void play();
+  return detach;
 }

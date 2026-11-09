@@ -56,6 +56,8 @@ or data interface is introduced ahead of the core contract. Processing, Shared
 Stage projection, recording, Suite identity/lobby/roles, scheduling/Calendar,
 Drive delivery, effects, E2EE enrollment and operator UI remain follow-ups.
 The bounded session batch adds recovery configuration/state, transactional input
-replacement and per-element playback retry. Speaker selection, preview reuse
+replacement and core-owned automatic element playback. The pre-release retry facade and
+Enable playback buttons were intentionally removed; useTrack remains the playback
+primitive. See `../automatic-meeting-primitives-evidence.md`. Speaker selection, preview reuse
 and broader qualification remain open; see `../small-meeting-session-evidence.md`.
 See ../../.scratch/phase-d/issues/01-meet-parity.md.

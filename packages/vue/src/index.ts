@@ -2,7 +2,6 @@ import {
   inject,
   provide,
   shallowRef,
-  ref,
   onMounted,
   onUnmounted,
   onScopeDispose,
@@ -55,20 +54,18 @@ export function useTrack(
   element: Ref<HTMLMediaElement | null>,
   track: Ref<MediaStreamTrack | undefined>,
 ) {
-  const blocked=ref(false);
   let detach: ReturnType<typeof attachTrack> | undefined;
   onMounted(() => {
     const stop = watch(
       [element, track],
       () => {
-        detach?.();detach=undefined;blocked.value=false;
+        detach?.();detach=undefined;
         if (element.value && track.value)
-          detach = attachTrack(element.value, track.value, () => {}, value=>{blocked.value=value;});
+          detach = attachTrack(element.value, track.value, () => {});
       },
       { immediate: true },
     );
     onScopeDispose(stop);
   });
   onUnmounted(() => detach?.());
-  return {blocked,retry:()=>detach?.retry()};
 }

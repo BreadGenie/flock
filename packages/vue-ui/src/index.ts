@@ -46,7 +46,7 @@ export const Track = defineComponent({
   props: { track: Object as PropType<MediaStreamTrack>, local: Boolean },
   setup(props) {
     const element = ref<HTMLMediaElement | null>(null);
-    const playback=useTrack(
+    useTrack(
       element,
       computed(() => props.track),
     );
@@ -59,7 +59,7 @@ export const Track = defineComponent({
             muted: props.local,
             hidden: props.track.kind === "audio",
             "aria-label": props.track.kind === "audio" ? "Audio" : "Video",
-          }), playback.blocked.value ? h("button",{type:"button",onClick:playback.retry},"Enable playback") : null])
+          })])
         : null;
   },
 });
@@ -256,8 +256,7 @@ export const Meeting = defineComponent({
       );
       return h("section", { class: "jb-meeting" }, [
         h("output", { "aria-label": "Connection state" }, state.state),
-        h("output", {"aria-label":"Recovery state",role:"status"}, state.recovery ?? "inactive"),
-        h("output", {"aria-label":"Media health"}, state.mediaHealth.map(p=>p.state).join(", ")),
+        state.recovery === "recovering" ? h("p", {role:"status"}, "Reconnecting…") : null,
         h(Notice, { strings: props.strings }),
         slots.layout ? slots.layout({ tiles }) : tiles,
         h(Toolbar, { strings: props.strings }),
