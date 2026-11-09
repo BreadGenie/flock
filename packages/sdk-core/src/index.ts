@@ -95,6 +95,17 @@ export class Call {
     this.sharedStage=Object.freeze({active:!!data.active,version:data.version,epoch:data.epoch,members:Object.freeze([...(data.members??[])]),spotlight:data.spotlight??null});
     this.onSharedStage?.(this.sharedStage);
   }
+  /** Seed the member count from admission; walk the roster now only when it
+   * fits on one page. Larger rooms track the count plus summary recents and
+   * converge with one walk once summaries go quiet, so a join storm does
+   * not pay a full page walk inside every 3 s join budget. */
+  private trackRosterSize(joined:any):Promise<void>|void{
+    const count=joined.memberCount;
+    if(typeof count==='number'&&Number.isSafeInteger(count)&&count>=0)this.rosterCount=count;
+    if(joined.rosterProtocol&&(typeof count!=='number'||count<=64))return this.syncRoster();
+    if(joined.rosterProtocol){this.rosterDirty=true;this.kickRosterSync();return;}
+    this.onParticipants?.(joined.participants??[]);
+  }
   private applyRosterDelta(d:any):boolean{
     if(!d||typeof d.cursor!=='number')return true;
     if(d.cursor<=this.rosterCursor)return true;
@@ -724,7 +735,7 @@ export class Call {
     if(this.actions.size===0){
       this.localConnection=joined.connection;
       this.applySharedStage(joined.sharedStage);
-      if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants??[]);
+      await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
       const { Device } = await import("mediasoup-client");
@@ -779,7 +790,7 @@ export class Call {
         }).then(ok, fail);
       });
       this.localConnection=joined.connection;
-      if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants ?? []);
+      await this.trackRosterSize(joined);
       if(this.demandConfigured)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
       check();this.change("joined");
       const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
