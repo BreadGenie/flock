@@ -20,6 +20,10 @@ export class JetbridgeError extends Error {
 export type MediaHealthState = "checking" | "unknown" | "healthy" | "degraded" | "recovering" | "exhausted";
 export type State = "idle" | "connected" | "joined" | "closed";
 export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:number};
+/** Default per-receiver visible-camera budget. Pins and recorder scoped demand sit
+ * on top of this; the gateway enforces its own configured limit and reports it on
+ * join, so a room may allow a different budget than this default. */
+export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;}
 // Public closure codes are stable across gateway wire method names.
@@ -453,6 +457,8 @@ export class Call {
   private demandConfigured=false;
   private visibleDemand:LayerDemand[]=[];
   private pinnedDemand:LayerDemand[]=[];
+  /** Visible-camera budget most recently reported by the joined gateway (default before join). */
+  visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT;
   private consumers = new Map<string, types.Consumer>();
   private subscriptions = Promise.resolve();
   private buffered: { id: string; connection?: string; expected?:boolean }[] = [];
@@ -652,6 +658,7 @@ export class Call {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Media setup superseded");
     };
     check();this.registerPublications(joined.producers??[]);
+    if(typeof joined.maxVisibleCameras==='number'&&Number.isSafeInteger(joined.maxVisibleCameras)&&joined.maxVisibleCameras>=1&&joined.maxVisibleCameras<=49)this.visibleCameraLimit=joined.maxVisibleCameras;
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
     if(this.actions.size===0){
       this.localConnection=joined.connection;

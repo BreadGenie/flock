@@ -12,6 +12,7 @@ import {
 } from "vue";
 import { MeetingSession, attachTrack } from "@jetbridge/sdk-core";
 export { MeetingSession } from "@jetbridge/sdk-core";
+export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@jetbridge/sdk-core";
 export type {
   MeetingSnapshot,
   Participant,

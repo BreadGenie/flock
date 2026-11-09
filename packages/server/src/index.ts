@@ -35,12 +35,16 @@ type Peer = {
 };
 type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; peers: Set<Peer>; session: string; project: string };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number } = {},
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
   if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1004)
     throw new Error("testParticipantLimit must be an integer from 2 to 1004");
+  // Visible-camera budget per receiver; pins and recorder scoped demand sit on top.
+  const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.JETBRIDGE_MAX_VISIBLE_CAMERAS ?? 16);
+  if (!Number.isSafeInteger(maxVisibleCameras) || maxVisibleCameras < 1 || maxVisibleCameras > 49)
+    throw new Error("maxVisibleCameras must be an integer from 1 to 49");
   if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
@@ -87,7 +91,7 @@ export async function start(
     for(const other of room.peers)send(other.ws,{event:"rosterDelta",data});
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
-  const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===25)break;}return ids;})();
+  const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;})();
   const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&peer.demand.allows(id,kind,()=>videoDefaults(room,peer)));
   function reconcileVideo(room:Room){
     const maximum=new Map<string,number>();
@@ -337,7 +341,7 @@ export async function start(
                 );
               // Commit explicit initial receiver intent before any room-wide layer aggregation.
               // Omission preserves protocol-1 default selection for existing clients.
-              const admissionDemand=new ReceiverDemand();
+              const admissionDemand=new ReceiverDemand(maxVisibleCameras);
               if(b.initialReceiverDemand!==undefined){
                 if(b.receiverDemandProtocol!==1||!b.initialReceiverDemand||typeof b.initialReceiverDemand!=='object')throw new AuthError('invalid_demand','Initial intent requires receiver-demand protocol 1');
                 admissionDemand.replace(b.initialReceiverDemand.revision,b.initialReceiverDemand.visible,b.initialReceiverDemand.pins??[]);
@@ -424,6 +428,7 @@ export async function start(
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
+                  maxVisibleCameras,
                   iceServers: turnCredentials(g),
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
@@ -497,7 +502,7 @@ export async function start(
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     iceServers:turnCredentials(g),rtpCapabilities:peer.shard.router.rtpCapabilities,
-                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,
+                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,
                     producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),
                   };
                   break;

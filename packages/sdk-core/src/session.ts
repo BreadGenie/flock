@@ -1,4 +1,4 @@
-import { Call, JetbridgeError, type State, type Source, type RemotePublication } from "./index.js";
+import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type State, type Source, type RemotePublication } from "./index.js";
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
@@ -15,6 +15,8 @@ export interface MeetingSnapshot {
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
   readonly remoteTracks: readonly RemoteTrack[];
+  /** Visible-camera budget reported by the joined gateway (default before join). */
+  readonly visibleCameraLimit: number;
   readonly error?: Error & { code?: string };
 }
 export type SessionCall = Pick<
@@ -35,6 +37,7 @@ export type SessionCall = Pick<
   | "setReceiverDemand"
   | "setPins"
   | "inboundStats"
+  | "visibleCameraLimit"
 >;
 /** Inert, exclusive owner of one Call. All browser work requires an explicit action. */
 export class MeetingSession {
@@ -44,6 +47,7 @@ export class MeetingSession {
     publications:Object.freeze([]),
     localTracks: Object.freeze({}),
     remoteTracks: Object.freeze([]),
+    visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT,
   });
   private listeners = new Set<() => void>();
   private busy = false;
@@ -92,6 +96,7 @@ export class MeetingSession {
       remoteTracks: Object.freeze([
         ...(patch.remoteTracks ?? this.snapshot.remoteTracks),
       ]),
+      visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
     });
     this.listeners.forEach((fn) => fn());
   }
@@ -112,6 +117,8 @@ export class MeetingSession {
   }
   setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.call.setReceiverDemand(...args));}
   setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.call.setPins(...args));}
+  /** Visible-camera budget most recently reported by the joined gateway. */
+  get visibleCameraLimit(){return this.call.visibleCameraLimit ?? DEFAULT_VISIBLE_CAMERA_LIMIT;}
   async join(url: string, grant: Parameters<Call["join"]>[0]) {
     if (
       this.busy ||
@@ -132,6 +139,7 @@ export class MeetingSession {
           );
         }
         await this.call.join(grant);
+        this.update({ visibleCameraLimit: this.visibleCameraLimit });
       });
     } finally {
       this.busy = false;

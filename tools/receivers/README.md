@@ -74,9 +74,10 @@ summary. Raw captures remain unchanged.
 Batch 6's receiver declares explicit empty initial demand with its admission,
 then replaces revision 2 with the selected source inventory. This requires the
 initial-demand join extension (acknowledged by `receiverDemandRevision`); it
-avoids briefly requesting the default 25 full-resolution sources while joining.
-`-camera-layer 0 -pin-extra` requests up to 25 quarter-resolution cameras plus
-one additional full-resolution camera and both offered screens. The CLI still
+avoids briefly requesting the default full-resolution sources while joining.
+`-camera-layer 0 -pin-extra` requests up to `visible-limit` quarter-resolution cameras plus
+one additional full-resolution camera and both offered screens (`visible-limit`
+defaults to 16). The CLI still
 observes encoded frames, not decoded pixels. It now follows speaker-selection
 events with real SDP renegotiation on the same authenticated receive transport,
 records selected/evicted path expectation, and renews fresh authority every
