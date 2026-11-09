@@ -1,12 +1,15 @@
+import {directIce} from './direct-ice';
 import {test,expect} from '@playwright/test';
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {readFileSync} from 'node:fs';
 const cycles=Number(process.env.RENEWAL_CYCLES??2);
 if(!Number.isSafeInteger(cycles)||cycles<2||cycles>30)throw Error('RENEWAL_CYCLES must be from 2 to 30');
-const relay=process.env.RENEWAL_ICE!=='all';
-test(`${relay?'forced relay':'direct'} keeps both media directions through ${cycles===2?'two':cycles} authority and credential renewals`,async({browser})=>{
+const direct=process.env.RENEWAL_ICE==='direct';
+const relay=!direct&&process.env.RENEWAL_ICE!=='all';
+test(`${relay?'forced relay':direct?'no-TURN direct':'all-candidate direct assertion'} keeps both media directions through ${cycles===2?'two':cycles} authority and credential renewals`,async({browser})=>{
  test.setTimeout(Math.max(65000,cycles*10000));
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
+ if(direct)await directIce(context);
  await observeReceiveEpochs(context);
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='renewal-'+Date.now();
@@ -42,27 +45,56 @@ test(`${relay?'forced relay':'direct'} keeps both media directions through ${cyc
   for(const p of pages)await p.evaluate(async()=>{await Promise.all([(window as any).jetbridge.publishMic(),(window as any).jetbridge.publishCamera()]);});
   for(const p of pages)await expect.poll(async()=>(await sampleInbound(p)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
  }
+ for(const [i,p] of pages.entries()){
+  console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'before-renewal',participant:i,pairs:await p.evaluate(()=>(window as any).jetbridge.selectedCandidates())}));
+ }
  // Exercise two real renewals without scheduling a third reconstruction inside
  // a fixed-identity media proof. Automatic scheduling is covered separately.
  for(let cycle=1;cycle<=cycles;cycle++){
+  // Hold the browser's native replacement completion across renewal. The
+  // source fixture separately exercises the narrower resolved-AwaitQueue window.
+  if(cycle===2)for(const p of pages){
+   await p.evaluate(()=>{
+    const w=window as any,call=w.jetbridge,old=call.localTracks().mic;
+    w.replacementOld=old;w.replacementEntered=false;
+    const native=RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack=async function(track){
+     RTCRtpSender.prototype.replaceTrack=native;
+     w.replacementCandidate=track;await native.call(this,track);
+     w.replacementEntered=true;await new Promise<void>(r=>w.releaseReplacement=r);
+    };
+    w.replacementResult=call.replaceInput('mic',old.getSettings().deviceId).then(()=>false,()=>true);
+   });
+   await expect.poll(()=>p.evaluate(()=>(window as any).replacementEntered)).toBe(true);
+  }
   phase='renew-'+cycle;const renewal=Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.renew())));
   if(holdInitial&&unsettled&&cycle===1){await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(1);const inventory=await pages[1].evaluate(()=>(window as any).jetbridge.mediaInventory());console.log('RENEWAL_CAPTURE_ORDER_PROOF',JSON.stringify({heldId,epochs,inventory}));releaseHeld!();}
+  if(cycle===2){
+   await expect.poll(()=>Math.min(...epochs)).toBeGreaterThanOrEqual(cycle);
+   for(const p of pages)await p.evaluate(()=>(window as any).releaseReplacement());
+  }
   await renewal;
+  if(cycle===2)for(const p of pages){
+   expect(await p.evaluate(async()=>{const w=window as any;return {obsolete:await w.replacementResult,same:w.jetbridge.localTracks().mic===w.replacementOld,old:w.replacementOld.readyState,candidate:w.replacementCandidate.readyState};})).toEqual({obsolete:true,same:true,old:'live',candidate:'ended'});
+  }
   await expect.poll(()=>Math.min(...epochs),{timeout:20000}).toBeGreaterThanOrEqual(cycle);
   for(const [i,p] of pages.entries()){
    phase='cycle-'+cycle+'-receiver-'+i;const sample=()=>sampleInbound(p);
+   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'immediately-after-renewal',cycle,participant:i,pairs:await p.evaluate(()=>(window as any).jetbridge.selectedCandidates())}));
    await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
    const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);
    const pairs=await p.evaluate(async()=> (window as any).jetbridge.selectedCandidates());
+   console.log('RENEWAL_SELECTED_PAIRS',JSON.stringify({phase:'after-renewal',cycle,participant:i,pairs}));
    expect(pairs).toHaveLength(2);for(const pair of pairs){if(relay)expect(pair.local.candidateType).toBe('relay');else expect(pair.local.candidateType).not.toBe('relay');allocations[i].add(pair.local.port);}
   }
  }
  for(let i=0;i<2;i++){expect(connections[i].size).toBe(1);expect(allocations[i].size).toBeGreaterThanOrEqual(4);}
+ if(direct)for(const p of pages){const configs=await p.evaluate(()=>(window as any).directIceConfigurations);expect(configs.length).toBeGreaterThanOrEqual(6);for(const config of configs)expect(config.iceServers).toEqual([]);}
  expect(usernames[0].size).toBeGreaterThanOrEqual(3);expect(usernames[1].size).toBeGreaterThanOrEqual(3);
  console.log('RENEWAL_COMPLETE_PROOF',JSON.stringify({cycles,epochs,connections:connections.map(v=>v.size),relayPorts:allocations.map(v=>v.size),credentials:usernames.map(v=>v.size)}));
  }catch(error){
   const evidence=[];
-  for(const p of pages)try{evidence.push({stats:await sampleInbound(p),...await p.evaluate(async()=>({inventory:await(window as any).jetbridge.mediaInventory(),diagnostics:JSON.parse(await(window as any).jetbridge.exportDiagnostics()),publications:(window as any).jetbridge.getPublications(),events:document.querySelector('#events')?.textContent}))});}catch(e){evidence.push({error:String(e)});}
+  for(const p of pages)try{evidence.push({stats:await sampleInbound(p),...await p.evaluate(async()=>({directIceConfigurations:(window as any).directIceConfigurations,inventory:await(window as any).jetbridge.mediaInventory(),diagnostics:JSON.parse(await(window as any).jetbridge.exportDiagnostics()),publications:(window as any).jetbridge.getPublications(),events:document.querySelector('#events')?.textContent}))});}catch(e){evidence.push({error:String(e)});}
   console.error('RENEWAL_FAILURE_PROOF',JSON.stringify({phase,epochs,traces,evidence}));throw error;
  }finally{await context.close();}
 });
