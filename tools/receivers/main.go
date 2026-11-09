@@ -549,7 +549,8 @@ func main() {
 	warmup := flag.Duration("warmup", 3*time.Second, "settle before hold baseline")
 	hold := flag.Duration("hold", 10*time.Second, "media hold after final join")
 	thumbnailLayer := flag.Int("camera-layer", 2, "camera spatial layer (0 for thumbnail workload)")
-	pinExtra := flag.Bool("pin-extra", false, "request one full-resolution camera beyond the visible 25")
+	visibleLimit := flag.Int("visible-limit", 16, "maximum visible cameras per receiver (pins, including screens, sit on top)")
+	pinExtra := flag.Bool("pin-extra", false, "request one full-resolution camera beyond the visible selection")
 	flag.StringVar(&captureDirectory, "capture-dir", "", "optional encoded frame capture directory")
 	flag.Parse()
 	if captureDirectory != "" {
@@ -559,6 +560,9 @@ func main() {
 	}
 	if *thumbnailLayer < 0 || *thumbnailLayer > 2 {
 		panic("camera-layer must be 0..2")
+	}
+	if *visibleLimit < 1 || *visibleLimit > 49 {
+		panic("visible-limit must be 1..49")
 	}
 	if *n < 1 || *n > 1000 || *width < 1 || *width > 1000 || *hold <= 0 || *warmup < 0 || *room == "" {
 		fmt.Fprintln(os.Stderr, "require room, 1..1000 receivers/burst, positive hold and nonnegative warmup")
@@ -673,7 +677,7 @@ func main() {
 				if source["kind"] == "video" {
 					if source["source"] == "screen" {
 						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 0, "temporalLayer": 2})
-					} else if len(visible) < 25 {
+					} else if len(visible) < *visibleLimit {
 						visible = append(visible, M{"producerId": source["id"], "spatialLayer": *thumbnailLayer, "temporalLayer": 2})
 					} else if *pinExtra && !extraPinned {
 						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 2, "temporalLayer": 2})

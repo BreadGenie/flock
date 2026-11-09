@@ -6,6 +6,8 @@ import {createServer} from 'node:http';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 test('queued join returns typed overload before socket timeout and leaves its proof unconsumed',async(t)=>{
+ // Serialized corner: concurrency 1 keeps the legacy queue-expiry behavior while
+ // the default lane overlaps independent joins.
  const original=process.env.CONTROL_URL;let release!:()=>void,entered!:()=>void;
  const hold=new Promise<void>(r=>release=r),blocked=new Promise<void>(r=>entered=r);let firstConsume=true,firstActivate=true;
  const proxy=createServer(async(req,res)=>{
@@ -18,7 +20,7 @@ test('queued join returns typed overload before socket timeout and leaves its pr
  t.after(async()=>{clearTimeout(timer);release();for(const ws of sockets)ws.terminate();try{await app?.close();}finally{try{await closeHttp(proxy);}finally{if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;}}});
  let first:Promise<any>|undefined;
  await new Promise<void>(r=>proxy.listen(8055,'127.0.0.1',r));process.env.CONTROL_URL='http://127.0.0.1:8055';
- app=await start({port:7855,rtcPort:50124,testParticipantLimit:3});
+ app=await start({port:7855,rtcPort:50124,testParticipantLimit:3,testAdmissionConcurrency:1});
  const secret=fixture.alpha.secret,room='queue-wait-'+crypto.randomUUID();
  const mint=async(subject:string)=>(await(await fetch('http://127.0.0.1:7855/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json());
  const client=async()=>{const ws=new WebSocket('ws://127.0.0.1:7855/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));return {ws,request:(id:number,method:string,data:any)=>new Promise<any>(r=>{const listener=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===id){ws.off('message',listener);r(m)}};ws.on('message',listener);ws.send(JSON.stringify({id,method,data}))})}};
