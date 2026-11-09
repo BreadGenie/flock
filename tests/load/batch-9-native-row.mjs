@@ -11,14 +11,14 @@ try{
  console.log('NATIVE_ROW',JSON.stringify({total,publishers,room,input,at:Date.now()}));
  pub=spawn('.dev/scale-batch-6/publishers',['-url',direct,'-room',room,'-n',String(publishers),'-hold','30m',...Object.entries(input).flatMap(([k,v])=>['-'+k,v])],{stdio:['pipe','pipe','inherit'],env:{...process.env,GOGC:'50',GOMEMLIMIT:'1GiB'}});
  const pubReader=(async()=>{for await(const l of createInterface({input:pub.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.publishersReady)readyResolve(x);if(x.nativePublisherStats)stats=x.nativePublisherStats;}catch{}}})();
- let pubDead=null;
+ let pubDead=null,count=0,errors=0;
  // A premature publisher exit invalidates the run, but killing receivers
  // also destroys their hold evidence: abort only while receivers are still
  // joining; afterwards just record the fault.
- pub.once('exit',code=>{if(code!==0&&code!==null){pubDead=Error('Native publishers exited '+code);console.log('NATIVE_ROW_ERROR',String(pubDead));try{if(count+errors<n)receivers?.kill('SIGTERM');}catch{}}readyReject(pubDead??Error('Native publishers exited '+code));});await ready;
+ pub.once('exit',code=>{if(code!==0&&code!==null){pubDead=Error('Native publishers exited '+code);console.log('NATIVE_ROW_ERROR',String(pubDead));try{if(count+errors<total-publishers-2)receivers?.kill('SIGTERM');}catch{}}readyReject(pubDead??Error('Native publishers exited '+code));});await ready;
  browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
  for(let i=0;i<2;i++){const p=await browser.newPage();spots.push(p);p.on('console',m=>{if(m.text().startsWith('SPOT_'))console.log(m.text())});p.on('pageerror',e=>console.log('SPOT_PAGE_ERROR',String(e)));await p.goto(base);await p.waitForFunction(()=>typeof window.startSpot==='function');console.log('SPOT_JOIN',JSON.stringify(await p.evaluate(({room,i})=>window.startSpot({room,subject:i===0?'native-sample':'native-recorder'}),{room,i})));}
- const n=total-publishers-spots.length;let count=0,errors=0;let quality;
+ const n=total-publishers-spots.length;let quality;
  async function sample(){console.log('SPOT_SAMPLE',JSON.stringify(await Promise.all(spots.map(p=>p.evaluate(()=>window.spot.sample())))));}
  async function observe(){
   try{console.log('RECORDER_START',JSON.stringify(await spots[1].evaluate(()=>window.spot.record())));recording=true}catch(e){qualityErrors.push(String(e));console.log('RECORDER_ERROR',String(e))}
