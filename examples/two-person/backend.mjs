@@ -30,13 +30,19 @@ const server = createServer(async (req, res) => {
         if (raw.length > 4096) throw new Error("Body too large");
       }
       const { room, subject } = JSON.parse(raw);
+      const selected = await fetch(`${gateway}/v1/sessions/ensure`, {
+        method:'POST', headers:{authorization:`Bearer ${secret}`, 'content-type':'application/json'},
+        body:JSON.stringify({room, operation_id:crypto.randomUUID()}),
+      });
+      const session = await selected.json();
+      if(!selected.ok){res.writeHead(selected.status,{'content-type':'application/json'});res.end(JSON.stringify(session));return;}
       const result = await fetch(`${gateway}/v1/grants`, {
         method: "POST",
         headers: {
           authorization: `Bearer ${secret}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ room, subject }),
+        body: JSON.stringify({ room, subject, session:session.session, incarnation:session.incarnation }),
       });
       res.writeHead(result.status, { "content-type": "application/json" });
       res.end(await result.text());

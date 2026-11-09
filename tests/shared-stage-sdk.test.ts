@@ -43,16 +43,15 @@ test('Call tracks the versioned epoch-gated shared stage and MeetingSession expo
   }finally{await call.leave().catch(()=>{});for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
 });
 
-test('recovery rejects a fresh grant for a different room before admission',async()=>{
+for(const mismatch of ['room','incarnation'])test(`recovery rejects a fresh grant for a different ${mismatch} before admission`,async()=>{
  const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
  const server=new WebSocketServer({port:0});await new Promise<void>(r=>server.once('listening',r));
  let joins=0;
- server.on('connection',ws=>ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.method==='leave')ws.send(JSON.stringify({id:m.id,result:{}}));if(m.method==='join'){joins++;ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'viewer'}}));}}));
- const call=new Call({recovery:{freshGrant:async()=>({token:'fresh',project:'p',room:'wrong'})}});
+ server.on('connection',ws=>ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.method==='leave')ws.send(JSON.stringify({id:m.id,result:{}}));if(m.method==='join'){joins++;ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'viewer',session:'first-session',incarnation:1}}));}}));
+ const call=new Call({recovery:{freshGrant:async()=>({token:'fresh',project:'p',room:mismatch==='room'?'wrong':'right',session:mismatch==='incarnation'?'second-session':'first-session',incarnation:mismatch==='incarnation'?2:1})}});
  const session=new MeetingSession(call);
  try{
-  await session.join(`ws://127.0.0.1:${(server.address() as any).port}`,{token:'first',project:'p',room:'right'});
-  await assert.rejects(call.renew(),{code:'scope_mismatch'});
+  await session.join(`ws://127.0.0.1:${(server.address() as any).port}`,{token:'first',project:'p',room:'right',session:'first-session',incarnation:1});
   const error=new Promise<Error>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('no terminal recovery error')),3000);session.subscribe(()=>{if(session.getSnapshot().error){clearTimeout(timer);resolve(session.getSnapshot().error!);}});});
   for(const ws of server.clients)ws.close();
   assert.equal((await error as any).code,'scope_mismatch');
@@ -82,4 +81,29 @@ test('session exposes bounded exhausted recovery and leave cancels delayed fresh
   await cancelled.leave();release({token:'late',project:'p',room:'r'});
   await new Promise(r=>setImmediate(r));assert.equal(joins,2);assert.equal(cancelled.getSnapshot().state,'closed');assert.equal(cancelled.getSnapshot().recovery,undefined);
  }finally{await exhausted.leave();await cancelled.leave();for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
+});
+
+test('renew rejects another incarnation of the same room before sending authority',async()=>{
+ const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
+ const server=new WebSocketServer({port:0});await new Promise<void>(r=>server.once('listening',r));
+ let renews=0;
+ server.on('connection',ws=>ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.method==='renew')renews++;ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'c',session:'first',incarnation:1}}));}));
+ const call=new Call({recovery:{freshGrant:async()=>({token:'new',project:'p',room:'r',session:'second',incarnation:2})}});
+ try{
+  await call.connect(`ws://127.0.0.1:${(server.address() as any).port}`);
+  await call.join({token:'initial',project:'p',room:'r',session:'first',incarnation:1});
+  await assert.rejects(call.renew(),{code:'scope_mismatch'});assert.equal(renews,0);assert.equal(call.state,'closed');
+ }finally{await call.leave();for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
+});
+
+for(const reply of [{}, {session:'other',incarnation:2}])test(`bound SDK join rejects unsupported gateway identity ${JSON.stringify(reply)}`,async()=>{
+ const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
+ const server=new WebSocketServer({port:0});await new Promise<void>(r=>server.once('listening',r));
+ server.on('connection',ws=>ws.on('message',raw=>{const m=JSON.parse(String(raw));ws.send(JSON.stringify({id:m.id,result:{...reply,actions:[],connection:'c'}}));}));
+ const call=new Call();
+ try{
+  await call.connect(`ws://127.0.0.1:${(server.address() as any).port}`);
+  await assert.rejects(call.join({token:'t',project:'p',room:'r',session:'selected',incarnation:1}),{code:'scope_mismatch'});
+  assert.equal(call.state,'closed');
+ }finally{await call.leave();for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
 });

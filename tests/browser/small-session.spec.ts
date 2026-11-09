@@ -98,3 +98,29 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
   throw error;
  }finally{await context.close();}
 });
+
+test('packed two-person call ends and rejoins the same durable room in a new incarnation',async({browser})=>{
+ const {readFileSync}=await import('node:fs');
+ const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+ const post=async(method:string,b:any)=>{const response=await fetch(`http://127.0.0.1:7880/v1/sessions/${method}`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify(b)});expect(response.ok).toBe(true);return response.json();};
+ const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
+ if(process.env.SESSION_ICE==='direct')await directIce(context);
+ const pages=[await context.newPage(),await context.newPage()];const room='incarnation-'+randomUUID();
+ try{
+  for(const [i,p] of pages.entries()){
+   await p.goto(`http://127.0.0.1:${7892+i}/${process.env.SESSION_ICE==='relay'?'?ice=relay':''}`);
+   await p.locator('#room').fill(room);await p.locator('#subject').fill('lifecycle-'+i);
+  }
+  const identities:any[]=[];
+  for(let cycle=1;cycle<=2;cycle++){
+   for(const p of pages){await p.locator('#join').click();await expect(p.getByLabel('Connection state')).toHaveText('joined');for(const name of ['Microphone','Camera'])await p.getByRole('button',{name,exact:true}).click();}
+   const selected=await post('get',{room});identities.push(selected);expect(selected.incarnation).toBe(cycle);
+   for(const p of pages)await expect.poll(()=>p.evaluate(async()=>{const rows=await (window as any).jetbridge.inboundStats();return ['audio','video'].every(kind=>rows.some((r:any)=>r.kind===kind&&r.bytesReceived>0&&(kind==='audio'||r.framesDecoded>0)));})).toBe(true);
+   await post('end',{room,session:selected.session,operation_id:randomUUID()});
+   for(const p of pages)await expect(p.getByLabel('Connection state')).toHaveText('closed');
+   await expect.poll(async()=> (await post('get',{room})).status).toBe('ended');
+  }
+  expect(identities[0].session).not.toBe(identities[1].session);
+  console.log('SESSION_INCARNATIONS',JSON.stringify(identities));
+ }finally{await context.close();}
+});

@@ -13,6 +13,8 @@ export { MeetingSession } from "@jetbridge/sdk-core";
 export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@jetbridge/sdk-core";
 export type {
   CallOptions,
+  JoinGrant,
+  SessionIdentity,
   MeetingSnapshot,
   Participant,
   RemoteTrack,

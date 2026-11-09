@@ -31,7 +31,7 @@ export interface RemotePublication {readonly id:string;readonly kind:'audio'|'vi
 export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
 // Public closure codes are stable across gateway wire method names.
 const closureCodes: Record<string,string> = {
-  remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended',
+  remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended', end_session: 'session_ended',
   grant_expired: 'authority_expired', lease_expired: 'authority_expired',
   authority_expired: 'authority_expired', attachment_replaced: 'attachment_replaced',
   replacement_unavailable: 'replacement_unavailable',
@@ -49,6 +49,8 @@ const authCodes = new Set([
   "replacement_unavailable",
   "subject_banned",
   "room_ended",
+  "session_ended",
+  "session_required",
 ]);
 function sourceCounters(rows:any[],type:string){
   const reports=rows.filter(r=>r.type===type&&!r.isRemote);
@@ -59,21 +61,24 @@ function sourceCounters(rows:any[],type:string){
   }
   return result;
 }
+/** Immutable authority selected by the trusted backend, independent of placement. */
+export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
+export type JoinGrant = Readonly<{token:string;project:string;room:string}> & SessionIdentity;
 export class Call {
   constructor(private readonly options: {
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
     recovery?: {
-      freshGrant: (reason: "reconnect" | "renew") => Promise<{token:string;project:string;room:string}>;
+      freshGrant: (reason: "reconnect" | "renew") => Promise<JoinGrant>;
       /** Explicit consent to reacquire mic/camera after signaling loss. Screen is never recaptured. */
       recapture?: boolean;
     };
   } = {}) {}
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
-  private authorityRoute?: Readonly<{project:string;room:string}>;
-  private validateRecoveryGrant(grant:{project:string;room:string}) {
-    if (!this.authorityRoute || grant.project !== this.authorityRoute.project || grant.room !== this.authorityRoute.room)
-      throw new AuthorizationError("scope_mismatch", "Fresh authorization must target the active project and room");
+  private authorityRoute?: Readonly<{project:string;room:string;session?:string;incarnation?:number}>;
+  private validateRecoveryGrant(grant:{project:string;room:string;session?:string;incarnation?:number}) {
+    if (!this.authorityRoute || grant.project !== this.authorityRoute.project || grant.room !== this.authorityRoute.room || grant.session !== this.authorityRoute.session || grant.incarnation !== this.authorityRoute.incarnation)
+      throw new AuthorizationError("scope_mismatch", "Fresh authorization must target the active session incarnation");
   }
   onLocalTracks?: (tracks:Readonly<Partial<Record<Source,MediaStreamTrack>>>)=>void;
   localTracks():Readonly<Partial<Record<Source,MediaStreamTrack>>> {
@@ -722,11 +727,13 @@ export class Call {
     return result;
   }
   setPins(pins:LayerDemand[]){return this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins});}
-  async join(options: { token: string; project: string; room: string; initialReceiverDemand?:{revision:number;visible:LayerDemand[];pins?:LayerDemand[]} }) {
+  async join(options: JoinGrant & { initialReceiverDemand?:{revision:number;visible:LayerDemand[];pins?:LayerDemand[]} }) {
+    options={...options};
     if (this.state !== "connected")
       throw new JetbridgeError("invalid_state", "Connect before joining");
+    if(options.session !== undefined && (!options.session || !Number.isInteger(options.incarnation) || options.incarnation<1 || options.incarnation>2147483647))throw new AuthorizationError('scope_mismatch','Invalid session identity');
     if(this.recovering)this.validateRecoveryGrant(options);
-    else this.authorityRoute=Object.freeze({project:options.project,room:options.room});
+    else this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:options.session,incarnation:options.incarnation});
     const initial=options.initialReceiverDemand;
     const initialDemand=initial?{revision:initial.revision,visible:initial.visible.map(d=>({...d})),pins:(initial.pins??[]).map(d=>({...d}))}:undefined;
     const generation = this.generation;
@@ -749,6 +756,9 @@ export class Call {
         }
       }
       check();
+      if(options.session !== undefined && (joined.session!==options.session || joined.incarnation!==options.incarnation))
+        throw new AuthorizationError('scope_mismatch','Gateway selected a different session incarnation');
+      if(joined.session)this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:joined.session,incarnation:joined.incarnation});
       if(initialDemand&&joined.receiverDemandRevision===initialDemand.revision){
         this.demandConfigured=true;this.demandRevision=initialDemand.revision;this.nextDemandRevision=initialDemand.revision;
         this.visibleDemand=initialDemand.visible;this.pinnedDemand=initialDemand.pins;
@@ -888,7 +898,7 @@ export class Call {
     const remaining = expires * 1000 - Date.now();
     this.renewalTimer = setTimeout(() => {
       void this.renew().catch(error => {
-        this.onRecoveryChange?.("authority_required"); this.onError?.(error);
+        if(this.state !== 'closed'){this.onRecoveryChange?.("authority_required"); this.onError?.(error);}
       });
     }, Math.max(1, remaining - Math.min(30000, remaining / 2) - Math.random()*Math.min(15000,remaining/4)));
   }
@@ -914,6 +924,10 @@ export class Call {
         break;
       } catch (error) {
         if (generation !== this.generation) return;
+        if (error instanceof AuthorizationError && error.code === 'scope_mismatch') {
+          this.socket?.close(); this.dispose();
+          this.onRecoveryChange?.('authority_required'); this.onError?.(error);
+        }
         if (error instanceof AuthorizationError || attempt === 1) throw error;
       }
     }
