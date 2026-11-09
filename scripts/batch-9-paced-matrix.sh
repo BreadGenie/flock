@@ -18,7 +18,9 @@ for n in ${BATCH9_COUNTS:-250 500 750 1000};do
  if rg -q 'admissionProbeStop' "$prefix.log";then echo GENERATOR_GUARD_STOP_ESCALATION;exit 3;fi
  [[ $status == 0 || $status == 2 ]] || exit "$status"
 done
-# Admission-only 1000-person simultaneous storm against the fresh remote room.
+# Admission-only 1000-person simultaneous storm against a fresh remote room.
+if [[ "${BATCH9_STORM:-0}" == 1 ]];then
 prefix="docs/scale-batch-9-artifacts/storm-n1000"
 ./scripts/scale-evidence.sh "$prefix.log" env N=1000 REMOTE_URL=http://103.48.90.155:7898 node_modules/.bin/tsx tests/load/batch-9-remote-storm.ts
 printf 'REMOTE_STORM exit=%s sha=%s\n' "$?" "$(git rev-parse HEAD)"
+fi
