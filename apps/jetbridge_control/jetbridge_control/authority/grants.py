@@ -7,7 +7,7 @@ import time
 import uuid
 import frappe
 from frappe.utils import now_datetime, get_datetime
-from jetbridge_control.authority.operations import ControlError, digest, insert, execute, execute_fast
+from jetbridge_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock_room
 
 
 def name(value):
@@ -137,18 +137,21 @@ def admit(b):
         raise ControlError('scope_mismatch')
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
+    def fence():
+        # Ban fencing shares the Room row lock with moderate(): a ban that
+        # commits first rejects here, one that commits after revokes the new
+        # intent. The fence runs after the idempotency rows are inserted, so
+        # the hold covers only this recheck plus commit — not the whole
+        # transaction — and same-room admits do not serialize on it.
+        if lock_room(grant.project, claims['room']) is None:
+            raise ControlError('not_found')
+        allowed(grant.project, claims['room'], claims['subject'])
     def apply():
         allowed(grant.project, claims['room'], claims['subject'])
         if claims['exp'] <= time.time():
             raise ControlError('grant_expired')
         if grant.consumed_at:
             raise ControlError('grant_replayed')
-        # Order against concurrent moderation of this room; a ban that commits
-        # first rejects here, one that commits after revokes the new intent.
-        session_room = frappe.db.get_value('Session', grant.session, 'room')
-        if session_room:
-            frappe.db.sql('select name from `tabRoom` where name=%s for update', session_room)
-        allowed(grant.project, claims['room'], claims['subject'])
         # Placement reserves before admitting, so the execution assignment
         # must already exist and be live.
         assignment = frappe.db.get_value('Execution Assignment',
@@ -161,7 +164,7 @@ def admit(b):
                grant=gid, status='active', generation=generation,
                expires_at=grant.expires_at)
         return claims
-    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply)
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence)
 
 def release(b):
     project = name(b.get('project'))
