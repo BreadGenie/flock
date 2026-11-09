@@ -5,7 +5,7 @@ import os
 from time import perf_counter
 from pathlib import Path
 import frappe
-from jetbridge_control.authority import grants, enforcement
+from jetbridge_control.authority import grants, enforcement, sessions
 from jetbridge_control.authority.operations import ControlError, digest
 
 def application(environ, start_response):
@@ -45,6 +45,11 @@ def application(environ, start_response):
             result=quarantine(b,operator)
         elif path == '/internal/v1/issue-grant':
             result = grants.issue(grants.backend(b.get('backend_authorization')), b['request'])
+        elif path.removeprefix('/internal/v1/') in ('ensure-session','get-session','end-session'):
+            method = path.removeprefix('/internal/v1/').split('-')[0]
+            result = getattr(sessions, method)(grants.backend(b.get('backend_authorization')), b['request'])
+        elif path == '/internal/v1/inspect-grant':
+            result = sessions.inspect_grant(b)
         elif path == '/internal/v1/consume-grant':
             result = grants.consume(b)
         elif path == '/internal/v1/release-connection':
