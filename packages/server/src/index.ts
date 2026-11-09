@@ -510,6 +510,7 @@ export async function start(
               if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
               let admitted:Grant|undefined;
+              let inflightRoom:Room|undefined;
               let home:Awaited<ReturnType<ExecutionPool["reserve"]>>|undefined;
               let key=admissionKey;
               try{
@@ -524,7 +525,14 @@ export async function start(
                 // Placement reserves before the single admit transaction: the
                 // proof is consumed only after a live execution assignment exists.
                 // A reserve failure leaves the grant untouched and reusable.
-                try{home=await pool.reserve(b.project,(await store.call<{session:string}>('inspect-grant',b)).session);}catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
+                try{
+                  const selected=await store.call<{session:string}>('inspect-grant',b);
+                  const mapped=rooms.get(admissionKey);
+                  // A stopped native owner may still have signaling cleanup in
+                  // flight. Retry before consuming this successor's grant.
+                  if(mapped && mapped.session!==selected.session)throw new AuthError('room_busy','Prior call cleanup is still in progress');
+                  home=await pool.reserve(b.project,selected.session);
+                }catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
                 // One control transaction consumes the grant and activates the
                 // intent (single use, ban fencing, idempotency, outbox atomicity).
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
@@ -536,7 +544,7 @@ export async function start(
                 room=rooms.get(key);
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
                 if(!room){room=createRoom(g.project,g.session);rooms.set(key,room);}
-                room.inflight++;
+                room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
                   // Volume reports only feed the level history; selection and the
@@ -613,7 +621,7 @@ export async function start(
                 };
                 }finally{
                   laneLeave(admissionKey);
-                  if(room){room.inflight--;if(!peer)teardownEmptyRoom(key,room);}
+                  if(inflightRoom){inflightRoom.inflight--;if(!peer)teardownEmptyRoom(key,inflightRoom);}
                 }
               }catch(e) {
                 if(!peer)home?.release();

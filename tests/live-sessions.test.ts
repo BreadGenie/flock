@@ -45,3 +45,51 @@ test('public lifecycle ends native owner, rejoins same room with distinct author
   assert.equal((await post('/v1/sessions/get',{room})).session,second.session);
  }finally{for(const ws of sockets)ws.terminate();await app.close();}
 });
+
+test('successor rejected during retired-owner drain does not prevent old room teardown', {timeout:20000}, async()=>{
+ const app=await start({port:0,rtcPort:50139,workerCount:2});
+ const base=`http://127.0.0.1:${(app.server.address() as any).port}`;
+ const sockets:WebSocket[]=[];
+ const post=async(path:string,b:any)=>{const r=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify(b)});return {...await r.json(),httpStatus:r.status};};
+ const room='drain-'+randomUUID();
+ const join=async(grant:any)=>{
+  const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);
+  await new Promise<void>(r=>ws.once('open',r));
+  const result=new Promise<any>(r=>ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);}));
+  ws.send(JSON.stringify({id:1,method:'join',data:{...grant,protocol:1}}));return {ws,response:await result};
+ };
+ const original=app.store.call.bind(app.store);
+ let resume!:()=>void,retired!:()=>void;
+ const held=new Promise<void>(r=>resume=r),committed=new Promise<void>(r=>retired=r);
+ let oldSession:string|undefined,holding=false;
+ // Delay only this fixture's retirement response, after real native exit and DB
+ // commit. This preserves the old gateway map until the test releases cleanup.
+ app.store.call=async(method:string,body:any,observe?:any)=>{
+  if(holding&&method==='pending')return [] as any;
+  if(holding&&method==='lease'&&body.session===oldSession)await held;
+  const value=await original(method,body,observe);
+  if(holding&&method==='retire'&&body.session===oldSession){retired();await held;}
+  return value;
+ };
+ try{
+  const first=await post('/v1/sessions/ensure',{room,operation_id:room+'-first'});oldSession=first.session;
+  const mint=(selected:any)=>post('/v1/grants',{room,subject:'alice',session:selected.session,incarnation:selected.incarnation});
+  const old=await join(await mint(first));assert.ok(old.response.result);
+  const health=await (await fetch(base+'/health')).json();
+  const owner=health.workers.find((w:any)=>w.participants===1);
+  assert.ok(owner,'identify only the fixture-owned worker');
+  holding=true;process.kill(owner.pid,'SIGKILL');
+  await Promise.race([committed,new Promise((_,reject)=>setTimeout(()=>reject(Error('Native retirement did not commit')),5000).unref())]);
+  await post('/v1/sessions/end',{room,session:first.session,operation_id:room+'-end'});
+  const second=await post('/v1/sessions/ensure',{room,operation_id:room+'-second'});
+  assert.equal(second.incarnation,2);
+  const successorGrant=await mint(second);
+  const blocked=await join(successorGrant);
+  assert.equal(blocked.response.error.code,'room_busy','draining map must not consume active successor authority');
+  blocked.ws.terminate();
+  const closed=new Promise<void>(r=>old.ws.once('close',()=>r()));
+  resume();await closed;
+  const next=await join(successorGrant);
+  assert.equal(next.response.result?.session,second.session,JSON.stringify(next.response));
+ }finally{resume();for(const ws of sockets)ws.terminate();await app.close();}
+});
