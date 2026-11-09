@@ -7,7 +7,7 @@ import time
 import uuid
 import frappe
 from frappe.utils import now_datetime, get_datetime
-from jetbridge_control.authority.operations import ControlError, digest, insert, execute, lock
+from jetbridge_control.authority.operations import ControlError, digest, insert, execute, execute_fast
 
 
 def name(value):
@@ -45,10 +45,16 @@ def issue(project, b):
         allowed(project, room, subject)
         rid = digest([project, room])
         if not frappe.db.exists('Room', rid):
-            insert('Room', rid, project=project, room_id=room, resource_version=0, status='open')
+            try:
+                insert('Room', rid, project=project, room_id=room, resource_version=0, status='open')
+            except frappe.DuplicateEntryError:
+                pass
         sid = digest([project, room, 1])
         if not frappe.db.exists('Session', sid):
-            insert('Session', sid, project=project, room=rid, session_id=rid, incarnation=1, status='active', resource_version=0)
+            try:
+                insert('Session', sid, project=project, room=rid, session_id=rid, incarnation=1, status='active', resource_version=0)
+            except frappe.DuplicateEntryError:
+                pass
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
         claims = dict(v=1, iss='jetbridge-local', aud='jetbridge-participant', project=project, room=room,
@@ -57,8 +63,13 @@ def issue(project, b):
         insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
+        allowed(project, room, subject)
         return dict(token=token, project=project, room=room, protocol=1)
-    return execute(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='issue_grant', payload=b), b.get('expected_resource_version'), apply)
+    operation_id = b.get('operation_id', str(uuid.uuid4()))
+    expected = b.get('expected_resource_version')
+    if expected is None:
+        return execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply)
+    return execute(project, operation_id, dict(kind='issue_grant', payload=b), expected, apply)
 
 def consume(b):
     token = b.get('token')
@@ -67,8 +78,8 @@ def consume(b):
     gid = frappe.db.get_value('Grant', {'token_hash':hashlib.sha256(token.encode()).hexdigest()}, 'name')
     if not gid:
         raise ControlError('invalid_grant')
-    grant = frappe.get_doc('Grant', gid)
-    lock(grant.project)
+    # The Grant row lock — not the project row — serializes same-grant
+    # consumption. Different grants proceed concurrently.
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
     grant = frappe._dict(rows[0])
     claims = json.loads(grant.claims)
@@ -85,7 +96,7 @@ def consume(b):
         frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
         previous = b.get('renew_connection')
         if previous:
-            old = frappe.get_doc('Connection Intent', previous)
+            old = frappe.get_doc('Connection Intent', previous, for_update=True)
             if (old.project, old.session, old.subject, old.endpoint) != (grant.project, grant.session, grant.subject, grant.endpoint):
                 raise ControlError('scope_mismatch')
             if old.status != 'active' or get_datetime(old.expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None):
@@ -96,17 +107,20 @@ def consume(b):
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='intended', expires_at=grant.expires_at)
+        # Narrow the ban race to the commit instant; activation still fences.
+        allowed(grant.project, claims['room'], claims['subject'])
         return claims
-    return execute(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), None, apply)
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply)
 
 def release(b):
     project = name(b.get('project'))
-    lock(project)
     cid = b.get('connection')
-    row = frappe.db.get_value('Connection Intent', cid, 'project')
-    if row != project:
+    if not isinstance(cid, str):
+        raise ControlError('scope_mismatch')
+    rows = frappe.db.sql('select project from `tabConnection Intent` where name=%s for update', cid, as_dict=True)
+    if not rows or rows[0].project != project:
         raise ControlError('scope_mismatch')
     def apply():
         frappe.db.set_value('Connection Intent', cid, 'status', 'released')
         return dict(released=True)
-    return execute(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), None, apply)
+    return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply)

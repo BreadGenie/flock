@@ -34,6 +34,11 @@
       "fieldname": "banned_subjects",
       "label": "Banned Subjects",
       "fieldtype": "JSON"
+    },
+    {
+      "fieldname": "spotlight_subject",
+      "label": "Spotlight Subject",
+      "fieldtype": "Data"
     }
   ],
   "permissions": [],

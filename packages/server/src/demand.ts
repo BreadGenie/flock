@@ -6,6 +6,7 @@ export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:num
 export class ReceiverDemand {
   revision=0;
   private video?:Map<string,LayerDemand>;
+  private pinList:LayerDemand[]=[];
   constructor(private readonly maxVisible=16){
     if(!Number.isSafeInteger(maxVisible)||maxVisible<1||maxVisible>49)throw new Error('maxVisible must be an integer from 1 to 49');
   }
@@ -19,8 +20,10 @@ export class ReceiverDemand {
       const old=next.get(d.producerId);
       next.set(d.producerId,{...d,spatialLayer:Math.max(old?.spatialLayer??0,d.spatialLayer),temporalLayer:Math.max(old?.temporalLayer??0,d.temporalLayer)});
     }
-    this.video=next;this.revision=revision;return true;
+    this.video=next;this.pinList=pins.map(d=>({...d}));this.revision=revision;return true;
   }
+  /** Explicit pins, for shared-stage popularity aggregation. */
+  pins():readonly LayerDemand[]{return this.pinList;}
   requests(defaults:()=>string[]):Iterable<Readonly<LayerDemand>>{
     return this.video?.values()??defaults().slice(0,this.maxVisible).map(producerId=>({producerId,spatialLayer:2,temporalLayer:2}));
   }

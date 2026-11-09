@@ -2,6 +2,7 @@ import {RoomPipes} from './pipes.js';
 import {ExecutionPool,type ExecutionShard} from './execution.js';
 import {AudioSelection} from "./selection.js";
 import {ReceiverDemand,PublisherDemand} from "./demand.js";
+import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
 import { randomUUID } from "node:crypto";
@@ -33,9 +34,9 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; peers: Set<Peer>; session: string; project: string; inflight:number };
+type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number } = {},
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
@@ -51,6 +52,11 @@ export async function start(
   const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.JETBRIDGE_MAX_VISIBLE_CAMERAS ?? 16);
   if (!Number.isSafeInteger(maxVisibleCameras) || maxVisibleCameras < 1 || maxVisibleCameras > 49)
     throw new Error("maxVisibleCameras must be an integer from 1 to 49");
+  // Only rooms above this participant count use the shared stage; smaller
+  // rooms keep independent per-receiver selection.
+  const sharedStageThreshold = options.sharedStageThreshold ?? Number(process.env.JETBRIDGE_SHARED_STAGE_THRESHOLD ?? 25);
+  if (!Number.isSafeInteger(sharedStageThreshold) || sharedStageThreshold < 2 || sharedStageThreshold > 1004)
+    throw new Error("sharedStageThreshold must be an integer from 2 to 1004");
   if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
@@ -105,8 +111,53 @@ export async function start(
     }
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
-  const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;})();
-  const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&peer.demand.allows(id,kind,()=>videoDefaults(room,peer)));
+  const videoDefaults=(room:Room,peer:Peer)=>(()=>{
+    if(room.peers.size>sharedStageThreshold){
+      // Large rooms follow the shared stage; personal pins arrive as explicit demand.
+      const ids:string[]=[];
+      for(const id of room.stage.members()){const owner=room.videos.get(id);if(owner&&owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length>=maxVisibleCameras)break;}}
+      return ids;
+    }
+    const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;})();
+  const isScreenVideo=(room:Room,id:string)=>{const owner=room.videos.get(id);const p=owner?.producers.get(id);return !!owner&&!!p&&!p.closed&&p.kind==='video'&&p.appData?.source==='screen';};
+  const isCameraVideo=(room:Room,id:string,owner:Peer)=>{const p=owner.producers.get(id);return !!p&&!p.closed&&p.kind==='video'&&p.appData?.source!=='screen';};
+  const stageView=(room:Room):SharedStageSnapshot=>{const active=room.peers.size>sharedStageThreshold;return {active,version:room.stage.version,epoch:room.stage.epoch,members:active?room.stage.members():[],spotlight:active?room.stageSpotlight:null};};
+  /** Recompute the shared stage from active speakers, the moderator spotlight
+   * and pin popularity, and fan the versioned snapshot out on change. */
+  function recomputeStage(room:Room){
+    const active=room.peers.size>sharedStageThreshold;
+    let moderator:string|null=null;
+    if(active&&room.spotlightSubject){
+      for(const peer of room.peers)if(peer.grant.subject===room.spotlightSubject){
+        for(const [id] of room.videos)if(room.videos.get(id)===peer&&isCameraVideo(room,id,peer)){moderator=id;break;}
+        if(moderator)break;
+      }
+    }
+    if(active){
+      const now=performance.now();
+      const audioOwner=new Map<string,Peer>();
+      for(const p of room.peers)for(const [pid,producer] of p.producers)if(producer.kind==='audio'&&!producer.closed&&!producer.paused)audioOwner.set(pid,p);
+      const ranked=room.audio.rank([...audioOwner.keys()],now);
+      const seen=new Set<string>(),speakers:string[]=[];
+      for(const aid of ranked){const owner=audioOwner.get(aid);if(!owner||seen.has(owner.grant.connection))continue;seen.add(owner.grant.connection);
+        for(const [vid] of room.videos)if(room.videos.get(vid)===owner&&isCameraVideo(room,vid,owner))speakers.push(vid);}
+      const pinCount=new Map<string,number>();
+      for(const p of room.peers)for(const d of p.demand.pins())pinCount.set(d.producerId,(pinCount.get(d.producerId)??0)+1);
+      const arrival:string[]=[];
+      for(const [vid,owner] of room.videos)if(room.peers.has(owner)&&isCameraVideo(room,vid,owner))arrival.push(vid);
+      const pinned=[...arrival].filter(id=>(pinCount.get(id)??0)>0).sort((a,b)=>(pinCount.get(b)??0)-(pinCount.get(a)??0));
+      const desired:string[]=[];
+      for(const id of [...(moderator?[moderator]:[]),...speakers,...pinned,...arrival])if(!desired.includes(id))desired.push(id);
+      room.stage.update(desired,moderator??speakers[0]??null);
+      room.stageSpotlight=moderator??speakers[0]??null;
+    }else if(room.stageSpotlight!==null||room.stage.members().length){
+      // Leaving stage mode keeps the last version; only the active flag flips.
+      room.stageSpotlight=null;
+    }
+    const view=stageView(room),encoded=JSON.stringify(view);
+    if(encoded!==room.stageSent){room.stageSent=encoded;for(const peer of room.peers)send(peer.ws,{event:'sharedStage',data:view});}
+  }
+  const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&(room.peers.size>sharedStageThreshold&&isScreenVideo(room,id)||peer.demand.allows(id,kind,()=>videoDefaults(room,peer))));
   function reconcileVideo(room:Room){
     const maximum=new Map<string,number>();
     for(const receiver of room.peers)if(receiver.grant.actions.includes('subscribe')){
@@ -159,7 +210,7 @@ export async function start(
         send(other.ws, { event: "producerClosed", data: { id: p.id } });
     }
     for (const { transport } of peer.transports.values()) transport.close();
-    reconcileAudio(room);reconcileVideo(room);
+    reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
     if (!room.peers.size && !preserve && room.inflight===0) {
       clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
       for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
@@ -237,6 +288,18 @@ export async function start(
       for(const room of renewedRooms)await refreshOrigins(room);
       const rows=await store.call<any[]>('pending',{});
       for(const row of rows){
+        if(row.payload.reason==='spotlight'){
+          // Moderator spotlight overrides the automatic speaker spotlight in
+          // the shared stage. Delivery is idempotent and audited through the
+          // ordinary moderation outbox; an unknown generation still retires
+          // the row because a spotlight carries no per-assignment barrier.
+          const room=rooms.get(roomKey(row.payload.project,row.payload.room));
+          if(!room)continue;
+          room.spotlightSubject=row.payload.subject??null;
+          recomputeStage(room);
+          await store.call('receipt',{id:row.id,project:row.payload.project,generation:[...room.shards][0]?.generation??'stage'});
+          continue;
+        }
         const room=rooms.get(roomKey(row.payload.project,row.payload.room));
         if(!room)continue;
         for(const shard of [...room.shards]){
@@ -351,8 +414,9 @@ export async function start(
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
   const createRoom=(project:string,session:string):Room=>{
-    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioSlots:new Map(),roster:new Roster(),peers:new Set(),session,project,inflight:0};
-    fresh.audioTimer=setInterval(()=>reconcileAudio(fresh),200);fresh.audioTimer.unref();
+    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioSlots:new Map(),roster:new Roster(),peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
+    fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
   };
   // Tear down an empty room only when no join is mid-flight and this object is
@@ -433,7 +497,7 @@ export async function start(
                 room.inflight++;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
-                  home.shard.observer.on('volumes',rows=>{currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());reconcileAudio(currentRoom);});
+                  home.shard.observer.on('volumes',rows=>{currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());reconcileAudio(currentRoom);recomputeStage(currentRoom);});
                 }
                 // Fresh consumed proof excludes the previous attachment before activation.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
@@ -460,7 +524,7 @@ export async function start(
                   producers: new Map(),
                   consumers: new Map(),
                 };
-                room.peers.add(peer);reconcileAudio(room);reconcileVideo(room);
+                room.peers.add(peer);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                 notifyParticipants(room,peer);
                 readRoster=rosterReader(room.roster,g.connection);
                 clearTimeout(authDeadline);
@@ -475,7 +539,7 @@ export async function start(
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
-                  maxVisibleCameras,
+                  maxVisibleCameras,sharedStage:stageView(room),
                   iceServers: turnCredentials(g),
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
@@ -549,7 +613,7 @@ export async function start(
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     iceServers:turnCredentials(g),rtpCapabilities:peer.shard.router.rtpCapabilities,
-                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,
+                    participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:stageView(room!),
                     producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),
                   };
                   break;
@@ -626,7 +690,7 @@ export async function start(
                   });
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
-                  p.observer.on('close',()=>{publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);});
+                  p.observer.on('close',()=>{publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
                   if(p.kind==='audio'){await peer.shard.observer.addProducer({producerId:p.id});reconcileAudio(room);}
                   for (const other of room.peers)
                     if (other !== peer)
@@ -635,12 +699,24 @@ export async function start(
                         data: {...describePublication(p,peer),expected:selected(room,other,p.id,p.kind)},
                       });
                   reconcileVideo(room);
+                  recomputeStage(room);
                   result = { id: p.id };
                   break;
                 }
                 case "setReceiverDemand": {
                   requireAction("subscribe");
                   const previousVideo=new Map([...peer.demand.requests(()=>videoDefaults(room!,peer!))].filter(r=>room!.videos.has(r.producerId)&&room!.videos.get(r.producerId)!==peer).map(r=>[r.producerId,r]));
+                  if(room!.peers.size>sharedStageThreshold){
+                    // Personal camera pins sit inside the shared 16-camera budget;
+                    // screenshares stay on top of it.
+                    const cameras=new Set<string>();
+                    for(const d of [...(b.visible??[]),...(b.pins??[])]){
+                      const owner=room!.videos.get(d.producerId);
+                      if(owner&&isScreenVideo(room!,d.producerId))continue;
+                      cameras.add(d.producerId);
+                    }
+                    if(cameras.size>maxVisibleCameras)throw new AuthError('invalid_demand',`Shared stage limit ${maxVisibleCameras}`);
+                  }
                   if(peer.demand.replace(b.revision,b.visible,b.pins)){
                     for(const [id,c] of peer.consumers){
                       if(c.kind!=='video')continue;
@@ -657,7 +733,7 @@ export async function start(
                     }
                   }
                   reconcileVideo(room);
-                  result={revision:peer.demand.revision};break;
+                  result={revision:peer.demand.revision};recomputeStage(room);break;
                 }
                 case "consume": {
                   requireAction("subscribe");
@@ -778,7 +854,7 @@ export async function start(
                   if (!p)
                     throw new AuthError("scope_mismatch", "Unknown producer");
                   p.close();
-                  peer.producers.delete(p.id);room.audio.remove(p.id);room.publisherDemand.remove(p.id);reconcileAudio(room);reconcileVideo(room);
+                  peer.producers.delete(p.id);room.audio.remove(p.id);room.publisherDemand.remove(p.id);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                   for (const other of room.peers)
                     if (other !== peer)
                       send(other.ws, {

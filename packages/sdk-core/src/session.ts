@@ -1,4 +1,4 @@
-import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type State, type Source, type RemotePublication } from "./index.js";
+import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type State, type Source, type RemotePublication, type SharedStageState } from "./index.js";
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
@@ -17,6 +17,8 @@ export interface MeetingSnapshot {
   readonly remoteTracks: readonly RemoteTrack[];
   /** Visible-camera budget reported by the joined gateway (default before join). */
   readonly visibleCameraLimit: number;
+  /** Server-chosen shared stage (undefined before join). */
+  readonly sharedStage?: SharedStageState;
   readonly error?: Error & { code?: string };
 }
 export type SessionCall = Pick<
@@ -33,11 +35,13 @@ export type SessionCall = Pick<
   | "onTrackClosed"
   | "onParticipants"
   | "onPublications"
+  | "onSharedStage"
   | "restartIce"
   | "setReceiverDemand"
   | "setPins"
   | "inboundStats"
   | "visibleCameraLimit"
+  | "sharedStage"
 >;
 /** Inert, exclusive owner of one Call. All browser work requires an explicit action. */
 export class MeetingSession {
@@ -61,6 +65,7 @@ export class MeetingSession {
           : {}),
       });
     call.onError = (error) => this.reportError(error);
+    call.onSharedStage = (sharedStage) => this.update({ sharedStage });
     call.onPublications=(publications)=>this.update({publications});
     call.onParticipants = (participants) => this.update({ participants });
     call.onTrack = (track, id, connection) =>
@@ -97,6 +102,7 @@ export class MeetingSession {
         ...(patch.remoteTracks ?? this.snapshot.remoteTracks),
       ]),
       visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
+      sharedStage: patch.sharedStage ?? this.snapshot.sharedStage,
     });
     this.listeners.forEach((fn) => fn());
   }
@@ -139,7 +145,7 @@ export class MeetingSession {
           );
         }
         await this.call.join(grant);
-        this.update({ visibleCameraLimit: this.visibleCameraLimit });
+        this.update({ visibleCameraLimit: this.visibleCameraLimit, sharedStage: this.call.sharedStage });
       });
     } finally {
       this.busy = false;

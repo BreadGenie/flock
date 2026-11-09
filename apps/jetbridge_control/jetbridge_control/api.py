@@ -32,6 +32,7 @@ def application(environ, start_response):
         b = json.loads(environ['wsgi.input'].read(length) or '{}')
         frappe.init(site='control.localhost', sites_path=os.getcwd())
         frappe.local.project_lock_ms = 0.0
+        frappe.local.room_lock_ms = 0.0
         frappe.connect()
         frappe.db.sql("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
         # Cold framework initialization can read metadata before request dispatch.
@@ -90,6 +91,7 @@ def application(environ, start_response):
         status, result = '500 Internal Server Error', dict(code='control_unavailable')
     finally:
         lock_ms = getattr(frappe.local, 'project_lock_ms', 0.0)
+        room_ms = getattr(frappe.local, 'room_lock_ms', 0.0)
         frappe.destroy()
-    start_response(status, [('Content-Type','application/json'), ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}')])
+    start_response(status, [('Content-Type','application/json'), ('Server-Timing', f'control;dur={(perf_counter()-started)*1000:.3f}, project_lock;dur={lock_ms:.3f}, room_lock;dur={room_ms:.3f}')])
     return [json.dumps(result).encode()]

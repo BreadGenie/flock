@@ -155,7 +155,8 @@ def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
     row=next(r for r in pending({}) if r['payload']['project']==p)
     frappe.db.commit()
     # Hold the real transaction seam until both receipt callers are waiting.
-    frappe.db.sql('select name from `tabProject` where name=%s for update',p)
+    # Receipts serialize on the Outbox row lock (no project-wide wait).
+    frappe.db.sql('select name from `tabOutbox` where name=%s for update',row['id'])
     ids=[]
     def acknowledge(generation):
         frappe.init(site='control.localhost',sites_path=os.getcwd());frappe.connect()
@@ -173,7 +174,7 @@ def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
                 deadline=time.monotonic()+5
                 while True:
                     processes=frappe.db.sql('show full processlist',as_dict=True)
-                    waiting=[r for r in processes if r.Id in ids and 'select resource_version' in (r.Info or '')]
+                    waiting=[r for r in processes if r.Id in ids and r.Info and 'tabOutbox' in r.Info and 'for update' in r.Info.lower()]
                     if len(waiting)==2:break
                     if time.monotonic()>deadline:pytest.fail('receipt callers did not reach the held transaction')
                     time.sleep(.01)
