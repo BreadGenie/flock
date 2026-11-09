@@ -2,6 +2,9 @@ import frappe
 
 def after_migrate():
     for doctype, fields in [
+        ('Site Project', ['project']),
+        ('Site Project', ['site_uuid', 'environment']),
+        ('Provisioning Receipt', ['mapping', 'operation_id']),
         ('Room', ['project', 'room_id']),
         ('Operation', ['project', 'operation_id']),
         ('Session', ['project', 'session_id', 'incarnation']),
