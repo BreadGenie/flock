@@ -70,3 +70,24 @@ and serializes complete child lines against local supervisor samples. For older
 raw captures, `scripts/scale_records.py` recovers only exact complete JSON objects
 and records hashes/spans; final observations require counts to match the client
 summary. Raw captures remain unchanged.
+
+Batch 6's receiver declares explicit empty initial demand with its admission,
+then replaces revision 2 with the selected source inventory. This requires the
+initial-demand join extension (acknowledged by `receiverDemandRevision`); it
+avoids briefly requesting the default 25 full-resolution sources while joining.
+`-camera-layer 0 -pin-extra` requests up to 25 quarter-resolution cameras plus
+one additional full-resolution camera and both offered screens. The CLI still
+observes encoded frames, not decoded pixels. It now follows speaker-selection
+events with real SDP renegotiation on the same authenticated receive transport,
+records selected/evicted path expectation, and renews fresh authority every
+120 seconds. Browser spot observations remain necessary. Omitted initial demand preserves existing client defaults.
+
+The batch-6 frame assembler keeps the pinned upstream sequence/window algorithm
+with sparse storage for the active window and pending samples. The 64-track
+constructor test measures metadata independently of media payloads. Audio paths
+do not allocate a video assembler. The receive window is 512 RTP packets to
+accommodate detailed-screen keyframes. Optional frame capture starts at a fresh
+keyframe and stops recording a predictive chain after a depacketizer drop until
+the next keyframe; replay fixtures require independent pixel decoding first.
+`-subject-prefix` gives independently supervised receiver processes distinct
+subjects instead of replacing one another's attachment.

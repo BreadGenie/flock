@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"hash/crc32"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
+	"jetbridge/receivers/internal/samplebuilder"
 )
 
 type M = map[string]any
@@ -39,41 +41,87 @@ func str(v any) string {
 }
 func list(v any) []any { a, _ := v.([]any); return a }
 
+var captureDirectory string
+var sessions sync.Map
+
+type dynamicSession struct{ add func(any) (*health, error) }
+
 var output sync.Mutex
 
 func emit(v any) { output.Lock(); defer output.Unlock(); json.NewEncoder(os.Stdout).Encode(v) }
 
 type signal struct {
- receiver int
+	receiver  int
 	ws        *websocket.Conn
 	id        int
 	durations M
+	once      sync.Once
+	mutex     sync.Mutex
+	pending   map[int]chan M
+	events    chan M
+	err       error
 }
 
-func (s *signal) call(method string, data any) (M, error) {
-	started := time.Now()
-	defer func() {
-		if s.durations != nil {
-			s.durations[method+"Ms"] = float64(time.Since(started).Microseconds()) / 1000
-		}
-	}()
-	s.id++
-	if err := s.ws.WriteJSON(M{"id": s.id, "method": method, "data": data}); err != nil {
-		return nil, err
-	}
-	s.ws.SetReadDeadline(time.Now().Add(35 * time.Second))
+func (s *signal) read() {
 	for {
 		var m M
-		if err := s.ws.ReadJSON(&m); err != nil {
-			return nil, err
-		}
-		if m["event"] == "consumerLayers" { emit(M{"receiver":s.receiver,"consumerLayers":m["data"]}) }
-        if m["id"] == float64(s.id) {
-			if m["error"] != nil {
-				return nil, fmt.Errorf("%s: %v", method, m["error"])
+		e := s.ws.ReadJSON(&m)
+		s.mutex.Lock()
+		if e != nil {
+			s.err = e
+			for id, c := range s.pending {
+				close(c)
+				delete(s.pending, id)
 			}
-			return obj(m["result"]), nil
+			s.mutex.Unlock()
+			return
 		}
+		if id, ok := m["id"].(float64); ok {
+			if c := s.pending[int(id)]; c != nil {
+				c <- m
+				delete(s.pending, int(id))
+			}
+		}
+		s.mutex.Unlock()
+		if m["event"] == "consumerLayers" {
+			emit(M{"receiver": s.receiver, "consumerLayers": m["data"]})
+		}
+		if m["event"] == "receiverPolicy" || m["event"] == "receiverEvicted" {
+			s.events <- m
+		}
+	}
+}
+func (s *signal) call(method string, data any) (M, error) {
+	s.once.Do(func() { s.pending = map[int]chan M{}; s.events = make(chan M, 256); go s.read() })
+	started := time.Now()
+	s.mutex.Lock()
+	if s.err != nil {
+		s.mutex.Unlock()
+		return nil, s.err
+	}
+	s.id++
+	id := s.id
+	c := make(chan M, 1)
+	s.pending[id] = c
+	e := s.ws.WriteJSON(M{"id": id, "method": method, "data": data})
+	s.mutex.Unlock()
+	if e != nil {
+		return nil, e
+	}
+	select {
+	case m, ok := <-c:
+		if !ok {
+			return nil, fmt.Errorf("signaling closed")
+		}
+		s.mutex.Lock()
+		s.durations[method+"Ms"] = float64(time.Since(started).Microseconds()) / 1000
+		s.mutex.Unlock()
+		if m["error"] != nil {
+			return nil, fmt.Errorf("%s: %v", method, m["error"])
+		}
+		return obj(m["result"]), nil
+	case <-time.After(35 * time.Second):
+		return nil, fmt.Errorf("%s timeout", method)
 	}
 }
 
@@ -149,6 +197,9 @@ type health struct {
 	Height              int     `json:"height"`
 	FirstMs             float64 `json:"firstMs"`
 	SSRC                uint32  `json:"ssrc"`
+	Expected            bool    `json:"expected"`
+	Dynamic             bool    `json:"dynamic"`
+	Closed              bool    `json:"closed"`
 	lastSeq             uint16
 	lastTS              uint32
 	lastCRC             uint32
@@ -157,6 +208,7 @@ type health struct {
 func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrtc.PeerConnection, []*health, error) {
 	hs := []*health{}
 	bySSRC := map[uint32]*health{}
+	var sourceMutex sync.RWMutex
 	t, err := s.call("createTransport", M{"direction": "recv"})
 	if err != nil {
 		return nil, hs, err
@@ -190,12 +242,40 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		}
 	}
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		sourceMutex.RLock()
 		h := bySSRC[uint32(track.SSRC())]
+		sourceMutex.RUnlock()
 		if h == nil {
 			return
 		}
 		kind := h.Kind
-		builder := samplebuilder.New(128, &codecs.VP8Packet{}, 90000)
+		var captured *os.File
+		if captureDirectory != "" {
+			var e error
+			captured, e = os.Create(filepath.Join(captureDirectory, kind+"-"+h.Producer+".frames"))
+			if e != nil {
+				emit(M{"captureError": e.Error()})
+				return
+			}
+			defer captured.Close()
+		}
+		writeFrame := func(frame []byte) {
+			if captured != nil {
+				var size [4]byte
+				binary.BigEndian.PutUint32(size[:], uint32(len(frame)))
+				if _, e := captured.Write(size[:]); e != nil {
+					panic(e)
+				}
+				if _, e := captured.Write(frame); e != nil {
+					panic(e)
+				}
+			}
+		}
+		captureReady := false
+		var builder *samplebuilder.SampleBuilder
+		if kind == "video" {
+			builder = samplebuilder.New(512, &codecs.VP8Packet{}, 90000)
+		}
 		for {
 			p, _, e := track.ReadRTP()
 			if e != nil {
@@ -217,6 +297,9 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 				}
 			}
 			h.Packets++
+			if kind == "audio" {
+				writeFrame(p.Payload)
+			}
 			if len(p.GetExtension(h.twccID)) >= 2 {
 				h.TWCCPackets++
 			}
@@ -246,6 +329,15 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 						h.Keyframes++
 						h.Width = (int(b[6]) | int(b[7])<<8) & 16383
 						h.Height = (int(b[8]) | int(b[9])<<8) & 16383
+					}
+					if sample.PrevDroppedPackets > 0 {
+						captureReady = false
+					}
+					if len(b) >= 10 && b[0]&1 == 0 && b[3] == 0x9d && b[4] == 1 && b[5] == 0x2a {
+						captureReady = true
+					}
+					if captureReady {
+						writeFrame(sample.Data)
 					}
 					if h.Width > 0 && h.Height > 0 {
 						key := fmt.Sprintf("%dx%d", h.Width, h.Height)
@@ -310,6 +402,11 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		source := obj(src)
 		kind := str(source["kind"])
 		c, err := s.call("consume", M{"transportId": t["id"], "producerId": source["id"], "rtpCapabilities": caps})
+		if err != nil && kind == "audio" && strings.Contains(err.Error(), "policy_paused") {
+			lines = append(lines, "m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", "a=mid:"+strconv.Itoa(i), "a=inactive", "a=rtcp-mux", "a=rtpmap:111 opus/48000/2", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive")
+			emit(M{"receiver": s.receiver, "initialAudioPolicyRaced": source["id"]})
+			continue
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -350,16 +447,27 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			lines = append(lines, fmt.Sprintf("a=candidate:%v 1 %v %v %v %v typ host", a["foundation"], a["protocol"], str(a["priority"]), a["ip"], str(a["port"])))
 		}
 		lines = append(lines, "a=end-of-candidates")
-		h := &health{feedback: feedback, twccID: uint8(negotiatedID), TWCCNegotiated: negotiatedID > 0, pc: pc, Kind: kind, Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
+		h := &health{Expected: true, feedback: feedback, twccID: uint8(negotiatedID), TWCCNegotiated: negotiatedID > 0, pc: pc, Kind: kind, Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
 		hs = append(hs, h)
 		bySSRC[uint32(enc["ssrc"].(float64))] = h
 	}
 	lines = append(lines, "")
-	if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: strings.Join(lines, "\r\n")}); err != nil {
+	if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: strings.Join(lines, "\r\n") + "\r\n"}); err != nil {
 		return fail(err)
 	}
 	for _, c := range consumers {
 		_, err = s.call("resume", M{"consumerId": c["id"]})
+		if err != nil && c["kind"] == "audio" && (strings.Contains(err.Error(), "policy_paused") || strings.Contains(err.Error(), "Unknown consumer")) {
+			for _, h := range hs {
+				if h.Producer == str(c["producerId"]) {
+					h.Expected = false
+					h.Closed = true
+				}
+			}
+			_, _ = s.call("closeConsumer", M{"consumerId": c["id"]})
+			emit(M{"receiver": s.receiver, "initialAudioResumeRaced": c["producerId"]})
+			continue
+		}
 		if err != nil {
 			return fail(err)
 		}
@@ -367,16 +475,91 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			s.durations["firstConsumerReadyMs"] = float64(time.Since(start).Microseconds()) / 1000
 		}
 	}
+
+	// Adding a selected microphone reuses this authenticated receive transport and
+	// renegotiates the real endpoint PC; it never consumes an unselected source.
+	var negotiation sync.Mutex
+	sessions.Store(pc, &dynamicSession{add: func(raw any) (result *health, resultError error) {
+		negotiation.Lock()
+		defer negotiation.Unlock()
+		source := obj(raw)
+		c, e := s.call("consume", M{"transportId": t["id"], "producerId": source["id"], "rtpCapabilities": caps})
+		if e != nil {
+			return nil, fmt.Errorf("dynamic negotiation: %w", e)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_, _ = s.call("closeConsumer", M{"consumerId": c["id"]})
+			}
+		}()
+		if _, e := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); e != nil {
+			return nil, fmt.Errorf("dynamic negotiation: %w", e)
+		}
+		offer, e := pc.CreateOffer(nil)
+		if e != nil {
+			return nil, fmt.Errorf("dynamic negotiation: %w", e)
+		}
+		if e = pc.SetLocalDescription(offer); e != nil {
+			return nil, fmt.Errorf("dynamic negotiation: %w", e)
+		}
+		rp := obj(c["rtpParameters"])
+		codec := obj(list(rp["codecs"])[0])
+		enc := obj(list(rp["encodings"])[0])
+		ssrc := str(enc["ssrc"])
+		pt := str(codec["payloadType"])
+		index := len(mids)
+		mids = append(mids, strconv.Itoa(index))
+		for i, line := range lines {
+			if strings.HasPrefix(line, "a=group:BUNDLE ") {
+				lines[i] = "a=group:BUNDLE " + strings.Join(mids, " ")
+			}
+		}
+		lines = append(lines, "m=audio 9 UDP/TLS/RTP/SAVPF "+pt, "c=IN IP4 0.0.0.0", "a=mid:"+strconv.Itoa(index), "a=sendonly", "a=rtcp-mux", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive", "a=rtpmap:"+pt+" opus/48000/2", "a=ssrc:"+ssrc+" cname:jetbridge", "a=ssrc:"+ssrc+" msid:jetbridge "+str(c["id"]), "a=msid:jetbridge "+str(c["id"]))
+		for _, v := range list(rp["headerExtensions"]) {
+			ext := obj(v)
+			lines = append(lines, "a=extmap:"+str(ext["id"])+" "+str(ext["uri"]))
+		}
+		for _, v := range list(t["iceCandidates"]) {
+			a := obj(v)
+			lines = append(lines, fmt.Sprintf("a=candidate:%v 1 %v %v %v %v typ host", a["foundation"], a["protocol"], str(a["priority"]), a["ip"], str(a["port"])))
+		}
+		lines = append(lines, "a=end-of-candidates")
+		h := &health{Dynamic: true, Expected: true, feedback: feedback, pc: pc, Kind: "audio", Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
+		sourceMutex.Lock()
+		bySSRC[uint32(enc["ssrc"].(float64))] = h
+		sourceMutex.Unlock()
+		if e = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: strings.Join(lines, "\r\n") + "\r\n"}); e != nil {
+			return nil, fmt.Errorf("dynamic negotiation: %w", e)
+		}
+		if _, e = s.call("resume", M{"consumerId": c["id"]}); e != nil {
+			return nil, fmt.Errorf("dynamic negotiation: %w", e)
+		}
+		committed = true
+		return h, nil
+	}})
 	return pc, hs, nil
 }
 func main() {
+	subjectPrefix := flag.String("subject-prefix", "native", "participant subject prefix for independent receiver shards")
 	base := flag.String("url", "http://127.0.0.1:7898", "grant/signaling host")
 	room := flag.String("room", "", "publisher room")
 	n := flag.Int("n", 1, "receivers")
 	width := flag.Int("burst", 20, "concurrent joins")
 	warmup := flag.Duration("warmup", 3*time.Second, "settle before hold baseline")
 	hold := flag.Duration("hold", 10*time.Second, "media hold after final join")
+	thumbnailLayer := flag.Int("camera-layer", 2, "camera spatial layer (0 for thumbnail workload)")
+	pinExtra := flag.Bool("pin-extra", false, "request one full-resolution camera beyond the visible 25")
+	flag.StringVar(&captureDirectory, "capture-dir", "", "optional encoded frame capture directory")
 	flag.Parse()
+	if captureDirectory != "" {
+		if e := os.MkdirAll(captureDirectory, 0700); e != nil {
+			panic(e)
+		}
+	}
+	if *thumbnailLayer < 0 || *thumbnailLayer > 2 {
+		panic("camera-layer must be 0..2")
+	}
 	if *n < 1 || *n > 1000 || *width < 1 || *width > 1000 || *hold <= 0 || *warmup < 0 || *room == "" {
 		fmt.Fprintln(os.Stderr, "require room, 1..1000 receivers/burst, positive hold and nonnegative warmup")
 		os.Exit(1)
@@ -408,6 +591,8 @@ func main() {
 	var mu sync.Mutex
 	closers := []func(){}
 	paths := []*health{}
+	var actors sync.WaitGroup
+	stopActors := make(chan struct{})
 	failures := 0
 	for i := 0; i < *n; i++ {
 		wg.Add(1)
@@ -418,7 +603,7 @@ func main() {
 			start := time.Now()
 			timings := M{}
 			bad := func(e error) { mu.Lock(); failures++; mu.Unlock(); emit(M{"receiver": i, "error": e.Error()}) }
-			body, _ := json.Marshal(M{"room": *room, "subject": fmt.Sprintf("native-%d", i), "actions": []string{"subscribe"}})
+			body, _ := json.Marshal(M{"room": *room, "subject": fmt.Sprintf("%s-%d", *subjectPrefix, i), "actions": []string{"subscribe"}})
 			client := http.Client{Timeout: 35 * time.Second}
 			resp, e := client.Post(*base+"/grant", "application/json", bytes.NewReader(body))
 			if e != nil {
@@ -438,28 +623,89 @@ func main() {
 				bad(e)
 				return
 			}
-			s := &signal{ws: ws, receiver:i,durations: M{}}
+			s := &signal{ws: ws, receiver: i, durations: M{}}
 			mu.Lock()
 			closers = append(closers, func() { ws.Close() })
 			mu.Unlock()
 			grant["protocol"] = 1
+			grant["receiverDemandProtocol"] = 1
+			grant["initialReceiverDemand"] = M{"revision": 1, "visible": []any{}, "pins": []any{}}
 			begin := time.Now()
-			joined, e := s.call("join", grant)
+			var joined M
+			deadline := start.Add(3 * time.Second)
+			attempts := 0
+			for {
+				attempts++
+				joined, e = s.call("join", grant)
+				if e == nil || !strings.Contains(e.Error(), "room_busy") {
+					break
+				}
+				remaining := time.Until(deadline)
+				if remaining <= 0 {
+					break
+				}
+				pause := time.Duration(50+(i*17+attempts*29)%150) * time.Millisecond
+				if pause > remaining {
+					pause = remaining
+				}
+				time.Sleep(pause)
+				if time.Now().After(deadline) {
+					break
+				}
+			}
+			timings["joinAttempts"] = attempts
 			if e != nil {
 				bad(e)
 				return
 			}
 			timings["joinReplyMs"] = float64(time.Since(begin).Microseconds()) / 1000
-			sources := list(joined["producers"])
-            visible:=[]any{};pins:=[]any{};selected:=[]any{};audioCount:=0
-            for _,raw:=range sources{source:=obj(raw);if source["kind"]=="video"{if source["source"]=="screen"{pins=append(pins,M{"producerId":source["id"],"spatialLayer":0,"temporalLayer":0})}else{if len(visible)>=25{continue};visible=append(visible,M{"producerId":source["id"],"spatialLayer":2,"temporalLayer":2})}}else{if audioCount>=3{continue};audioCount++};selected=append(selected,raw)}
-            if _,e=s.call("setReceiverDemand",M{"revision":1,"visible":visible,"pins":pins});e!=nil{bad(e);return};sources=selected
-            if len(sources) == 0 {
+			timings["admittedMs"] = float64(time.Since(start).Microseconds()) / 1000
+			emit(M{"receiver": i, "admitted": true, "admittedMs": timings["admittedMs"], "execution": joined["execution"]})
+			inventory := list(joined["producers"])
+			sources := inventory
+			visible := []any{}
+			pins := []any{}
+			selected := []any{}
+			audioCount := 0
+			extraPinned := false
+			for _, raw := range sources {
+				source := obj(raw)
+				if source["kind"] == "video" {
+					if source["source"] == "screen" {
+						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 0, "temporalLayer": 2})
+					} else if len(visible) < 25 {
+						visible = append(visible, M{"producerId": source["id"], "spatialLayer": *thumbnailLayer, "temporalLayer": 2})
+					} else if *pinExtra && !extraPinned {
+						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 2, "temporalLayer": 2})
+						extraPinned = true
+					} else {
+						continue
+					}
+				} else {
+					if source["expected"] == false {
+						continue
+					}
+					if audioCount >= 3 {
+						continue
+					}
+					audioCount++
+				}
+				selected = append(selected, raw)
+			}
+			if _, e = s.call("setReceiverDemand", M{"revision": 2, "visible": visible, "pins": pins}); e != nil {
+				bad(e)
+				return
+			}
+			emit(M{"receiver": i, "requestedDemand": M{"visible": visible, "pins": pins}, "inventoryCount": len(sources)})
+			sources = selected
+			if len(sources) == 0 {
 				bad(fmt.Errorf("no publications"))
 				return
 			}
+			var pc *webrtc.PeerConnection
+			var hs []*health
 			{
-				pc, hs, e := receive(api, s, sources, start)
+				pc, hs, e = receive(api, s, sources, start)
 				if e != nil {
 					bad(e)
 					return
@@ -472,22 +718,97 @@ func main() {
 				closers = append(closers, func() { pc.Close() })
 				mu.Unlock()
 			}
-			timings["readyMs"] = float64(time.Since(start).Microseconds()) / 1000
-			emit(M{"receiver": i, "timings": timings, "wire": s.durations, "serverTiming": joined["scaleTiming"]})
-			// Drain signaling events so roster traffic cannot cause artificial slow-consumer closure.
+			// Track selected/evicted microphones and renew the same connection with fresh proof.
+			actors.Add(1)
 			go func() {
-				ws.SetReadDeadline(time.Time{})
+				defer actors.Done()
+				renew := time.NewTicker(120 * time.Second)
+				defer renew.Stop()
+				known := map[string]*health{}
+				for _, h := range hs {
+					if !h.Closed {
+						known[h.Producer] = h
+					}
+				}
 				for {
-                    var event M
-                    if e:=ws.ReadJSON(&event);e!=nil{return}
-                    if event["event"]=="consumerLayers"{emit(M{"receiver":i,"consumerLayers":event["data"]})}
+					select {
+					case <-stopActors:
+						return
+					case event := <-s.events:
+						d := obj(event["data"])
+						id := str(d["producerId"])
+						if h := known[id]; h != nil {
+							h.Lock()
+							h.Expected = d["selected"] == true
+							h.Unlock()
+							if event["event"] == "receiverEvicted" {
+								h.Lock()
+								h.Closed = true
+								h.Unlock()
+								delete(known, id)
+							}
+						}
+						if d["selected"] != true {
+							continue
+						}
+						if known[id] != nil {
+							continue
+						}
+						for _, raw := range inventory {
+							src := obj(raw)
+							if str(src["id"]) != id || src["kind"] != "audio" {
+								continue
+							}
+							value, _ := sessions.Load(pc)
+							h, e := value.(*dynamicSession).add(raw)
+							if e != nil && (strings.Contains(e.Error(), "policy_paused") || strings.Contains(e.Error(), "Unknown consumer")) {
+								emit(M{"receiver": i, "dynamicAudioPolicyRaced": id})
+								continue
+							}
+							if e != nil {
+								mu.Lock()
+								failures++
+								mu.Unlock()
+								emit(M{"receiver": i, "dynamicSubscriptionError": e.Error(), "producer": id})
+								continue
+							}
+							h.Receiver = i
+							known[id] = h
+							mu.Lock()
+							paths = append(paths, h)
+							mu.Unlock()
+							emit(M{"receiver": i, "dynamicSubscribed": id, "at": time.Now().UnixMilli()})
+						}
+					case <-renew.C:
+						response, e := client.Post(*base+"/grant", "application/json", bytes.NewReader(body))
+						if e != nil {
+							emit(M{"receiver": i, "renewError": e.Error()})
+							continue
+						}
+						var fresh M
+						e = json.NewDecoder(response.Body).Decode(&fresh)
+						response.Body.Close()
+						if e == nil {
+							_, e = s.call("renew", fresh)
+						}
+						if e != nil {
+							emit(M{"receiver": i, "renewError": e.Error()})
+						} else {
+							emit(M{"receiver": i, "authorityRenewed": true, "at": time.Now().UnixMilli()})
+						}
+					}
 				}
 			}()
+			timings["readyMs"] = float64(time.Since(start).Microseconds()) / 1000
+			emit(M{"receiver": i, "timings": timings, "wire": s.durations, "serverTiming": joined["scaleTiming"]})
 		}(i)
 	}
 	wg.Wait()
 	time.Sleep(*warmup)
-	for _, h := range paths {
+	mu.Lock()
+	initialPaths := append([]*health{}, paths...)
+	mu.Unlock()
+	for _, h := range initialPaths {
 		h.Lock()
 		h.basePackets = h.Packets
 		h.baseFrames = h.Frames
@@ -498,6 +819,8 @@ func main() {
 	}
 	holdStart := time.Now()
 	time.Sleep(*hold)
+	close(stopActors)
+	actors.Wait()
 	for _, h := range paths {
 		h.Lock()
 		h.TWCCFeedbackEmitted = h.feedback.emitted.Load()
@@ -511,7 +834,7 @@ func main() {
 			r.HoldFps = float64(r.HoldFrames) / time.Since(holdStart).Seconds()
 		}
 		emit(h)
-		if h.HoldPackets < 2 || (h.Kind == "video" && h.HoldFrames < 2) || h.Packets < 2 || h.TimestampChanges == 0 || h.PayloadChanges == 0 || (h.Kind == "video" && (h.Frames < 2 || h.Keyframes == 0)) {
+		if h.Expected && (h.HoldPackets < 2 || (h.Kind == "video" && h.HoldFrames < 2) || h.Packets < 2 || h.TimestampChanges == 0 || h.PayloadChanges == 0 || (h.Kind == "video" && (h.Frames < 2 || h.Keyframes == 0))) {
 			failures++
 		}
 		h.Unlock()
@@ -519,7 +842,17 @@ func main() {
 	for _, close := range closers {
 		close()
 	}
-	emit(M{"requested": *n, "paths": len(paths), "failures": failures})
+	activeAudio := 0
+	everAudio := 0
+	for _, h := range paths {
+		if h.Kind == "audio" {
+			everAudio++
+			if h.Expected {
+				activeAudio++
+			}
+		}
+	}
+	emit(M{"requested": *n, "paths": len(paths), "failures": failures, "activeAudioPaths": activeAudio, "everAudioPaths": everAudio})
 	if failures > 0 {
 		os.Exit(2)
 	}

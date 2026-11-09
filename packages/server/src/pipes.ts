@@ -77,9 +77,13 @@ export class RoomPipes{
   entry.detachOrigin?.();consumer?.close();producer?.close();
   if(pair){pair.entries--;const pairKey=this.pairKey(entry.origin.shard,entry.destination),remaining=(this.claims.get(pairKey)??1)-1;if(remaining)this.claims.set(pairKey,remaining);else{this.claims.delete(pairKey);this.pairs.delete(pairKey);pair.source.close();pair.destination.close();}}
  }
- async refresh(){
-  const pairs=await Promise.all([...this.pairs.values()]);await Promise.all(pairs.map(p=>this.armPair(p)));
-  await deadlineBatch([...this.entries.values()].map(entry=>async()=>{await entry.ready;if(!entry.closed)await this.arm(entry);}),32);
+ async refresh(publications?:ReadonlySet<string>){
+  const entries=[...this.entries.values()].filter(entry=>!publications||publications.has(entry.origin.producer.id));
+  // Participant authority changes only its own publications. Execution-lease
+  // refreshes omit this filter and still cover every representation and pair.
+  const pairs=publications?[...new Set(entries.flatMap(entry=>entry.pair?[entry.pair]:[]))]:await Promise.all([...this.pairs.values()]);
+  await Promise.all(pairs.map(p=>this.armPair(p)));
+  await deadlineBatch(entries.map(entry=>async()=>{await entry.ready;if(!entry.closed)await this.arm(entry);}),32);
  }
  async workers(){
   const rows=new Map<number,{transports:number;consumers:number;producers:number;references:number;sockets:any[]}>();
