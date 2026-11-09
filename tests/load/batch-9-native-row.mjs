@@ -12,7 +12,7 @@ try{
  pub=spawn('.dev/scale-batch-6/publishers',['-url',direct,'-room',room,'-n',String(publishers),'-hold','30m',...Object.entries(input).flatMap(([k,v])=>['-'+k,v])],{stdio:['pipe','pipe','inherit'],env:{...process.env,GOGC:'50',GOMEMLIMIT:'1GiB'}});
  const pubReader=(async()=>{for await(const l of createInterface({input:pub.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.publishersReady)readyResolve(x);if(x.nativePublisherStats)stats=x.nativePublisherStats;}catch{}}})();
  let pubDead=null;
- pub.once('exit',code=>{if(code!==0&&code!==null){pubDead=Error('Native publishers exited '+code);console.log('NATIVE_ROW_ERROR',String(pubDead));}readyReject(pubDead??Error('Native publishers exited '+code));});await ready;
+ pub.once('exit',code=>{if(code!==0&&code!==null){pubDead=Error('Native publishers exited '+code);console.log('NATIVE_ROW_ERROR',String(pubDead));try{receivers?.kill('SIGTERM');}catch{}}readyReject(pubDead??Error('Native publishers exited '+code));});await ready;
  browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
  for(let i=0;i<2;i++){const p=await browser.newPage();spots.push(p);p.on('console',m=>{if(m.text().startsWith('SPOT_'))console.log(m.text())});p.on('pageerror',e=>console.log('SPOT_PAGE_ERROR',String(e)));await p.goto(base);await p.waitForFunction(()=>typeof window.startSpot==='function');console.log('SPOT_JOIN',JSON.stringify(await p.evaluate(({room,i})=>window.startSpot({room,subject:i===0?'native-sample':'native-recorder'}),{room,i})));}
  const n=total-publishers-spots.length;let count=0,errors=0;let quality;
