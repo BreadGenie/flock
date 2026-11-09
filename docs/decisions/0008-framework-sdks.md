@@ -55,7 +55,7 @@ tiles through the layout extension or custom composition; no fabricated transpor
 or data interface is introduced ahead of the core contract. Processing, Shared
 Stage projection, recording, Suite identity/lobby/roles, scheduling/Calendar,
 Drive delivery, effects, E2EE enrollment and operator UI remain follow-ups.
-Device replacement currently closes the old publication before acquiring the
-new input; preservation on failed replacement, speaker selection, preview reuse
-and playback retry UX require the follow-up acceptance in the parity checklist.
+The bounded session batch adds recovery configuration/state, transactional input
+replacement and per-element playback retry. Speaker selection, preview reuse
+and broader qualification remain open; see `../small-meeting-session-evidence.md`.
 See ../../.scratch/phase-d/issues/01-meet-parity.md.

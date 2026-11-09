@@ -1,3 +1,4 @@
+import { AuthorizationError } from "@jetbridge/sdk-core";
 import { createApp, h, ref } from "vue";
 import {
   createMeetingPlugin,
@@ -6,7 +7,14 @@ import {
 } from "@jetbridge/vue";
 import { Meeting } from "@jetbridge/vue-ui";
 import "@jetbridge/vue-ui/style.css";
-const session = new MeetingSession();
+let activationIdentity: Readonly<{room:string;subject:string}>;
+async function freshGrant() {
+  const result = await fetch("/join-token", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
+  const grant = await result.json();
+  if (!result.ok) throw result.status === 403 ? new AuthorizationError("invalid_grant",grant.message) : new Error(grant.message);
+  return grant;
+}
+const session = new MeetingSession({iceTransportPolicy: new URLSearchParams(location.search).get("ice") === "relay" ? "relay" : "all", recovery:{freshGrant,recapture:true}});
 const app = createApp({
   setup() {
     const { snapshot } = useMeeting();
@@ -16,13 +24,8 @@ const app = createApp({
     async function join() {
       busy.value = true;
       try {
-        const result = await fetch("/join-token", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ room: room.value, subject: subject.value }),
-        });
-        const grant = await result.json();
-        if (!result.ok) throw new Error(grant.message);
+      activationIdentity = Object.freeze({room:room.value,subject:subject.value});
+      const grant = await freshGrant();
         await session.join(
           new URL("/signal", location.href.replace(/^http/, "ws")).href,
           grant,
@@ -59,7 +62,7 @@ const app = createApp({
           {
             id: "join",
             disabled:
-              busy.value || !["idle", "closed"].includes(snapshot.value.state),
+              busy.value || snapshot.value.recovery === "recovering" || !["idle", "closed"].includes(snapshot.value.state),
             onClick: join,
           },
           "Join",

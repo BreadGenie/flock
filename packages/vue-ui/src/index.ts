@@ -46,20 +46,20 @@ export const Track = defineComponent({
   props: { track: Object as PropType<MediaStreamTrack>, local: Boolean },
   setup(props) {
     const element = ref<HTMLMediaElement | null>(null);
-    useTrack(
+    const playback=useTrack(
       element,
       computed(() => props.track),
     );
     return () =>
       props.track
-        ? h("video", {
+        ? h("span", [h("video", {
             ref: element,
             autoplay: true,
             playsinline: true,
             muted: props.local,
             hidden: props.track.kind === "audio",
             "aria-label": props.track.kind === "audio" ? "Audio" : "Video",
-          })
+          }), playback.blocked.value ? h("button",{type:"button",onClick:playback.retry},"Enable playback") : null])
         : null;
   },
 });
@@ -143,7 +143,7 @@ export const Toolbar = defineComponent({
           {
             type: "button",
             disabled:
-              busy.value || ["idle", "closed"].includes(snapshot.value.state),
+              busy.value || (["idle", "closed"].includes(snapshot.value.state) && snapshot.value.recovery !== "recovering"),
             onClick: () => run(session.leave),
           },
           s.leave,
@@ -193,7 +193,7 @@ export const DeviceChooser = defineComponent({
                 "select",
                 {
                   "aria-label": s[source] + " device",
-                  value: "",
+                  value: snapshot.value.localTracks[source]?.getSettings().deviceId ?? "",
                   onChange: (e: Event) =>
                     run(() =>
                       session.selectDevice(
@@ -256,6 +256,8 @@ export const Meeting = defineComponent({
       );
       return h("section", { class: "jb-meeting" }, [
         h("output", { "aria-label": "Connection state" }, state.state),
+        h("output", {"aria-label":"Recovery state",role:"status"}, state.recovery ?? "inactive"),
+        h("output", {"aria-label":"Media health"}, state.mediaHealth.map(p=>p.state).join(", ")),
         h(Notice, { strings: props.strings }),
         slots.layout ? slots.layout({ tiles }) : tiles,
         h(Toolbar, { strings: props.strings }),

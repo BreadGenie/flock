@@ -12,6 +12,7 @@ import { MeetingSession, attachTrack } from "@jetbridge/sdk-core";
 export { MeetingSession } from "@jetbridge/sdk-core";
 export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@jetbridge/sdk-core";
 export type {
+  CallOptions,
   MeetingSnapshot,
   Participant,
   RemoteTrack,
@@ -46,12 +47,20 @@ export function useMeeting() {
   );
   return { session, snapshot };
 }
-export function useTrack(track: MediaStreamTrack | undefined) {
+/** Per-element playback state, independent of session media health. */
+export function usePlaybackTrack(track: MediaStreamTrack | undefined) {
   const ref = useRef<HTMLVideoElement>(null);
-  const { session } = useMeeting();
+  const attachment = useRef<ReturnType<typeof attachTrack> | undefined>(undefined);
+  const [blocked,setBlocked] = useState(false);
   useEffect(() => {
-    if (track && ref.current)
-      return attachTrack(ref.current, track, session.reportError);
-  }, [track, session]);
-  return ref;
+    setBlocked(false);
+    if (!track || !ref.current) return;
+    const owned = attachTrack(ref.current, track, () => {}, setBlocked);
+    attachment.current = owned;
+    return () => { owned(); if(attachment.current===owned)attachment.current=undefined; };
+  }, [track]);
+  return {ref,blocked,retry:()=>attachment.current?.retry()};
+}
+export function useTrack(track: MediaStreamTrack | undefined) {
+  return usePlaybackTrack(track).ref;
 }

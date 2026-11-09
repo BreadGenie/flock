@@ -1,4 +1,4 @@
-import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type State, type Source, type RemotePublication, type SharedStageState } from "./index.js";
+import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type CallOptions, type State, type Source, type RemotePublication, type SharedStageState } from "./index.js";
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
@@ -11,6 +11,8 @@ export interface RemoteTrack {
 }
 export interface MeetingSnapshot {
   readonly state: State;
+  readonly recovery?: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
+  readonly mediaHealth: Readonly<ReturnType<Call['mediaHealth']>>;
   readonly publications:readonly RemotePublication[];
   readonly participants: readonly Participant[];
   readonly localTracks: Readonly<Partial<Record<Source, MediaStreamTrack>>>;
@@ -23,11 +25,15 @@ export interface MeetingSnapshot {
 }
 export type SessionCall = Pick<
   Call,
+  | "onRecoveryChange"
+  | "onLocalTracks"
+  | "onMediaHealth"
   | "state"
   | "connect"
   | "join"
   | "leave"
   | "publish"
+  | "replaceInput"
   | "unpublish"
   | "onStateChange"
   | "onError"
@@ -47,6 +53,7 @@ export type SessionCall = Pick<
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
+    mediaHealth: Object.freeze([]),
     participants: Object.freeze([]),
     publications:Object.freeze([]),
     localTracks: Object.freeze({}),
@@ -56,12 +63,17 @@ export class MeetingSession {
   private listeners = new Set<() => void>();
   private busy = false;
   private activation = 0;
-  constructor(private readonly call: SessionCall = new Call()) {
+  private readonly call: SessionCall;
+  constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
+    const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
+    call.onRecoveryChange = recovery => this.update({recovery});
+    call.onLocalTracks = localTracks => this.update({localTracks});
+    call.onMediaHealth = mediaHealth => this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
     call.onStateChange = (state) =>
       this.update({
         state,
         ...(state === "closed"
-          ? { participants: [], publications:[],localTracks: {}, remoteTracks: [] }
+          ? { participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
           : {}),
       });
     call.onError = (error) => this.reportError(error);
@@ -102,7 +114,7 @@ export class MeetingSession {
         ...(patch.remoteTracks ?? this.snapshot.remoteTracks),
       ]),
       visibleCameraLimit: patch.visibleCameraLimit ?? this.snapshot.visibleCameraLimit,
-      sharedStage: patch.sharedStage ?? this.snapshot.sharedStage,
+      sharedStage: "sharedStage" in patch ? patch.sharedStage : this.snapshot.sharedStage,
     });
     this.listeners.forEach((fn) => fn());
   }
@@ -114,10 +126,11 @@ export class MeetingSession {
           : new JetbridgeError("unknown_error", String(error)),
     });
   private async action<T>(fn: () => Promise<T>) {
+    const activation=this.activation;
     try {
       return await fn();
     } catch (e) {
-      this.reportError(e);
+      if(activation===this.activation)this.reportError(e);
       throw e;
     }
   }
@@ -127,13 +140,13 @@ export class MeetingSession {
   get visibleCameraLimit(){return this.call.visibleCameraLimit ?? DEFAULT_VISIBLE_CAMERA_LIMIT;}
   async join(url: string, grant: Parameters<Call["join"]>[0]) {
     if (
-      this.busy ||
+      this.busy || this.snapshot.recovery === "recovering" ||
       (this.snapshot.state !== "idle" && this.snapshot.state !== "closed")
     )
       throw new JetbridgeError("invalid_state", "Leave before joining");
     this.busy = true;
     const activation = ++this.activation;
-    this.update({ error: undefined });
+    this.update({ error: undefined, recovery: undefined, sharedStage: undefined });
     try {
       await this.action(async () => {
         await this.call.connect(url);
@@ -145,6 +158,7 @@ export class MeetingSession {
           );
         }
         await this.call.join(grant);
+        if(activation!==this.activation)throw new JetbridgeError("activation_cancelled","Activation was cancelled");
         this.update({ visibleCameraLimit: this.visibleCameraLimit, sharedStage: this.call.sharedStage });
       });
     } finally {
@@ -160,7 +174,9 @@ export class MeetingSession {
         this.update({ localTracks: tracks });
         return;
       }
+      const activation=this.activation;
       const track = await this.call.publish(source, deviceId);
+      if(activation!==this.activation)throw new JetbridgeError("activation_cancelled","Capture was cancelled");
       track.addEventListener(
         "ended",
         () => {
@@ -178,14 +194,14 @@ export class MeetingSession {
     });
   }
   async selectDevice(source: "mic" | "camera", deviceId: string) {
-    await this.setSource(source, false);
-    await this.setSource(source, true, deviceId);
+    await this.action(() => this.call.replaceInput(source, deviceId));
   }
   async devices() {
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
     this.activation++;
+    this.update({recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());
@@ -196,14 +212,23 @@ export function attachTrack(
   element: HTMLMediaElement,
   track: MediaStreamTrack,
   onError: (error: unknown) => void,
+  onBlocked?: (blocked:boolean)=>void,
 ) {
   const stream = new MediaStream([track]);
-  element.srcObject = stream;
-  void element.play().catch(onError);
-  return () => {
-    if (element.srcObject === stream) {
-      element.pause();
-      element.srcObject = null;
-    }
+  let detached=false,attempt=0;
+  const current=()=>!detached && element.srcObject===stream;
+  const retry=async()=>{
+    if(!current() || track.readyState==='ended')return;
+    const id=++attempt;
+    try{await element.play();if(current()&&id===attempt)onBlocked?.(false);}
+    catch(error){if(current()&&id===attempt){onBlocked?.(true);onError(error);}}
   };
+  element.srcObject = stream;
+  onBlocked?.(false);
+  void retry();
+  const detach=()=>{
+    detached=true;++attempt;
+    if(element.srcObject===stream){element.pause();element.srcObject=null;}
+  };
+  return Object.assign(detach,{retry});
 }

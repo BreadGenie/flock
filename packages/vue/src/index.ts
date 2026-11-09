@@ -2,6 +2,7 @@ import {
   inject,
   provide,
   shallowRef,
+  ref,
   onMounted,
   onUnmounted,
   onScopeDispose,
@@ -14,6 +15,7 @@ import { MeetingSession, attachTrack } from "@jetbridge/sdk-core";
 export { MeetingSession } from "@jetbridge/sdk-core";
 export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@jetbridge/sdk-core";
 export type {
+  CallOptions,
   MeetingSnapshot,
   Participant,
   RemoteTrack,
@@ -53,19 +55,20 @@ export function useTrack(
   element: Ref<HTMLMediaElement | null>,
   track: Ref<MediaStreamTrack | undefined>,
 ) {
-  const { session } = useMeeting();
-  let detach: (() => void) | undefined;
+  const blocked=ref(false);
+  let detach: ReturnType<typeof attachTrack> | undefined;
   onMounted(() => {
     const stop = watch(
       [element, track],
       () => {
-        detach?.();
+        detach?.();detach=undefined;blocked.value=false;
         if (element.value && track.value)
-          detach = attachTrack(element.value, track.value, session.reportError);
+          detach = attachTrack(element.value, track.value, () => {}, value=>{blocked.value=value;});
       },
       { immediate: true },
     );
     onScopeDispose(stop);
   });
   onUnmounted(() => detach?.());
+  return {blocked,retry:()=>detach?.retry()};
 }
