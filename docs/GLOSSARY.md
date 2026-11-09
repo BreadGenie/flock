@@ -117,3 +117,9 @@ _Avoid_: Execution Assignment generation, Home Worker
 **Quarantine Receipt**:
 An operator-authorized, append-only acknowledgement that preserves an invalid usage checkpoint as explicitly unprovable, zero-charge evidence so delivery can continue.
 _Avoid_: Accepted usage, reconstructed usage
+
+**Site identity**:
+An operator-established stable installation UUID, independent of its current hostname.
+
+**Environment identity**:
+An explicit deployment identity within a site, separating production, staging and clones.
