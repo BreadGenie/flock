@@ -105,14 +105,16 @@ export class Call {
     this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
     return true;
   }
-  /** Resync at most once per 2 s: a join storm emits many summaries and each
-   * full snapshot costs a page walk, so trailing summaries share one sync. */
+  /** Quiescence-gated resync: summaries re-arm a 1 s quiet timer and the
+   * sync runs only after summaries stop arriving. A join storm would
+   * otherwise turn every viewer into a continuous page pump (each sync
+   * marks the roster dirty again). Recent deltas still apply eagerly, so
+   * the local set tracks the storm approximately and converges fully
+   * once it subsides. */
   private kickRosterSync(){
     if(this.rosterSync){this.rosterDirty=true;return;}
-    const wait=2000-(Date.now()-this.lastRosterSyncAt);
-    if(wait<=0){this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.onError?.(e));return;}
-    if(this.rosterSummaryTimer)return;
-    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.onError?.(e));},wait);
+    if(this.rosterSummaryTimer)clearTimeout(this.rosterSummaryTimer);
+    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.onError?.(e));},1000);
   }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
