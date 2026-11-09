@@ -23,5 +23,5 @@ export VIRTUAL_ENV="$repo/.dev/control-bench/env"
 "$VIRTUAL_ENV/bin/python" -m gunicorn --chdir "$repo/.dev/control-bench/sites" --workers 4 --bind 127.0.0.1:8020 --pid /work/run/control.pid jetbridge_control.api:application > /work/logs/control.log 2>&1 &
 # TURN stays private for this direct-UDP qualification; no TURN capacity inferred.
 secret=$(cat "$JETBRIDGE_DATA_DIR/turn-secret")
-"$repo/.dev/turn/bin/turnserver" --no-cli --no-tls --no-dtls --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 --listening-port=3478 --min-port=52000 --max-port=52999 --realm=jetbridge-scale --use-auth-secret --static-auth-secret="$secret" --log-file=stdout > /work/logs/turn.log 2>&1 &
+"$repo/.dev/turn/bin/turnserver" --no-tls --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 --listening-port=3478 --min-port=52000 --max-port=52999 --realm=jetbridge-scale --use-auth-secret --static-auth-secret="$secret" --log-file=stdout > /work/logs/turn.log 2>&1 &
 wait
