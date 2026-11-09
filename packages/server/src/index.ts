@@ -33,14 +33,20 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; peers: Set<Peer>; session: string; project: string };
+type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; peers: Set<Peer>; session: string; project: string; inflight:number };
 export async function start(
-  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number } = {},
+  options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number } = {},
 ) {
   // Programmatic test-only override; never read from deployment environment.
   const participantLimit = options.testParticipantLimit ?? 2;
   if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1004)
     throw new Error("testParticipantLimit must be an integer from 2 to 1004");
+  // Bounded per-room admission concurrency (test override or deployment env).
+  // 1 reproduces the legacy serialized lane; the default overlaps independent
+  // joins while the reservation cap still bounds the backlog.
+  const admissionConcurrency = options.testAdmissionConcurrency ?? Number(process.env.JETBRIDGE_ADMISSION_CONCURRENCY ?? 8);
+  if (!Number.isSafeInteger(admissionConcurrency) || admissionConcurrency < 1 || admissionConcurrency > 32)
+    throw new Error("admissionConcurrency must be an integer from 1 to 32");
   // Visible-camera budget per receiver; pins and recorder scoped demand sit on top.
   const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.JETBRIDGE_MAX_VISIBLE_CAMERAS ?? 16);
   if (!Number.isSafeInteger(maxVisibleCameras) || maxVisibleCameras < 1 || maxVisibleCameras > 49)
@@ -88,7 +94,15 @@ export async function start(
   };
   const notifyParticipants = (room:Room, p:Peer, removed=false) => {
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
-    for(const other of room.peers)send(other.ws,{event:"rosterDelta",data});
+    // One join fans out to every peer; encode once instead of per recipient.
+    // Bytes on the wire are identical to per-peer encoding.
+    const encoded=JSON.stringify({event:"rosterDelta",data});
+    for(const other of room.peers){
+      const ws=other.ws;
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();continue;}
+      ws.send(encoded);
+    }
   };
   const describePublication=(producer:mediasoup.types.Producer,owner:Peer)=>({id:producer.id,kind:producer.kind,source:producer.appData.source,connection:owner.grant.connection});
   const videoDefaults=(room:Room,peer:Peer)=>(()=>{const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;})();
@@ -146,7 +160,7 @@ export async function start(
     }
     for (const { transport } of peer.transports.values()) transport.close();
     reconcileAudio(room);reconcileVideo(room);
-    if (!room.peers.size && !preserve) {
+    if (!room.peers.size && !preserve && room.inflight===0) {
       clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
       for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
       rooms.delete(roomKey(peer.grant.project, peer.grant.room));
@@ -309,8 +323,48 @@ export async function start(
   });
   // HTTP startup errors are rejected by start(), including the forwarded ws error.
   wss.on("error",()=>{});
-  // Serialize room creation and join admission across sockets, not only per socket.
-  const admissions = new Map<string,Promise<void>>();
+  // Bounded per-room admission lanes: up to admissionConcurrency joins run their
+  // consume/placement/activation concurrently per room instead of one at a time.
+  // The reservation cap still bounds the backlog, overload stays a typed
+  // room_busy, and grant single-use plus the authority/lease rules live in the
+  // control app untouched. admissionConcurrency 1 is the legacy serialized lane.
+  const admissionLanes = new Map<string,{active:number;waiting:Array<()=>void>}>();
+  const laneEnter=(laneKey:string)=>new Promise<void>((resolve,reject)=>{
+    let lane=admissionLanes.get(laneKey);
+    if(!lane){lane={active:0,waiting:[]};admissionLanes.set(laneKey,lane);}
+    if(lane.active<admissionConcurrency){lane.active++;resolve();return;}
+    const timer=setTimeout(()=>{
+      const at=lane!.waiting.indexOf(wake);
+      if(at>=0)lane!.waiting.splice(at,1);
+      reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));
+    },750);
+    timer.unref?.();
+    const wake=()=>{clearTimeout(timer);lane!.active++;resolve();};
+    lane.waiting.push(wake);
+  });
+  const laneLeave=(laneKey:string)=>{
+    const lane=admissionLanes.get(laneKey);
+    if(!lane)return;
+    lane.active--;
+    const next=lane.waiting.shift();
+    if(next)next();
+    else if(lane.active<=0)admissionLanes.delete(laneKey);
+  };
+  const createRoom=(project:string,session:string):Room=>{
+    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioSlots:new Map(),roster:new Roster(),peers:new Set(),session,project,inflight:0};
+    fresh.audioTimer=setInterval(()=>reconcileAudio(fresh),200);fresh.audioTimer.unref();
+    return fresh;
+  };
+  // Tear down an empty room only when no join is mid-flight and this object is
+  // still the mapped one. Every check and mutation here is synchronous, so a
+  // concurrent join entry either sees the room first or creates a fresh one.
+  const teardownEmptyRoom=(laneKey:string,room:Room)=>{
+    if(room.peers.size===0&&room.inflight===0&&rooms.get(laneKey)===room){
+      clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();
+      for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
+      room.shards.clear();rooms.delete(laneKey);
+    }
+  };
   const reservations = new Map<string,number>();
   wss.on("connection", (ws) => {
     let peer: Peer | undefined, room: Room | undefined;
@@ -357,30 +411,26 @@ export async function start(
               reservations.set(admissionKey,reserved+1);
               let consumed:Grant|undefined;
               let home:Awaited<ReturnType<ExecutionPool["reserve"]>>|undefined;
-              let queueExpired=false;
-              let queueTimer:NodeJS.Timeout|undefined;
-              // Only a still-queued request can expire here. Once consumption
-              // starts, preserve its unambiguous commit/activation outcome.
-              const queueDeadline=new Promise<never>((_,reject)=>{
-                queueTimer=setTimeout(()=>{queueExpired=true;reject(new AuthError("room_busy","Admission queue wait exceeded budget; retry with jitter"));},750);
-              });
-              const join = (admissions.get(admissionKey)??Promise.resolve()).then(async () => {
-                clearTimeout(queueTimer);
-                if(queueExpired || ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
+              let key=admissionKey;
+              try{
+                // Only a still-queued request can expire here: the 750 ms budget
+                // covers the wait for a lane permit. Once consumption starts,
+                // the join runs to its unambiguous commit/activation outcome.
+                await laneEnter(admissionKey);
+                try{
+                  if(ws.readyState!==WebSocket.OPEN)throw new AuthError("room_busy","Queued admission expired; retry with jitter");
                 scaleTiming.queueMs=performance.now()-admissionStarted;
                 if(process.env.SCALE_TRACE==='1')console.log('SCALE_JOIN_QUEUE',JSON.stringify({waitMs:performance.now()-admissionStarted}));
                 const g = await store.call<Grant>("consume-grant", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, operation_id: randomUUID() }, timing=>{scaleTiming.consume=timing;});
                 consumed=g;
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
-                const key = roomKey(g.project, g.room);
-                room = rooms.get(key);
+                key = roomKey(g.project, g.room);
                 try{home=await pool.reserve(g.project,g.session);}catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
-                if(!room){
-                  room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioSlots:new Map(),audioTimer:undefined as any,roster:new Roster(),peers:new Set(),session:g.session,project:g.project};
-                  const currentRoom=room;
-                  currentRoom.audioTimer=setInterval(()=>reconcileAudio(currentRoom),200);currentRoom.audioTimer.unref();
-                  rooms.set(key,room);
-                }
+                // The read and the conditional insert share one synchronous
+                // section, so concurrent first joins converge on one room.
+                room=rooms.get(key);
+                if(!room){room=createRoom(g.project,g.session);rooms.set(key,room);}
+                room.inflight++;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
                   home.shard.observer.on('volumes',rows=>{currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());reconcileAudio(currentRoom);});
@@ -393,15 +443,12 @@ export async function start(
                 }
                 // cleanup may remove the empty router; allocate on the next fresh proof.
                 if (home.shard.router.closed) throw new AuthError("retry_required","Previous attachment retired; request fresh grant");
-                if (room.peers.size >= participantLimit) throw new AuthError("room_full","This slice supports two participants");
                 await store.call("activate", {project:g.project,connection:g.connection,generation:home.shard.generation},timing=>{scaleTiming.activate=timing;});
-                if (ws.readyState !== WebSocket.OPEN) {
-                  if (!room.peers.size) {
-                    clearInterval(room.audioTimer);room.publisherDemand.close();room.pipes.close();for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
-                    rooms.delete(key);
-                  }
-                  throw new Error("Socket closed");
-                }
+                if (ws.readyState !== WebSocket.OPEN) throw new Error("Socket closed");
+                // The limit check stays in the same synchronous section as the
+                // insertion below, so concurrent joins cannot over-admit past it.
+                // A rejected join releases its activation in the catch handler.
+                if (room.peers.size >= participantLimit) throw new AuthError("room_full","This slice supports two participants");
 
                 peer = {
                   shard:home.shard,releaseHome:home.release,
@@ -442,17 +489,17 @@ export async function start(
                   connection: g.connection,
                   protocol: 1,
                 };
-              });
-              const settled=join.catch(()=>{}).finally(()=>{
-                const count=(reservations.get(admissionKey)??1)-1;
-                if(count)reservations.set(admissionKey,count);else reservations.delete(admissionKey);
-                if(admissions.get(admissionKey)===settled)admissions.delete(admissionKey);
-              });
-              admissions.set(admissionKey,settled);
-              try {await Promise.race([join,queueDeadline]);} catch(e) {
+                }finally{
+                  laneLeave(admissionKey);
+                  if(room){room.inflight--;if(!peer)teardownEmptyRoom(key,room);}
+                }
+              }catch(e) {
                 if(!peer)home?.release();
                 if(consumed&&!peer) await store.call("release-connection",{project:consumed.project,connection:consumed.connection}).catch(err=>console.error("Connection release pending",err.code));
                 throw e;
+              }finally{
+                const count=(reservations.get(admissionKey)??1)-1;
+                if(count)reservations.set(admissionKey,count);else reservations.delete(admissionKey);
               }
             } else {
               if (!peer || !room || !room.peers.has(peer))
