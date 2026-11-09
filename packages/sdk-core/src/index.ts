@@ -119,27 +119,44 @@ export class Call {
     if(this.rosterSync)return this.rosterSync;
     const generation=this.generation;
     const work=(async()=>{
-      do {
+      let members=new Map<string,import("./session.js").Participant>();
+      let cursor=0,snapshotted=false;
+      // Bounded convergence: at most one full snapshot per sync, then
+      // delta-only catch-up. A join storm keeps marking the roster dirty;
+      // re-walking the whole snapshot every time would turn every viewer
+      // into an unbounded page pump. A fresh summary re-kicks if needed.
+      for(let round=0;round<6;round++){
         this.rosterDirty=false;
         this.lastRosterSyncAt=Date.now();
-        const members=new Map<string,import("./session.js").Participant>();
-        let next:string|null=null,cursor=0;
-        do {
-          const page:any=await this.request("rosterSnapshot",next?{next}:{});
-          for(const p of page.items)members.set(p.connection,p);
-          next=page.next;cursor=page.cursor;
-        }while(next);
-        let more:boolean;
-        do {
-          const page:any=await this.request("rosterDeltas",{cursor});
-          for(const d of page.items)if(d.removed)members.delete(d.removed);else members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
-          cursor=page.cursor;more=page.more;
-        }while(more);
+        try{
+          if(cursor===0||!snapshotted){
+            members=new Map<string,import("./session.js").Participant>();
+            let next:string|null=null;
+            do {
+              const page:any=await this.request("rosterSnapshot",next?{next}:{});
+              for(const p of page.items)members.set(p.connection,p);
+              next=page.next;cursor=page.cursor;
+            }while(next);
+            snapshotted=true;
+          }
+          let more:boolean,guard=0;
+          do {
+            const page:any=await this.request("rosterDeltas",{cursor});
+            for(const d of page.items)if(d.removed)members.delete(d.removed);else members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
+            cursor=page.cursor;more=page.more;guard++;
+          }while(more&&guard<8);
+        }catch(e){
+          // A cursor gap means the snapshot is stale: take a fresh one next round.
+          if((e as any)?.code==='roster_reset'){cursor=0;snapshotted=false;continue;}
+          throw e;
+        }
         if(generation!==this.generation)return;
         this.rosterMembers=members;this.rosterCursor=cursor;this.rosterCount=members.size;
         this.onParticipants?.([...members.values()]);
         this.onParticipantDelta?.({cursor,reset:true});
-      }while(this.rosterDirty);
+        // Converged for now: a fresh summary re-kicks if the room moved on.
+        return;
+      }
     })();
     this.rosterSync=work;
     void work.finally(()=>{if(this.rosterSync===work)this.rosterSync=undefined;}).catch(()=>{});
