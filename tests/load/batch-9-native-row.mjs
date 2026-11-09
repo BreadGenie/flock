@@ -9,7 +9,7 @@ const input=JSON.parse(readFileSync('.dev/scale-batch-9/inputs.json','utf8'));le
 const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject});
 try{
  console.log('NATIVE_ROW',JSON.stringify({total,publishers,room,input,at:Date.now()}));
- pub=spawn('.dev/scale-batch-9/publishers',['-url',direct,'-room',room,'-n',String(publishers),'-hold','30m',...Object.entries(input).flatMap(([k,v])=>['-'+k,v])],{stdio:['pipe','pipe','inherit'],env:{...process.env,GOGC:'50',GOMEMLIMIT:'1GiB'}});
+ pub=spawn('.dev/scale-batch-6/publishers',['-url',direct,'-room',room,'-n',String(publishers),'-hold','30m',...Object.entries(input).flatMap(([k,v])=>['-'+k,v])],{stdio:['pipe','pipe','inherit'],env:{...process.env,GOGC:'50',GOMEMLIMIT:'1GiB'}});
  const pubReader=(async()=>{for await(const l of createInterface({input:pub.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.publishersReady)readyResolve(x);if(x.nativePublisherStats)stats=x.nativePublisherStats;}catch{}}})();
  pub.once('exit',code=>readyReject(Error('Native publishers exited '+code)));await ready;
  browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
