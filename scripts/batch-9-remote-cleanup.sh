@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exact objects from this batch's initially empty Docker inventory; no prune.
 set -euo pipefail
-work=/tmp/jetbridge-batch9.v7L90f
+work=/tmp/jetbridge-batch9.lzSnG5
 hostname
 date -u +%FT%TZ
 [[ "$(readlink -f -- "$work")" == "$work" && -f "$work/throughput" && -d "$work/repo" ]]
