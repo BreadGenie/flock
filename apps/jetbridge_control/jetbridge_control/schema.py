@@ -16,6 +16,7 @@ def after_migrate():
 
     # Metering history is append-only: hot lookups must remain scoped as it grows.
     for doctype, fields in [
+        ('Session', ['project', 'room', 'incarnation']),
         ('Usage Ledger Entry', ['project', 'session']),
         ('Usage Ledger Entry', ['project', 'connection', 'leg_type', 'disposition', 'window_end']),
         ('Usage Revision', ['project', 'period', 'sealed']),

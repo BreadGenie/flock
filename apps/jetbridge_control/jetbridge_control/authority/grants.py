@@ -7,7 +7,8 @@ import time
 import uuid
 import frappe
 from frappe.utils import now_datetime, get_datetime
-from jetbridge_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock_room
+from jetbridge_control.authority import sessions
+from jetbridge_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock_room, lock_session
 
 
 def name(value):
@@ -35,6 +36,8 @@ def issue(project, b):
     endpoint = name(b.get('endpoint', subject))
     if b.get('project', project) != project:
         raise ControlError('scope_mismatch')
+    if 'incarnation' in b and (type(b['incarnation']) is not int or not 1 <= b['incarnation'] <= sessions.MAX_INCARNATION):
+        raise ControlError('invalid_request')
     ttl = b.get('ttl', 300)
     if type(ttl) is not int or not 1 <= ttl <= 300:
         raise ControlError('invalid_request')
@@ -43,28 +46,29 @@ def issue(project, b):
         raise ControlError('invalid_actions')
     def apply():
         allowed(project, room, subject)
-        rid = digest([project, room])
-        if not frappe.db.exists('Room', rid):
-            try:
-                insert('Room', rid, project=project, room_id=room, resource_version=0, status='open')
-            except frappe.DuplicateEntryError:
-                pass
-        sid = digest([project, room, 1])
-        if not frappe.db.exists('Session', sid):
-            try:
-                insert('Session', sid, project=project, room=rid, session_id=rid, incarnation=1, status='active', resource_version=0)
-            except frappe.DuplicateEntryError:
-                pass
+        sessions.room_lock(project, room, create=True)
+        selected = sessions.current(project, room)
+        if selected is None:
+            # Versioned legacy compatibility: unbound issuance may create only
+            # the original incarnation. Later calls require explicit selection.
+            selected = sessions.create(project, room)
+        if 'incarnation' in b and b['incarnation'] != selected['incarnation']: raise ControlError('scope_mismatch')
+        if b.get('session') is None:
+            if selected['incarnation'] != 1: raise ControlError('session_required')
+        elif b['session'] != selected['session'] or b.get('incarnation', selected['incarnation']) != selected['incarnation']:
+            raise ControlError('scope_mismatch')
+        if selected['status'] != 'active': raise ControlError('session_ended')
+        sid = selected['session']
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
         claims = dict(v=1, iss='jetbridge-local', aud='jetbridge-participant', project=project, room=room,
                       subject=subject, endpoint=endpoint, actions=actions, session=sid,
-                      incarnation=1, connection=connection, jti=jti, exp=int(time.time())+ttl)
+                      incarnation=selected['incarnation'], connection=connection, jti=jti, exp=int(time.time())+ttl)
         insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
-        return dict(token=token, project=project, room=room, protocol=1)
+        return dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1)
     operation_id = b.get('operation_id', str(uuid.uuid4()))
     expected = b.get('expected_resource_version')
     if expected is None:
@@ -78,8 +82,10 @@ def consume(b):
     gid = frappe.db.get_value('Grant', {'token_hash':hashlib.sha256(token.encode()).hexdigest()}, 'name')
     if not gid:
         raise ControlError('invalid_grant')
+    sessions.room_lock(b.get('project'), b.get('room'))
+    lock_session(frappe.db.get_value('Grant', gid, 'session'))
     # The Grant row lock — not the project row — serializes same-grant
-    # consumption. Different grants proceed concurrently.
+    # consumption. Different rooms proceed concurrently.
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
     grant = frappe._dict(rows[0])
     claims = json.loads(grant.claims)
@@ -89,6 +95,7 @@ def consume(b):
         raise ControlError('unsupported_protocol')
     def apply():
         allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
         if claims['exp'] <= time.time():
             raise ControlError('grant_expired')
         if grant.consumed_at:
@@ -107,8 +114,9 @@ def consume(b):
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='intended', expires_at=grant.expires_at)
-        # Narrow the ban race to the commit instant; activation still fences.
+        # Recheck policy before returning the transaction outcome.
         allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
         return claims
     return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply)
 
@@ -117,8 +125,8 @@ def admit(b):
 
     The gateway reserves placement first, then admits with that placement's
     execution generation in one transaction and one HTTP round trip. Grant
-    single-use rides the Grant row lock; ban fencing rides the Room row lock
-    shared with moderate(); idempotency and outbox atomicity ride
+    single-use rides the Grant row lock; lifecycle/ban fencing rides the Room
+    lock shared with ensure/end/moderate; idempotency and outbox atomicity ride
     execute_fast; metering and quarantine stores are untouched.
     """
     token = b.get('token')
@@ -128,8 +136,10 @@ def admit(b):
     gid = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, 'name')
     if not gid:
         raise ControlError('invalid_grant')
+    sessions.room_lock(b.get('project'), b.get('room'))
+    lock_session(frappe.db.get_value('Grant', gid, 'session'))
     # The Grant row lock — not the project row — serializes same-grant
-    # admission. Different grants proceed concurrently.
+    # admission. Different rooms proceed concurrently.
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
     grant = frappe._dict(rows[0])
     claims = json.loads(grant.claims)
@@ -138,16 +148,15 @@ def admit(b):
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
     def fence():
-        # Ban fencing shares the Room row lock with moderate(): a ban that
-        # commits first rejects here, one that commits after revokes the new
-        # intent. The fence runs after the idempotency rows are inserted, so
-        # the hold covers only this recheck plus commit — not the whole
-        # transaction — and same-room admits do not serialize on it.
+        # The Room lock was acquired before Session/Grant and remains held
+        # through commit. Repeat the policy check at the operation fence.
         if lock_room(grant.project, claims['room']) is None:
             raise ControlError('not_found')
         allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
     def apply():
         allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
         if claims['exp'] <= time.time():
             raise ControlError('grant_expired')
         if grant.consumed_at:
@@ -155,8 +164,8 @@ def admit(b):
         # Placement reserves before admitting, so the execution assignment
         # must already exist and be live.
         assignment = frappe.db.get_value('Execution Assignment',
-            digest([grant.project, grant.session, generation]), ['lease_expires_at'], as_dict=True)
-        if (not assignment or get_datetime(assignment.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None)):
+            digest([grant.project, grant.session, generation]), ['lease_expires_at','status'], as_dict=True)
+        if (not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None)):
             raise ControlError('authority_expired')
         frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
         insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,

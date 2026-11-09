@@ -54,7 +54,7 @@ action("join", async () => {
   if (!res.ok) throw new Error(grant.message);
   const config = await (await fetch("/config")).json();
   await call.connect(new URL(config.signaling, location.href.replace(/^http/, "ws")).href);
-  await call.join({ token: grant.token, project: grant.project, room });
+  await call.join(grant);
 });
 action("camera", async () => {
   const track = await call.publishCamera();

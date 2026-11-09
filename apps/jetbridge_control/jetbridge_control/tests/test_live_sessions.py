@@ -1,0 +1,164 @@
+"""Lifecycle contract exercised against the installed MariaDB, not a fake store."""
+import uuid
+import pytest
+import frappe
+from .test_join_concurrency import connect, run_concurrent, storm_room
+from jetbridge_control.authority import sessions
+from jetbridge_control.authority.grants import issue, consume
+from jetbridge_control.authority.enforcement import lease, retire, moderate
+from jetbridge_control.authority.operations import ControlError
+
+
+def test_concurrent_ensure_and_retained_receipt(storm_room):
+    p, r = storm_room
+    request = dict(room=r, operation_id='ensure')
+    results = run_concurrent([lambda: sessions.ensure(p, request) for _ in range(4)])
+    assert all(s == 'ok' for s, _ in results), results
+    assert all(v == results[0][1] for _, v in results)
+    connect()
+    try:
+        first = results[0][1]
+        assert sessions.ensure(p, dict(room=r, operation_id='other')) == first
+        with pytest.raises(ControlError, match='operation_conflict'):
+            sessions.ensure(p, dict(room='different', operation_id='ensure'))
+        sessions.end(p, dict(room=r, session=first['session'], operation_id='end'))
+        second = sessions.ensure(p, dict(room=r, operation_id='next'))
+        assert second['incarnation'] == 2
+        assert second['session'] != first['session']
+        assert sessions.ensure(p, request) == first  # lost/reordered reply is historical
+        assert sessions.get(p, dict(room=r)) == second
+    finally:
+        frappe.db.rollback(); frappe.destroy()
+
+
+def test_end_waits_for_owner_proof_and_fences_old_authority(storm_room):
+    p, r = storm_room
+    connect()
+    try:
+        first = sessions.ensure(p, dict(room=r, operation_id='ensure'))
+        grant = issue(p, dict(room=r, subject='alice', session=first['session']))
+        owner = dict(project=p, session=first['session'], generation='owner', node_id='n', worker_id='w')
+        lease(owner)
+        end = dict(room=r, session=first['session'], operation_id='end')
+        assert sessions.end(p, end)['status'] == 'ending'
+        with pytest.raises(ControlError, match='session_ending'):
+            sessions.ensure(p, dict(room=r, operation_id='too-soon'))
+        with pytest.raises(ControlError, match='session_ended'):
+            lease(owner)
+        retire(owner)  # trusted native router-close barrier, not moderation acceptance
+        second = sessions.ensure(p, dict(room=r, operation_id='next'))
+        assert second['incarnation'] == 2
+        for action in [lambda: consume(dict(token=grant['token'], project=p, room=r, protocol=1)),
+                       lambda: issue(p, dict(room=r, subject='alice', session=first['session'])),
+                       lambda: lease(owner)]:
+            with pytest.raises(ControlError, match='session_ended|project/room'):
+                action()
+        assert sessions.end(p, end)['session'] == first['session']
+        assert sessions.get(p, dict(room=r)) == second
+        moderate(p, dict(kind='ban_subject', room=r, subject='alice', operation_id='ban'))
+        sessions.end(p, dict(room=r, session=second['session'], operation_id='end2'))
+        sessions.ensure(p, dict(room=r, operation_id='third'))
+        with pytest.raises(ControlError, match='subject_banned'):
+            issue(p, dict(room=r, subject='alice'))
+    finally:
+        frappe.db.rollback(); frappe.destroy()
+
+@pytest.mark.parametrize('action', ['admit', 'renew', 'ban'])
+def test_end_races_authority_without_resurrection(storm_room, action):
+    from jetbridge_control.authority.grants import admit
+    from jetbridge_control.authority.enforcement import activate
+    p, r = storm_room
+    connect()
+    first = sessions.ensure(p, dict(room=r, operation_id='ensure'))
+    grant = issue(p, dict(room=r, subject='alice'))
+    owner = dict(project=p, session=first['session'], generation='owner', node_id='n', worker_id='w')
+    lease(owner)
+    old = None
+    if action == 'renew':
+        old = consume(dict(token=grant['token'], project=p, room=r, protocol=1))
+        activate(dict(project=p, connection=old['connection'], generation='owner'))
+        grant = issue(p, dict(room=r, subject='alice'))
+    frappe.db.commit(); frappe.destroy()
+    def authority():
+        if action == 'ban':
+            return moderate(p, dict(kind='ban_subject', room=r, subject='alice', operation_id='ban'))
+        if action == 'renew':
+            return consume(dict(token=grant['token'], project=p, room=r, protocol=1, renew_connection=old['connection']))
+        return admit(dict(token=grant['token'], project=p, room=r, protocol=1, generation='owner'))
+    results = run_concurrent([
+        lambda: sessions.end(p, dict(room=r, session=first['session'], operation_id='end')),
+        authority])
+    assert results[0][0] == 'ok', results
+    if results[1][0] == 'error': assert isinstance(results[1][1], ControlError), results
+    connect()
+    try:
+        retire(owner)
+        second = sessions.ensure(p, dict(room=r, operation_id='next'))
+        assert second['incarnation'] == 2
+        with pytest.raises(ControlError, match='session_ended'):
+            lease(owner)
+        if action == 'ban':
+            with pytest.raises(ControlError, match='subject_banned'):
+                issue(p, dict(room=r, subject='alice', session=second['session']))
+    finally:
+        frappe.db.rollback(); frappe.destroy()
+
+def test_legacy_adoption_expiry_margin_and_meter_scope(storm_room):
+    from datetime import datetime, timezone
+    import time
+    from jetbridge_control.authority.enforcement import activate
+    from jetbridge_control.metering import ledger
+    from jetbridge_control.authority.operations import digest
+    p, r = storm_room
+    connect()
+    try:
+        legacy = issue(p, dict(room=r, subject='alice'))
+        first = sessions.ensure(p, dict(room=r, operation_id='adopt'))
+        assert first['session'] == legacy['session'] and first['incarnation'] == 1
+        def attach(grant, generation):
+            c = consume(dict(token=grant['token'], project=p, room=r, protocol=1))
+            lease(dict(project=p, session=c['session'], generation=generation, node_id='n', worker_id='w'))
+            activate(dict(project=p, connection=c['connection'], generation=generation))
+            stamp = str(datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0))
+            return dict(project=p, connection=c['connection'], execution_generation=generation,
+                        source_id='transport', boot_id='boot', leg_type='direct', sequence='1',
+                        cumulative='100', window_start=stamp, window_end=stamp)
+        old_sample = attach(legacy, 'owner')
+        ledger.accept(old_sample)
+        sessions.end(p, dict(room=r, session=first['session'], operation_id='end'))
+        assignment = digest([p, first['session'], 'owner'])
+        # Expiry without the existing skew margin is insufficient.
+        frappe.db.set_value('Execution Assignment', assignment, 'lease_expires_at',
+                            datetime.fromtimestamp(time.time()-1, timezone.utc).replace(tzinfo=None))
+        with pytest.raises(ControlError, match='session_ending'):
+            sessions.ensure(p, dict(room=r, operation_id='early'))
+        frappe.db.set_value('Execution Assignment', assignment, 'lease_expires_at', '2000-01-01 00:00:00')
+        second = sessions.ensure(p, dict(room=r, operation_id='next'))
+        fresh = issue(p, dict(room=r, subject='alice', session=second['session'], incarnation=2))
+        new_sample = attach(fresh, 'owner2')
+        ledger.accept({**new_sample, 'cumulative':'250'})
+        # Late evidence stays attributed to the old session; it cannot pollute the new one.
+        ledger.accept({**old_sample, 'sequence':'2', 'cumulative':'150'})
+        assert ledger.evidence(dict(project=p, session=first['session']))['direct'] == '150'
+        assert ledger.evidence(dict(project=p, session=second['session']))['direct'] == '250'
+        with pytest.raises(ControlError, match='session_required'):
+            issue(p, dict(room=r, subject='bob'))
+    finally:
+        frappe.db.rollback(); frappe.destroy()
+
+def test_pending_delivery_selects_live_incarnation_before_batch_limit(storm_room):
+    from jetbridge_control.authority.enforcement import pending
+    p, r = storm_room
+    connect()
+    try:
+        first = sessions.ensure(p, dict(room=r, operation_id='ensure'))
+        # Historical commands must not starve the selected session's delivery.
+        for i in range(101):
+            moderate(p, dict(kind='spotlight', room=r, subject=None, operation_id='old%d' % i))
+        sessions.end(p, dict(room=r, session=first['session'], operation_id='end'))
+        second = sessions.ensure(p, dict(room=r, operation_id='next'))
+        moderate(p, dict(kind='spotlight', room=r, session=second['session'], subject=None, operation_id='new'))
+        rows = pending(dict(sessions=[dict(project=p, room=r, session=second['session'])]))
+        assert len(rows) == 1 and rows[0]['payload']['session'] == second['session']
+    finally:
+        frappe.db.rollback(); frappe.destroy()

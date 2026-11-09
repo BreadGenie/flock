@@ -13,7 +13,7 @@ A persistent conversation identity and its policy, independent of whether a call
 _Avoid_: Media session
 
 **Media Session**:
-One active incarnation of media activity within a room.
+One distinct incarnation of media activity within a Room, retaining its identity after it ends. A Room can have successive Media Sessions.
 _Avoid_: Room, participant connection
 
 **Subject**:

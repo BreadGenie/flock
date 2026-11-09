@@ -6,8 +6,9 @@ import time
 from datetime import datetime, timezone
 import frappe
 from frappe.utils import get_datetime, now_datetime
-from .operations import ControlError, execute, digest, insert, lock_room, lock_session
+from .operations import ControlError, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
+from . import sessions
 
 def moderate(project, b):
     kind = b.get('kind')
@@ -21,23 +22,27 @@ def moderate(project, b):
     def apply():
         rid = digest([project,room])
         # Order against concurrent activations of this room; unrelated rooms
-        # only share the project lock above, as before.
+        # share no project lock unless explicit version comparison was requested.
         if lock_room(project, room) is None: raise ControlError('not_found')
+        selected = sessions.current(project, room)
+        session = selected['session'] if selected else None
+        if b.get('session') is not None and b['session'] != session: raise ControlError('scope_mismatch')
+        if kind in ('remove_participant','spotlight') and selected and selected['incarnation'] > 1 and b.get('session') is None:
+            raise ControlError('session_required')
         if kind == 'spotlight':
             if subject is not None:
-                session = digest([project,room,1])
                 held = frappe.db.get_value('Connection Intent',
                     {'project': project, 'session': session, 'subject': subject,
                      'status': ['in', ['intended','active']]}, 'name')
                 if not held: raise ControlError('not_found')
             frappe.db.set_value('Room',rid,'spotlight_subject',subject)
-            return dict(accepted=True,project=project,room=room,subject=subject,reason=kind,connections=[],assignments={},unassigned=[])
+            return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=[],assignments={},unassigned=[])
         if kind == 'end_room':
             frappe.db.set_value('Room',rid,'status','ended')
+            if selected and selected['status'] == 'active': frappe.db.set_value('Session',session,'status','ending')
         if kind == 'ban_subject':
             bans = json.loads(frappe.db.get_value('Room',rid,'banned_subjects') or '[]')
             frappe.db.set_value('Room',rid,'banned_subjects',json.dumps(sorted(set(bans+[subject]))))
-        session = digest([project,room,1])
         filters = dict(project=project,session=session,status=['in',['intended','active']])
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
@@ -48,7 +53,9 @@ def moderate(project, b):
             generation = frappe.db.get_value('Connection Intent',cid,'generation')
             if generation: assignments.setdefault(generation,[]).append(cid)
             else: unassigned.append(cid)
-        return dict(accepted=True,project=project,room=room,subject=subject,reason=kind,connections=connections,assignments=assignments,unassigned=unassigned)
+        return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=connections,assignments=assignments,unassigned=unassigned)
+    if b.get('expected_resource_version') is None:
+        return execute_fast(project,b['operation_id'],dict(kind=kind,payload=b),apply)
     return execute(project,b['operation_id'],dict(kind=kind,payload=b),b.get('expected_resource_version'),apply)
 
 def lease(b):
@@ -59,6 +66,10 @@ def lease(b):
     cohort=name(b.get('cohort_id')) if protocol==2 else ''
     # Per-session serialization (decision 0007): concurrent leases for
     # different rooms proceed together; takeover of one session stays atomic.
+    session_room = frappe.db.get_value('Session', session, 'room')
+    room_id = frappe.db.get_value('Room', session_room, 'room_id') if session_room else None
+    sessions.room_lock(project, room_id)
+    sessions.require_active(project, room_id, session)
     lock_session(session)
     if frappe.db.get_value('Session',session,'project') != project: raise ControlError('scope_mismatch')
     row = frappe.get_doc('Session', session)
@@ -92,14 +103,17 @@ def lease(b):
     return dict(expires_at=now+60,generation=generation,shard_id=shard,cohort_id=cohort,execution_protocol=protocol)
 
 def activate(b):
-    # Same-connection activation serializes on the Intent row; ban fencing
-    # rides the Room row lock shared with moderate(). No project-wide wait.
+    # Room/Session first, then Intent, matching lifecycle and moderation.
+    # No project-wide wait.
+    identity = frappe.db.get_value('Connection Intent', b['connection'], ['session','project'], as_dict=True)
+    if not identity or identity.project != b['project']: raise ControlError('scope_mismatch')
+    rid = frappe.db.get_value('Session', identity.session, 'room')
+    room_id = frappe.db.get_value('Room', rid, 'room_id')
+    sessions.room_lock(b['project'], room_id)
+    sessions.require_active(b['project'], room_id, identity.session)
     row=frappe.get_doc('Connection Intent',b['connection'],for_update=True)
-    session_room=frappe.db.get_value('Session',row.session,'room')
-    if session_room:
-        frappe.db.sql('select name from `tabRoom` where name=%s for update',session_room)
-    assignment=frappe.db.get_value('Execution Assignment',digest([b['project'],row.session,b['generation']]),['lease_expires_at'],as_dict=True)
-    if row.project!=b['project'] or row.status!='intended' or get_datetime(row.expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None) or not assignment or get_datetime(assignment.lease_expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('authority_expired')
+    assignment=frappe.db.get_value('Execution Assignment',digest([b['project'],row.session,b['generation']]),['lease_expires_at','status'],as_dict=True)
+    if row.project!=b['project'] or row.status!='intended' or get_datetime(row.expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None) or not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('authority_expired')
     grant=json.loads(frappe.db.get_value('Grant',row.grant,'claims'))
     allowed(row.project,grant['room'],row.subject)
     frappe.db.set_value('Connection Intent',row.name,dict(status='active',generation=b['generation']))
@@ -107,7 +121,23 @@ def activate(b):
 
 def pending(b):
     # Reads do not mark delivered: a lost response/crash redelivers the same row.
-    rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',['remove_participant','ban_subject','end_room','spotlight']]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
+    if 'sessions' in b:
+        selected = b['sessions']
+        if not isinstance(selected, list) or len(selected)>1024: raise ControlError('invalid_request')
+        if not selected: return []
+        clauses, values = [], []
+        for row in selected:
+            if row['session'] == digest([row['project'], row['room'], 1]):
+                clauses.append("(project=%s and (JSON_VALUE(payload,'$.session')=%s or (JSON_VALUE(payload,'$.session') is null and JSON_VALUE(payload,'$.room')=%s)))")
+                values.extend([row['project'], row['session'], row['room']])
+            else:
+                clauses.append("(project=%s and JSON_VALUE(payload,'$.session')=%s)")
+                values.extend([row['project'], row['session']])
+        rows=frappe.db.sql("""select name,payload from `tabOutbox` where delivered_at is null
+            and topic in ('remove_participant','ban_subject','end_room','end_session','spotlight')
+            and ("""+' or '.join(clauses)+") order by creation asc limit 100", values, as_dict=True)
+    else:
+        rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',['remove_participant','ban_subject','end_room','end_session','spotlight']]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
     return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
 
 def receipt(b):

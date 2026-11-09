@@ -5,7 +5,7 @@ import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -97,11 +97,6 @@ export async function start(
   }});
   }catch(error){await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
-  // Session identity mirrors the control app's digest([project, room, 1]);
-  // room names are ASCII-constrained so canonical JSON matches byte for byte.
-  // Placement reserves on this identity before the single admit transaction
-  // consumes the proof, so the admitted generation's assignment is already live.
-  const sessionId = (p: string, r: string) => createHash("sha256").update(JSON.stringify([p, r, 1])).digest("hex");
   const send = (ws: WebSocket, message: unknown) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     const encoded=JSON.stringify(message);
@@ -319,7 +314,7 @@ export async function start(
         }
       }
       for(const room of renewedRooms)await refreshOrigins(room);
-      const rows=await store.call<any[]>('pending',{});
+      const rows=await store.call<any[]>('pending',{sessions:[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session}))});
       for(const row of rows){
         if(row.payload.reason==='spotlight'){
           // Moderator spotlight overrides the automatic speaker spotlight in
@@ -327,14 +322,14 @@ export async function start(
           // ordinary moderation outbox; an unknown generation still retires
           // the row because a spotlight carries no per-assignment barrier.
           const room=rooms.get(roomKey(row.payload.project,row.payload.room));
-          if(!room)continue;
+          if(!room || (row.payload.session && row.payload.session!==room.session))continue;
           room.spotlightSubject=row.payload.subject??null;
           recomputeStage(room);
           await store.call('receipt',{id:row.id,project:row.payload.project,generation:[...room.shards][0]?.generation??'stage'});
           continue;
         }
         const room=rooms.get(roomKey(row.payload.project,row.payload.room));
-        if(!room)continue;
+        if(!room || (row.payload.session && row.payload.session!==room.session))continue;
         for(const shard of [...room.shards]){
           const assigned=row.payload.assignments?.[shard.generation]??(row.payload.assignments?undefined:row.payload.connections);
           if(!assigned)continue;
@@ -372,6 +367,13 @@ export async function start(
         const b = JSON.parse(body);
         const result = await store.call("issue-grant", { backend_authorization: req.headers.authorization, request: b });
         res.end(JSON.stringify(result));
+        return;
+      }
+      if (req.method === "POST" && ['/v1/sessions/ensure','/v1/sessions/get','/v1/sessions/end'].includes(url.pathname)) {
+        let body = '';
+        for await (const chunk of req) {body += chunk;if(body.length>8192)throw new AuthError('invalid_request','Body too large');}
+        const method=url.pathname.split('/').at(-1)+'-session';
+        res.end(JSON.stringify(await store.call(method,{backend_authorization:req.headers.authorization,request:JSON.parse(body)})));
         return;
       }
       if (req.method === "POST" && url.pathname === "/v1/moderation") {
@@ -508,6 +510,7 @@ export async function start(
               if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
               let admitted:Grant|undefined;
+              let inflightRoom:Room|undefined;
               let home:Awaited<ReturnType<ExecutionPool["reserve"]>>|undefined;
               let key=admissionKey;
               try{
@@ -522,7 +525,14 @@ export async function start(
                 // Placement reserves before the single admit transaction: the
                 // proof is consumed only after a live execution assignment exists.
                 // A reserve failure leaves the grant untouched and reusable.
-                try{home=await pool.reserve(b.project,sessionId(b.project,b.room));}catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
+                try{
+                  const selected=await store.call<{session:string}>('inspect-grant',b);
+                  const mapped=rooms.get(admissionKey);
+                  // A stopped native owner may still have signaling cleanup in
+                  // flight. Retry before consuming this successor's grant.
+                  if(mapped && mapped.session!==selected.session)throw new AuthError('room_busy','Prior call cleanup is still in progress');
+                  home=await pool.reserve(b.project,selected.session);
+                }catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
                 // One control transaction consumes the grant and activates the
                 // intent (single use, ban fencing, idempotency, outbox atomicity).
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
@@ -532,8 +542,9 @@ export async function start(
                 // The read and the conditional insert share one synchronous
                 // section, so concurrent first joins converge on one room.
                 room=rooms.get(key);
+                if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
                 if(!room){room=createRoom(g.project,g.session);rooms.set(key,room);}
-                room.inflight++;
+                room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
                   // Volume reports only feed the level history; selection and the
@@ -587,6 +598,7 @@ export async function start(
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
                 result = {
+                  session:g.session,incarnation:g.incarnation,
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
@@ -609,7 +621,7 @@ export async function start(
                 };
                 }finally{
                   laneLeave(admissionKey);
-                  if(room){room.inflight--;if(!peer)teardownEmptyRoom(key,room);}
+                  if(inflightRoom){inflightRoom.inflight--;if(!peer)teardownEmptyRoom(key,inflightRoom);}
                 }
               }catch(e) {
                 if(!peer)home?.release();
