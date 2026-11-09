@@ -32,7 +32,7 @@ try{
    }
   }
  }
- receivers=spawn('.dev/scale-batch-2/receivers',['-url',direct,'-room',room,'-n',String(n),'-burst',process.env.BURST??'5','-hold',process.env.HOLD??'30s','-camera-layer','0','-stage-follow','-pin-extra'],{stdio:['ignore','pipe','inherit'],env:{...process.env,GOGC:'25',GOMEMLIMIT:'16GiB'}});
+ receivers=spawn('.dev/scale-batch-2/receivers',['-url',direct,'-room',room,'-n',String(n),'-burst',process.env.BURST??'5','-hold',process.env.HOLD??'30s','-camera-layer','0',...(process.env.STAGE_FOLLOW==='0'?['-visible-offset','7']:['-stage-follow']),'-pin-extra'],{stdio:['ignore','pipe','inherit'],env:{...process.env,GOGC:'25',GOMEMLIMIT:'16GiB'}});
  const result=new Promise(r=>receivers.once('exit',r));
  for await(const l of createInterface({input:receivers.stdout})){console.log(l);try{const x=JSON.parse(l);if(x.timings)count++;if(x.error)errors++;if(count+errors===n&&!quality)quality=observe().catch(e=>{qualityErrors.push(String(e));console.log("SPOT_OBSERVATION_ERROR",String(e));});}catch{}}
  const code=await result;if(!quality)quality=observe().catch(e=>{qualityErrors.push(String(e));console.log("SPOT_OBSERVATION_ERROR",String(e));});await quality;
