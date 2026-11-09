@@ -18,6 +18,7 @@ export type {
   Participant,
   RemoteTrack,
   RemotePublication,
+  SharedStageState,
 } from "@jetbridge/sdk-core";
 const key: InjectionKey<MeetingSession> = Symbol("jetbridge");
 /** Install once per app; app.unmount owns leave. No browser work during installation. */

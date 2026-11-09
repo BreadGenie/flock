@@ -26,6 +26,9 @@ export type LayerDemand={producerId:string;spatialLayer:number;temporalLayer:num
 export const DEFAULT_VISIBLE_CAMERA_LIMIT=16;
 export type Source = "camera" | "mic" | "screen";
 export interface RemotePublication {readonly id:string;readonly kind:'audio'|'video';readonly connection?:string;readonly source?:Source;}
+/** Server-chosen shared stage (decision 0012): ordered camera members plus the
+ * effective spotlight, versioned and epoch-gated. Undefined before join. */
+export type SharedStageState={readonly active:boolean;readonly version:number;readonly epoch:number;readonly members:readonly string[];readonly spotlight:string|null;};
 // Public closure codes are stable across gateway wire method names.
 const closureCodes: Record<string,string> = {
   remove_participant: 'removed', ban_subject: 'banned', end_room: 'room_ended',
@@ -77,6 +80,17 @@ export class Call {
     for(let offset=0;offset<members.length;offset+=64)yield members.slice(offset,offset+64);
   }
   onParticipantDelta?: (change:{cursor:number;participant?:import("./session.js").Participant;removed?:string;reset?:boolean})=>void;
+  /** Shared stage most recently reported by the joined gateway (undefined before join). */
+  sharedStage?: SharedStageState;
+  onSharedStage?: (stage:SharedStageState)=>void;
+  /** Apply a versioned epoch-gated stage update; stale updates are ignored. */
+  applySharedStage(data:any):void{
+    if(!data||typeof data.version!=='number'||typeof data.epoch!=='number')return;
+    const cur=this.sharedStage;
+    if(cur&&(data.epoch<cur.epoch||(data.epoch===cur.epoch&&data.version<=cur.version)))return;
+    this.sharedStage=Object.freeze({active:!!data.active,version:data.version,epoch:data.epoch,members:Object.freeze([...(data.members??[])]),spotlight:data.spotlight??null});
+    this.onSharedStage?.(this.sharedStage);
+  }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
     if(this.rosterSync)return this.rosterSync;
@@ -507,6 +521,8 @@ export class Call {
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
         this.queuePublication(m.data);
+      } else if (m.event === "sharedStage") {
+        this.applySharedStage(m.data);
       } else if (m.event === "rosterDelta") {
         const d=m.data;
         if(this.rosterSync){this.rosterDirty=true;return;}
@@ -659,9 +675,11 @@ export class Call {
     };
     check();this.registerPublications(joined.producers??[]);
     if(typeof joined.maxVisibleCameras==='number'&&Number.isSafeInteger(joined.maxVisibleCameras)&&joined.maxVisibleCameras>=1&&joined.maxVisibleCameras<=49)this.visibleCameraLimit=joined.maxVisibleCameras;
+    this.applySharedStage(joined.sharedStage);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
     if(this.actions.size===0){
       this.localConnection=joined.connection;
+      this.applySharedStage(joined.sharedStage);
       if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants??[]);
       check();this.buffered=[];this.change('joined');return;
     }

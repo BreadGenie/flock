@@ -86,7 +86,7 @@ func (s *signal) read() {
 		if m["event"] == "consumerLayers" {
 			emit(M{"receiver": s.receiver, "consumerLayers": m["data"]})
 		}
-		if m["event"] == "receiverPolicy" || m["event"] == "receiverEvicted" {
+		if m["event"] == "receiverPolicy" || m["event"] == "receiverEvicted" || m["event"] == "sharedStage" {
 			s.events <- m
 		}
 	}
@@ -182,8 +182,10 @@ type health struct {
 	HoldPackets         uint64                         `json:"holdPackets"`
 	HoldFrames          uint64                         `json:"holdFrames"`
 	HoldFps             float64                        `json:"holdFps"`
+	HoldBytes           uint64                         `json:"holdBytes"`
 	basePackets         uint64
 	baseFrames          uint64
+	baseBytes           uint64
 	Kind                string  `json:"kind"`
 	Producer            string  `json:"producer"`
 	Packets             uint64  `json:"packets"`
@@ -550,6 +552,8 @@ func main() {
 	hold := flag.Duration("hold", 10*time.Second, "media hold after final join")
 	thumbnailLayer := flag.Int("camera-layer", 2, "camera spatial layer (0 for thumbnail workload)")
 	visibleLimit := flag.Int("visible-limit", 16, "maximum visible cameras per receiver (pins, including screens, sit on top)")
+	visibleOffset := flag.Int("visible-offset", 0, "camera inventory offset for independent selection (spread across receivers to model divergent demand)")
+	stageFollow := flag.Bool("stage-follow", false, "follow the server shared stage instead of independent selection")
 	pinExtra := flag.Bool("pin-extra", false, "request one full-resolution camera beyond the visible selection")
 	flag.StringVar(&captureDirectory, "capture-dir", "", "optional encoded frame capture directory")
 	flag.Parse()
@@ -563,6 +567,9 @@ func main() {
 	}
 	if *visibleLimit < 1 || *visibleLimit > 49 {
 		panic("visible-limit must be 1..49")
+	}
+	if *visibleOffset < 0 || *visibleOffset > 49 {
+		panic("visible-offset must be 0..49")
 	}
 	if *n < 1 || *n > 1000 || *width < 1 || *width > 1000 || *hold <= 0 || *warmup < 0 || *room == "" {
 		fmt.Fprintln(os.Stderr, "require room, 1..1000 receivers/burst, positive hold and nonnegative warmup")
@@ -667,8 +674,54 @@ func main() {
 			emit(M{"receiver": i, "admitted": true, "admittedMs": timings["admittedMs"], "execution": joined["execution"]})
 			inventory := list(joined["producers"])
 			sources := inventory
+			// Shared-stage measurement: -stage-follow projects the server stage
+			// instead of an independent first-N selection; -visible-offset spreads
+			// independent selections across receivers to model divergent demand.
+			stageSet := map[string]bool{}
+			stageActive := false
+			if st, ok := joined["sharedStage"].(map[string]any); ok {
+				if act, _ := st["active"].(bool); act {
+					stageActive = true
+					if members, ok := st["members"].([]any); ok {
+						for _, m := range members {
+							if id, ok := m.(string); ok {
+								stageSet[id] = true
+							}
+						}
+					}
+				}
+			}
+			followStage := *stageFollow && stageActive
+			cameraRaws := []any{}
+			for _, raw := range sources {
+				source := obj(raw)
+				if source["kind"] == "video" && source["source"] != "screen" {
+					cameraRaws = append(cameraRaws, raw)
+				}
+			}
+			wantVisible := []any{}
+			if followStage {
+				for _, raw := range cameraRaws {
+					if stageSet[str(obj(raw)["id"])] {
+						wantVisible = append(wantVisible, raw)
+					}
+					if len(wantVisible) >= *visibleLimit {
+						break
+					}
+				}
+			} else if len(cameraRaws) > 0 {
+				start := *visibleOffset % len(cameraRaws)
+				for k := 0; k < len(cameraRaws) && len(wantVisible) < *visibleLimit; k++ {
+					wantVisible = append(wantVisible, cameraRaws[(start+k)%len(cameraRaws)])
+				}
+			}
+			wantSet := map[string]bool{}
+			for _, raw := range wantVisible {
+				wantSet[str(obj(raw)["id"])] = true
+			}
 			visible := []any{}
 			pins := []any{}
+			screenPins := []any{}
 			selected := []any{}
 			audioCount := 0
 			extraPinned := false
@@ -676,8 +729,10 @@ func main() {
 				source := obj(raw)
 				if source["kind"] == "video" {
 					if source["source"] == "screen" {
-						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 0, "temporalLayer": 2})
-					} else if len(visible) < *visibleLimit {
+						pin := M{"producerId": source["id"], "spatialLayer": 0, "temporalLayer": 2}
+						pins = append(pins, pin)
+						screenPins = append(screenPins, pin)
+					} else if wantSet[str(source["id"])] {
 						visible = append(visible, M{"producerId": source["id"], "spatialLayer": *thumbnailLayer, "temporalLayer": 2})
 					} else if *pinExtra && !extraPinned {
 						pins = append(pins, M{"producerId": source["id"], "spatialLayer": 2, "temporalLayer": 2})
@@ -696,11 +751,12 @@ func main() {
 				}
 				selected = append(selected, raw)
 			}
-			if _, e = s.call("setReceiverDemand", M{"revision": 2, "visible": visible, "pins": pins}); e != nil {
+			demandRev := 2
+			if _, e = s.call("setReceiverDemand", M{"revision": demandRev, "visible": visible, "pins": pins}); e != nil {
 				bad(e)
 				return
 			}
-			emit(M{"receiver": i, "requestedDemand": M{"visible": visible, "pins": pins}, "inventoryCount": len(sources)})
+			emit(M{"receiver": i, "requestedDemand": M{"visible": visible, "pins": pins, "stageFollowed": followStage, "demandRev": demandRev}, "inventoryCount": len(sources)})
 			sources = selected
 			if len(sources) == 0 {
 				bad(fmt.Errorf("no publications"))
@@ -739,6 +795,26 @@ func main() {
 					case <-stopActors:
 						return
 					case event := <-s.events:
+						if event["event"] == "sharedStage" {
+							// Stage followers track versioned updates as demand revisions.
+							if followStage {
+								d := obj(event["data"])
+								members, _ := d["members"].([]any)
+								vis := []any{}
+								for _, m := range members {
+									if mid, ok := m.(string); ok {
+										vis = append(vis, M{"producerId": mid, "spatialLayer": *thumbnailLayer, "temporalLayer": 2})
+									}
+								}
+								demandRev++
+								if _, e := s.call("setReceiverDemand", M{"revision": demandRev, "visible": vis, "pins": screenPins}); e != nil {
+									emit(M{"receiver": i, "stageDemandError": e.Error()})
+								} else {
+									emit(M{"receiver": i, "stageDemanded": M{"version": d["version"], "rev": demandRev}})
+								}
+							}
+							continue
+						}
 						d := obj(event["data"])
 						id := str(d["producerId"])
 						if h := known[id]; h != nil {
@@ -816,6 +892,7 @@ func main() {
 		h.Lock()
 		h.basePackets = h.Packets
 		h.baseFrames = h.Frames
+		h.baseBytes = h.Bytes
 		for _, r := range h.Resolutions {
 			r.baseline = r.CompleteFrames
 		}
@@ -832,6 +909,7 @@ func main() {
 		h.ICEState = h.pc.ICEConnectionState().String()
 		h.HoldPackets = h.Packets - h.basePackets
 		h.HoldFrames = h.Frames - h.baseFrames
+		h.HoldBytes = h.Bytes - h.baseBytes
 		h.HoldFps = float64(h.HoldFrames) / time.Since(holdStart).Seconds()
 		for _, r := range h.Resolutions {
 			r.HoldFrames = r.CompleteFrames - r.baseline

@@ -16,6 +16,7 @@ export type {
   Participant,
   RemoteTrack,
   RemotePublication,
+  SharedStageState,
 } from "@jetbridge/sdk-core";
 const Context = createContext<MeetingSession | null>(null);
 /** Owns exactly one session for this provider lifetime. Session prop is initial-only. */
