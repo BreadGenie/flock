@@ -4,6 +4,11 @@ repo=/home/t3code/projects/jetbridge
 cd "$repo"
 export PATH=/work/bin:$PATH JETBRIDGE_DATA_DIR="$repo/.dev/data"
 export LD_LIBRARY_PATH="$repo/.dev/turn/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# The disposable runtime carries only frappe and jetbridge_control; the devbox
+# bench may register additional local apps (e.g. central) that must not load
+# here. Absolute paths are preserved by the repo bind mount.
+printf 'frappe\njetbridge_control\n' > "$repo/.dev/control-bench/sites/apps.txt"
+ln -sfn "$repo/apps/jetbridge_control" "$repo/.dev/control-bench/apps/jetbridge_control"
 mkdir -p /work/db /work/logs /work/run
 mariadb-install-db --no-defaults --datadir=/work/db --auth-root-authentication-method=normal > /work/logs/db-init.log 2>&1
 mariadbd --no-defaults --user=root --datadir=/work/db --socket=/work/run/db.sock --pid-file=/work/run/db.pid --port=3320 --bind-address=127.0.0.1 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci > /work/logs/db.log 2>&1 &
