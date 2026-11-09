@@ -49,6 +49,8 @@ def application(environ, start_response):
             result = grants.consume(b)
         elif path == '/internal/v1/release-connection':
             result = grants.release(b)
+        elif path == '/internal/v1/admit':
+            result = grants.admit(b)
         elif path == '/internal/v1/moderate':
             result = enforcement.moderate(grants.backend(b.get('backend_authorization')), b['request'])
         elif path.removeprefix('/internal/v1/') in ('lease','activate','pending','receipt','reconcile','retire'):

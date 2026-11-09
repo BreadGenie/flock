@@ -9,11 +9,10 @@ test('queued join returns typed overload before socket timeout and leaves its pr
  // Serialized corner: concurrency 1 keeps the legacy queue-expiry behavior while
  // the default lane overlaps independent joins.
  const original=process.env.CONTROL_URL;let release!:()=>void,entered!:()=>void;
- const hold=new Promise<void>(r=>release=r),blocked=new Promise<void>(r=>entered=r);let firstConsume=true,firstActivate=true;
+ const hold=new Promise<void>(r=>release=r),blocked=new Promise<void>(r=>entered=r);let firstConsume=true;
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const c of req)body+=c;
-  if(req.url?.endsWith('/consume-grant')&&firstConsume){firstConsume=false;entered();await new Promise(r=>setTimeout(r,2000))}
-  if(req.url?.endsWith('/activate')&&firstActivate){firstActivate=false;await hold}
+  if(req.url?.endsWith('/admit')&&firstConsume){firstConsume=false;entered();await new Promise(r=>setTimeout(r,2000))}
   const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});res.statusCode=response.status;if(response.headers.get('server-timing'))res.setHeader('server-timing',response.headers.get('server-timing')!);res.end(await response.text());
  });
  let app:Awaited<ReturnType<typeof start>>|undefined;const sockets:WebSocket[]=[];let timer:NodeJS.Timeout|undefined;

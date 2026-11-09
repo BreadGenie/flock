@@ -14,7 +14,7 @@ test('bounded lane admits concurrent joins through slow control without overload
   const original=process.env.CONTROL_URL;
   const proxy=createServer(async(req,res)=>{
     let body='';for await(const c of req)body+=c;
-    if(req.url?.endsWith('/consume-grant'))await new Promise(r=>setTimeout(r,300));
+    if(req.url?.endsWith('/admit'))await new Promise(r=>setTimeout(r,300));
     const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1','content-type':'application/json'},body});
     res.statusCode=response.status;res.end(await response.text());
   });
@@ -48,7 +48,7 @@ test('concurrent lane keeps grant single-use',async(t)=>{
   const original=process.env.CONTROL_URL;
   const proxy=createServer(async(req,res)=>{
     let body='';for await(const c of req)body+=c;
-    if(req.url?.endsWith('/consume-grant'))await new Promise(r=>setTimeout(r,150));
+    if(req.url?.endsWith('/admit'))await new Promise(r=>setTimeout(r,150));
     const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1','content-type':'application/json'},body});
     res.statusCode=response.status;res.end(await response.text());
   });

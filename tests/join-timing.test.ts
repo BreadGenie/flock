@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
-test('test-profile join correlates queue, consume and activate timings; production omits them',async()=>{
+test('test-profile join correlates queue and admit timings; production omits them',async()=>{
  for(const measured of [true,false]){
   const app=await start({port:7853,rtcPort:50122,...(measured?{testParticipantLimit:3}:{})});
   let ws:WebSocket|undefined;
@@ -15,7 +15,7 @@ test('test-profile join correlates queue, consume and activate timings; producti
    const reply=new Promise<any>(r=>ws!.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m)}));
    ws.send(JSON.stringify({id:1,method:'join',data:grant}));const message=await reply;assert.ok(message.result,JSON.stringify(message));
    const timing=message.result.scaleTiming;
-   if(measured){assert.ok(timing.queueMs>=0);for(const stage of ['consume','activate']){assert.ok(timing[stage].elapsedMs>=0);assert.match(timing[stage].serverTiming,/project_lock;dur=/)}}else assert.equal(timing,undefined);
+   if(measured){assert.ok(timing.queueMs>=0);for(const stage of ['admit']){assert.ok(timing[stage].elapsedMs>=0);assert.match(timing[stage].serverTiming,/project_lock;dur=/)}}else assert.equal(timing,undefined);
   }finally{ws?.terminate();await app.close()}
  }
 });

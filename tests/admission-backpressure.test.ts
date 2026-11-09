@@ -12,7 +12,7 @@ test('a large-room storm gets room_busy before joining an unbounded control queu
  const hold=new Promise<void>(r=>release=r),blocked=new Promise<void>(r=>entered=r);
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const c of req)body+=c;
-  if(req.url?.endsWith('/consume-grant')){entered();await hold;}
+  if(req.url?.endsWith('/admit')){entered();await hold;}
   const result=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});res.statusCode=result.status;if(result.headers.get('server-timing'))res.setHeader('server-timing',result.headers.get('server-timing')!);res.end(await result.text());
  });
  let app:Awaited<ReturnType<typeof start>>|undefined;const sockets:WebSocket[]=[];let timer:NodeJS.Timeout|undefined;

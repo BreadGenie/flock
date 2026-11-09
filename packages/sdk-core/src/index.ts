@@ -74,6 +74,10 @@ export class Call {
   private rosterMembers=new Map<string,import("./session.js").Participant>();
   private rosterSync?:Promise<void>;
   private rosterDirty=false;
+  private lastRosterSyncAt=0;
+  private rosterSummaryTimer?:ReturnType<typeof setTimeout>;
+  /** Latest member count reported by the gateway (large-room summaries or resync). */
+  rosterCount=0;
   /** Page the reconciled roster without copying it into UI state on each change. */
   async *participants():AsyncGenerator<import("./session.js").Participant[]> {
     const members=[...this.rosterMembers.values()];
@@ -91,31 +95,102 @@ export class Call {
     this.sharedStage=Object.freeze({active:!!data.active,version:data.version,epoch:data.epoch,members:Object.freeze([...(data.members??[])]),spotlight:data.spotlight??null});
     this.onSharedStage?.(this.sharedStage);
   }
+  /** Seed the member count from admission; walk the roster now only when it
+   * fits on one page. Larger rooms track the count plus summary recents and
+   * converge with one walk once summaries go quiet, so a join storm does
+   * not pay a full page walk inside every 3 s join budget. */
+  private trackRosterSize(joined:any):Promise<void>|void{
+    const count=joined.memberCount;
+    if(typeof count==='number'&&Number.isSafeInteger(count)&&count>=0)this.rosterCount=count;
+    if(joined.rosterProtocol&&(typeof count!=='number'||count<=64))return this.syncRoster();
+    if(joined.rosterProtocol){this.rosterDirty=true;this.kickRosterSync();return;}
+    this.onParticipants?.(joined.participants??[]);
+  }
+  private lastParticipantsEmitAt=0;
+  private participantsEmitTimer?:ReturnType<typeof setTimeout>;
+  /** Coalesce rapid full-roster emissions: a storm applying hundreds of
+   * deltas per second must not rebuild and fan out the member array per
+   * delta. Single deltas still emit promptly; bursts share one trailing
+   * emission. Incremental consumers use onParticipantDelta. */
+  private emitParticipants(){
+    const now=Date.now();
+    if(now-this.lastParticipantsEmitAt>=100){
+      this.lastParticipantsEmitAt=now;
+      if(this.participantsEmitTimer){clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;}
+      this.onParticipants?.([...this.rosterMembers.values()]);
+      return;
+    }
+    if(this.participantsEmitTimer)return;
+    this.participantsEmitTimer=setTimeout(()=>{
+      this.participantsEmitTimer=undefined;
+      this.lastParticipantsEmitAt=Date.now();
+      this.onParticipants?.([...this.rosterMembers.values()]);
+    },100);
+  }
+  private applyRosterDelta(d:any):boolean{
+    if(!d||typeof d.cursor!=='number')return true;
+    if(d.cursor<=this.rosterCursor)return true;
+    if(d.cursor!==this.rosterCursor+1)return false;
+    if(d.removed)this.rosterMembers.delete(d.removed);
+    else if(d.participant)this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
+    this.rosterCursor=d.cursor;this.emitParticipants();
+    this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
+    return true;
+  }
+  /** Quiescence-gated resync: summaries re-arm a 1 s quiet timer and the
+   * sync runs only after summaries stop arriving. A join storm would
+   * otherwise turn every viewer into a continuous page pump (each sync
+   * marks the roster dirty again). Recent deltas still apply eagerly, so
+   * the local set tracks the storm approximately and converges fully
+   * once it subsides. */
+  private kickRosterSync(){
+    if(this.rosterSync){this.rosterDirty=true;return;}
+    if(this.rosterSummaryTimer)clearTimeout(this.rosterSummaryTimer);
+    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.onError?.(e));},1000);
+  }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
     if(this.rosterSync)return this.rosterSync;
     const generation=this.generation;
     const work=(async()=>{
-      do {
+      let members=new Map<string,import("./session.js").Participant>();
+      let cursor=0,snapshotted=false;
+      // Bounded convergence: at most one full snapshot per sync, then
+      // delta-only catch-up. A join storm keeps marking the roster dirty;
+      // re-walking the whole snapshot every time would turn every viewer
+      // into an unbounded page pump. A fresh summary re-kicks if needed.
+      for(let round=0;round<6;round++){
         this.rosterDirty=false;
-        const members=new Map<string,import("./session.js").Participant>();
-        let next:string|null=null,cursor=0;
-        do {
-          const page:any=await this.request("rosterSnapshot",next?{next}:{});
-          for(const p of page.items)members.set(p.connection,p);
-          next=page.next;cursor=page.cursor;
-        }while(next);
-        let more:boolean;
-        do {
-          const page:any=await this.request("rosterDeltas",{cursor});
-          for(const d of page.items)if(d.removed)members.delete(d.removed);else members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
-          cursor=page.cursor;more=page.more;
-        }while(more);
+        this.lastRosterSyncAt=Date.now();
+        try{
+          if(cursor===0||!snapshotted){
+            members=new Map<string,import("./session.js").Participant>();
+            let next:string|null=null;
+            do {
+              const page:any=await this.request("rosterSnapshot",next?{next}:{});
+              for(const p of page.items)members.set(p.connection,p);
+              next=page.next;cursor=page.cursor;
+            }while(next);
+            snapshotted=true;
+          }
+          let more:boolean,guard=0;
+          do {
+            const page:any=await this.request("rosterDeltas",{cursor});
+            for(const d of page.items)if(d.removed)members.delete(d.removed);else members.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
+            cursor=page.cursor;more=page.more;guard++;
+          }while(more&&guard<8);
+        }catch(e){
+          // A cursor gap means the snapshot is stale: take a fresh one next round.
+          if((e as any)?.code==='roster_reset'){cursor=0;snapshotted=false;continue;}
+          throw e;
+        }
         if(generation!==this.generation)return;
-        this.rosterMembers=members;this.rosterCursor=cursor;
+        this.rosterMembers=members;this.rosterCursor=cursor;this.rosterCount=members.size;
         this.onParticipants?.([...members.values()]);
         this.onParticipantDelta?.({cursor,reset:true});
-      }while(this.rosterDirty);
+        // Converged for now: a fresh summary re-kicks if the room moved on.
+        return;
+      }
     })();
     this.rosterSync=work;
     void work.finally(()=>{if(this.rosterSync===work)this.rosterSync=undefined;}).catch(()=>{});
@@ -488,7 +563,7 @@ export class Call {
       );
     this.signalingUrl = url;
     const generation = ++this.generation;
-    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();
+    this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onmessage = (e) => {
@@ -524,14 +599,15 @@ export class Call {
       } else if (m.event === "sharedStage") {
         this.applySharedStage(m.data);
       } else if (m.event === "rosterDelta") {
-        const d=m.data;
         if(this.rosterSync){this.rosterDirty=true;return;}
-        if(d.cursor<=this.rosterCursor)return;
-        if(d.cursor!==this.rosterCursor+1){void this.syncRoster().catch(e=>this.onError?.(e));return;}
-        if(d.removed)this.rosterMembers.delete(d.removed);
-        else this.rosterMembers.set(d.participant.connection,{...d.participant,local:d.participant.connection===this.localConnection});
-        this.rosterCursor=d.cursor;this.onParticipants?.([...this.rosterMembers.values()]);
-        this.onParticipantDelta?.({...d,participant:d.participant?this.rosterMembers.get(d.participant.connection):undefined});
+        if(!this.applyRosterDelta(m.data))this.kickRosterSync();
+      } else if (m.event === "rosterSummary") {
+        const d=m.data??{};
+        if(typeof d.count==='number'&&Number.isSafeInteger(d.count)&&d.count>=0)this.rosterCount=d.count;
+        if(this.rosterSync){this.rosterDirty=true;return;}
+        let gap=false;
+        for(const r of (Array.isArray(d.recent)?d.recent:[]))if(!this.applyRosterDelta(r)){gap=true;break;}
+        if(gap||(typeof d.cursor==='number'&&d.cursor>this.rosterCursor))this.kickRosterSync();
       } else if (m.event === "participants") {
         this.onParticipants?.(m.data);
       } else if(m.event==='consumerLayers'){
@@ -680,7 +756,7 @@ export class Call {
     if(this.actions.size===0){
       this.localConnection=joined.connection;
       this.applySharedStage(joined.sharedStage);
-      if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants??[]);
+      await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
       const { Device } = await import("mediasoup-client");
@@ -735,7 +811,7 @@ export class Call {
         }).then(ok, fail);
       });
       this.localConnection=joined.connection;
-      if(joined.rosterProtocol)await this.syncRoster();else this.onParticipants?.(joined.participants ?? []);
+      await this.trackRosterSize(joined);
       if(this.demandConfigured)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
       check();this.change("joined");
       const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
@@ -1151,7 +1227,7 @@ export class Call {
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
     this.socket = undefined;
-    clearTimeout(this.renewalTimer);
+    clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
     for (const track of this.retained.values()) track.stop();
     this.retained.clear();
     for (const p of this.publications.values()) {p.close();p.track?.stop();}

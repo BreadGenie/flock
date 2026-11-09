@@ -551,10 +551,10 @@ func main() {
 	warmup := flag.Duration("warmup", 3*time.Second, "settle before hold baseline")
 	hold := flag.Duration("hold", 10*time.Second, "media hold after final join")
 	thumbnailLayer := flag.Int("camera-layer", 2, "camera spatial layer (0 for thumbnail workload)")
-	visibleLimit := flag.Int("visible-limit", 16, "maximum visible cameras per receiver (pins, including screens, sit on top)")
+	visibleLimit := flag.Int("visible-limit", 16, "maximum visible cameras per receiver (camera pins inside, screens on top)")
 	visibleOffset := flag.Int("visible-offset", 0, "camera inventory offset for independent selection (spread across receivers to model divergent demand)")
 	stageFollow := flag.Bool("stage-follow", false, "follow the server shared stage instead of independent selection")
-	pinExtra := flag.Bool("pin-extra", false, "request one full-resolution camera beyond the visible selection")
+	pinExtra := flag.Bool("pin-extra", false, "request one full-resolution camera inside the visible budget")
 	flag.StringVar(&captureDirectory, "capture-dir", "", "optional encoded frame capture directory")
 	flag.Parse()
 	if captureDirectory != "" {
@@ -699,19 +699,26 @@ func main() {
 					cameraRaws = append(cameraRaws, raw)
 				}
 			}
+			// Personal pins sit inside the visible-camera budget (decision
+			// 0012): reserve one camera slot for the pin so visible plus
+			// camera pins never exceed the limit. Screens stay on top.
+			visibleCap := *visibleLimit
+			if *pinExtra {
+				visibleCap = *visibleLimit - 1
+			}
 			wantVisible := []any{}
 			if followStage {
 				for _, raw := range cameraRaws {
 					if stageSet[str(obj(raw)["id"])] {
 						wantVisible = append(wantVisible, raw)
 					}
-					if len(wantVisible) >= *visibleLimit {
+					if len(wantVisible) >= visibleCap {
 						break
 					}
 				}
 			} else if len(cameraRaws) > 0 {
 				start := *visibleOffset % len(cameraRaws)
-				for k := 0; k < len(cameraRaws) && len(wantVisible) < *visibleLimit; k++ {
+				for k := 0; k < len(cameraRaws) && len(wantVisible) < visibleCap; k++ {
 					wantVisible = append(wantVisible, cameraRaws[(start+k)%len(cameraRaws)])
 				}
 			}

@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { AuthError } from './auth.js';
 type Participant = {connection:string;subject:string};
-type Delta = {cursor:number;participant?:Participant;removed?:string};
+export type Delta = {cursor:number;participant?:Participant;removed?:string};
 /** Room-local history. A stale cursor requires a new snapshot, never a partial replay. */
 export class Roster {
   private members = new Map<string,Participant>();
   private history:Delta[]=[];
-  private cursor=0;
+  private _cursor=0;
+  get cursor(){return this._cursor;}
+  get size(){return this.members.size;}
   change(participant:Participant, removed=false) {
     if(removed)this.members.delete(participant.connection);else this.members.set(participant.connection,participant);
-    const delta:Delta={cursor:++this.cursor,...removed?{removed:participant.connection}:{participant}};
+    const delta:Delta={cursor:++this._cursor,...removed?{removed:participant.connection}:{participant}};
     this.history.push(delta);if(this.history.length>256)this.history.shift();return delta;
   }
   snapshot(){return {items:[...this.members.values()],cursor:this.cursor};}

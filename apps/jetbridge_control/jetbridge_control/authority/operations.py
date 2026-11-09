@@ -54,7 +54,7 @@ def lock_room(project, room):
         frappe.local.room_lock_ms = getattr(frappe.local, 'room_lock_ms', 0.0) + (perf_counter() - started) * 1000
     return rows[0][0] if rows else None
 
-def execute_fast(project, operation_id, request, apply):
+def execute_fast(project, operation_id, request, apply, fence=None):
     """Join fast path: no project-wide serialization and no resource_version
     bump. Correctness rests on narrower mechanisms instead:
     - operation identity rides the Operation primary key; a same-identity
@@ -63,7 +63,10 @@ def execute_fast(project, operation_id, request, apply):
       the unique index until the winner commits, so the re-read is stable.
     - grant single-use rides the Grant row lock taken by the caller.
     - ban/activation fencing rides the Room row lock in activate/moderate.
-    Callers needing expected_resource_version fencing must use execute()."""
+    Callers needing expected_resource_version fencing must use execute().
+    A fence callback runs after the idempotency rows are inserted but before
+    commit, so a fencing lock covers only the final recheck — not the whole
+    transaction — while a rejection still rolls everything back."""
     if not isinstance(operation_id, str) or not 1 <= len(operation_id) <= 80:
         raise ControlError('invalid_request')
     identity = digest([project, operation_id])
@@ -81,6 +84,8 @@ def execute_fast(project, operation_id, request, apply):
                status='accepted', result=canonical(result))
         insert('Outbox', identity, project=project, operation=identity,
                topic=request['kind'], payload=canonical(result))
+        if fence is not None:
+            fence()
     except frappe.DuplicateEntryError:
         frappe.db.rollback(save_point='fast_operation')
         rows = frappe.db.sql('select request_digest, result from `tabOperation` where name=%s', identity, as_dict=True)
