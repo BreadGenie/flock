@@ -35,7 +35,7 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
@@ -199,9 +199,13 @@ export async function start(
       room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
     }
   }
-  function reconcileAudio(room:Room){
+  function audioOwners(room:Room){
     const owners=new Map<string,Peer>();
     for(const p of room.peers)for(const producer of p.producers.values())if(producer.kind==='audio'&&!producer.closed&&!producer.paused)owners.set(producer.id,p);
+    return owners;
+  }
+  function reconcileAudio(room:Room){
+    const owners=audioOwners(room);
     const now=performance.now(),ranked=room.audio.rank([...owners.keys()],now).slice(0,4);
     for(const peer of room.peers){
       const previous=room.audioSlots.get(peer.grant.connection)??[];
@@ -443,7 +447,7 @@ export async function start(
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
   const createRoom=(project:string,session:string):Room=>{
-    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -537,7 +541,15 @@ export async function start(
                   // a full reconciliation out to every peer per shard report
                   // (12 shards at 4 Hz) wedges the loop in large rooms while
                   // buying nothing for the sub-second switch budget.
-                  home.shard.observer.on('volumes',rows=>{currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),performance.now());});
+                  // A change in the room's leading microphones reconciles at once,
+                  // and again once the 200 ms challenger hold has elapsed.
+                  home.shard.observer.on('volumes',rows=>{
+                    const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
+                    const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();
+                    if(lead===currentRoom.audioLead)return;
+                    currentRoom.audioLead=lead;reconcileAudio(currentRoom);
+                    setTimeout(()=>{if(currentRoom.peers.size)reconcileAudio(currentRoom);},210).unref();
+                  });
                 }
                 // Fresh admitted proof excludes the previous attachment.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
