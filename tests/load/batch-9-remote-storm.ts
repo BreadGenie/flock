@@ -14,5 +14,6 @@ try{
  if(results.some(r=>!r.joined))process.exitCode=2;
  const times=results.filter(r=>r.joined).map(r=>r.ms).sort((a,b)=>a-b);
  console.log('SDK_STORM_PERCENTILES',JSON.stringify({requested:n,admitted:times.length,p50:times[Math.ceil(times.length*.5)-1],p95:times[Math.ceil(times.length*.95)-1],max:times.at(-1)}));
- console.log('SDK_STORM',JSON.stringify({requested:n,joined:results.filter(r=>r.joined).length,elapsedMs:performance.now()-began,failures:results.filter(r=>!r.joined).slice(0,8),joinMs:results.filter(r=>r.joined).map(r=>r.ms)}));
+ const codes:Record<string,number>={};for(const r of results)if(!r.joined)codes[r.code]=(codes[r.code]??0)+1;
+ console.log('SDK_STORM',JSON.stringify({requested:n,joined:results.filter(r=>r.joined).length,elapsedMs:performance.now()-began,codes,failures:results.filter(r=>!r.joined).slice(0,8),joinMs:results.filter(r=>r.joined).map(r=>r.ms)}));
 }finally{await Promise.all(calls.map(c=>c.leave().catch(()=>{})));}
