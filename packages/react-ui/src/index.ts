@@ -1,5 +1,5 @@
 import { createElement as h, useState, type ReactNode } from "react";
-import { useMeeting, usePlaybackTrack, type Participant } from "@jetbridge/react";
+import { useMeeting, useTrack, type Participant } from "@jetbridge/react";
 export interface Strings {
   controls: string;
   mic: string;
@@ -40,7 +40,7 @@ export function Track({
   track?: MediaStreamTrack;
   local?: boolean;
 }) {
-  const {ref,blocked,retry} = usePlaybackTrack(track);
+  const ref = useTrack(track);
   return track
     ? h("span", null, h("video", {
         ref,
@@ -49,7 +49,7 @@ export function Track({
         muted: local,
         "aria-label": track.kind === "audio" ? "Audio" : "Video",
         hidden: track.kind === "audio",
-      }), blocked ? h("button", {type:"button",onClick:retry}, "Enable playback") : null)
+      }))
     : null;
 }
 export function ParticipantTile({
@@ -216,8 +216,7 @@ export function Meeting({
     "section",
     { className: "jb-meeting" },
     h("output", { "aria-label": "Connection state" }, snapshot.state),
-    h("output", {"aria-label":"Recovery state",role:"status"}, snapshot.recovery ?? "inactive"),
-    h("output", {"aria-label":"Media health"}, snapshot.mediaHealth.map(p=>p.state).join(", ")),
+    snapshot.recovery === "recovering" ? h("p", {role:"status"}, "Reconnecting…") : null,
     h(Notice, { strings }),
     layout ? layout(tiles) : tiles,
     h(Toolbar, { strings }),

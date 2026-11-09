@@ -47,20 +47,11 @@ export function useMeeting() {
   );
   return { session, snapshot };
 }
-/** Per-element playback state, independent of session media health. */
-export function usePlaybackTrack(track: MediaStreamTrack | undefined) {
-  const ref = useRef<HTMLVideoElement>(null);
-  const attachment = useRef<ReturnType<typeof attachTrack> | undefined>(undefined);
-  const [blocked,setBlocked] = useState(false);
-  useEffect(() => {
-    setBlocked(false);
-    if (!track || !ref.current) return;
-    const owned = attachTrack(ref.current, track, () => {}, setBlocked);
-    attachment.current = owned;
-    return () => { owned(); if(attachment.current===owned)attachment.current=undefined; };
-  }, [track]);
-  return {ref,blocked,retry:()=>attachment.current?.retry()};
-}
+/** Borrowed playback ref; core owns automatic playback and teardown. */
 export function useTrack(track: MediaStreamTrack | undefined) {
-  return usePlaybackTrack(track).ref;
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (track && ref.current) return attachTrack(ref.current, track, () => {});
+  }, [track]);
+  return ref;
 }
