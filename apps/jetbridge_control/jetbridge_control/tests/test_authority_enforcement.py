@@ -46,7 +46,7 @@ def test_end_and_remove():
     p,c=setup()
     moderate(p,dict(kind='remove_participant',room='room',subject='alice',operation_id='remove'))
     assert frappe.db.get_value('Connection Intent',c['connection'],'status')=='revoked'
-    assert issue(p,dict(room='room',subject='alice')) # remove is not ban
+    assert issue(p,dict(room='room',subject='alice',endpoint='new')) # remove is not ban
     moderate(p,dict(kind='end_room',room='room',operation_id='end'))
     with pytest.raises(ControlError,match='room_ended'): issue(p,dict(room='room',subject='bob'))
 
