@@ -608,7 +608,7 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);c.close();this.consumers.delete(id);this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);this.consumers.delete(id);if(c.kind==='audio'&&[...this.pendingSubscriptions.keys()].some(p=>this.announced.get(p)?.kind==='audio'))this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
         // can reset unrelated Firefox receive reports and delay speaker reuse.
@@ -636,6 +636,7 @@ export class Call {
       } else if(m.event==='consumerLayers'){
         this.syncDecoderLayer(m.data);
       } else if (m.event === "producerClosed") {
+        this.closeRetiredAudio(m.data.id);
         this.tombstones.add(m.data.id);this.policySelection.delete(m.data.id);this.policyPaused.delete(m.data.id);
         if(this.announced.delete(m.data.id))this.onPublications?.(this.getPublications());
         this.buffered = this.buffered.filter(p => p.id !== m.data.id);
@@ -864,7 +865,7 @@ export class Call {
       this.publications.clear();this.send=undefined;
     }else{
       for(const [id,c] of this.consumers){c.close();this.onTrackClosed?.(id);}
-      this.consumers.clear();this.recv=undefined;this.pendingSubscriptions.clear();this.subscriptions=Promise.resolve();
+      this.consumers.clear();this.closeRetiredAudio();this.recv=undefined;this.pendingSubscriptions.clear();this.subscriptions=Promise.resolve();
     }
     old.close();await this.request("closeTransport",{transportId:old.id});
     if(generation!==this.generation)return;
@@ -991,6 +992,20 @@ export class Call {
       }
     }
     return result;
+  }
+  private retiredAudio=new Map<string,{producerId:string;consumer:types.Consumer;timer:ReturnType<typeof setTimeout>}>();
+  private closeRetiredAudio(producerId?:string){
+    for(const [id,entry] of this.retiredAudio)if(producerId===undefined||entry.producerId===producerId){clearTimeout(entry.timer);entry.consumer.close();this.retiredAudio.delete(id);}
+  }
+  private retireAudio(producerId:string,consumer:types.Consumer){
+    // Native RTP is already fenced by the SFU. Detach the disabled old track
+    // immediately, then finish the replacement before another receive SDP.
+    consumer.track.enabled=false;
+    const deadline=Date.now()+1500;
+    const finish=()=>{if(this.retiredAudio.get(consumer.id)===entry){clearTimeout(entry.timer);consumer.close();this.retiredAudio.delete(consumer.id);}};
+    const entry={producerId,consumer,timer:setTimeout(finish,1500)};
+    this.retiredAudio.set(consumer.id,entry);
+    void this.subscriptions.then(()=>{if(this.retiredAudio.get(consumer.id)===entry){clearTimeout(entry.timer);entry.timer=setTimeout(finish,Math.min(250,Math.max(0,deadline-Date.now())));}},finish);
   }
   private pendingSubscriptions=new Map<string,Promise<void>>();
   private subscribe(id: string, connection?: string) {
@@ -1317,6 +1332,7 @@ export class Call {
   private dispose(reason?: Error) {
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
+    this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
     this.transportRepairs.clear();
