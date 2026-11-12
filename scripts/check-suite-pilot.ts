@@ -1,8 +1,10 @@
 // Verify the actual persistent local pilot. Never print account credentials.
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {execFileSync} from 'node:child_process';
 import {chromium,expect} from '@playwright/test';
 import {checkDecodedAudio,checkMovingVideo,writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
+execFileSync('python3',['scripts/check-suite-pilot-assets.py'],{stdio:'inherit'});
 const root=resolve('.dev/suite-pilot');
 const state=JSON.parse(readFileSync(root+'/private/accounts.json','utf8'));
 const tone=root+'/private/check-tone.wav';writeTone(tone);

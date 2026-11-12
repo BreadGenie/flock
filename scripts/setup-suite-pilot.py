@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from pilot_assets import ensure_framework_assets
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BASE = ROOT / '.dev/suite-pilot'
@@ -21,6 +22,7 @@ def main():
     os.umask(0o077)
     BASE.mkdir(exist_ok=True, mode=0o700)
     if (BASE / 'state.json').exists():
+        ensure_framework_assets(BASE)
         print('Local pilot already initialized; existing accounts/configuration preserved')
         return
     source = ROOT / '.dev/suite-adapter/full-source'
@@ -99,12 +101,7 @@ frappe.db.set_single_value('Suite Settings','is_onboarded',1);frappe.db.commit()
     (data / 'fleet-secret').symlink_to(ROOT / '.dev/data/fleet-secret')
     assets = bench / 'sites/assets'; assets.mkdir(exist_ok=True)
     (assets / 'suite').symlink_to(snapshot / 'suite/public', target_is_directory=True)
-    # Reuse matching pinned local framework build assets read-only for /login.
-    framework=ROOT.parent / 'exp/fc-bench'
-    if subprocess.check_output(['git','-C',str(framework / 'apps/frappe'),'rev-parse','HEAD'],text=True).strip() != '1bb71e74436a8837b861082cd1b0a6e2901b496d':
-        raise RuntimeError('Local framework asset revision mismatch')
-    (assets / 'frappe').symlink_to(framework / 'apps/frappe/frappe/public',target_is_directory=True)
-    for name in ('assets.json','assets-rtl.json'):shutil.copyfile(framework / 'sites/assets' / name,assets / name)
+    ensure_framework_assets(BASE)
     wsgi = "import frappe.app\nfrappe.app._sites_path=" + repr(str(bench / 'sites')) + "\napp=frappe.app.application_with_statics()\ndef application(environ,start_response):\n    environ['HTTP_X_FRAPPE_SITE_NAME']=" + repr(SITE) + "\n    return app(environ,start_response)\n"
     (bench / 'pilot_wsgi.py').write_text(wsgi)
     (BASE / 'pending-state.json').replace(BASE / 'state.json')
