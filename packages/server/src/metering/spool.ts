@@ -17,6 +17,10 @@ export class Spool {
    CREATE TABLE IF NOT EXISTS cursors(identity TEXT PRIMARY KEY, sequence TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS capacity(id INTEGER PRIMARY KEY CHECK(id=1), pending INTEGER NOT NULL, bytes INTEGER NOT NULL, active INTEGER NOT NULL);
    INSERT OR IGNORE INTO capacity SELECT 1, COUNT(*), COALESCE(SUM(length(CAST(body AS BLOB))),0), (SELECT COUNT(*) FROM active) FROM records WHERE ack=0;
+   CREATE TRIGGER IF NOT EXISTS rejection_ack AFTER UPDATE OF ack ON records WHEN OLD.ack=0 AND NEW.ack=1 BEGIN
+    DELETE FROM delivery_rejection WHERE id=NEW.id; END;
+   CREATE TRIGGER IF NOT EXISTS rejection_delete AFTER DELETE ON records BEGIN
+    DELETE FROM delivery_rejection WHERE id=OLD.id; END;
    CREATE TRIGGER IF NOT EXISTS record_insert AFTER INSERT ON records WHEN NEW.ack=0 BEGIN
     UPDATE capacity SET pending=pending+1, bytes=bytes+length(CAST(NEW.body AS BLOB)) WHERE id=1; END;
    CREATE TRIGGER IF NOT EXISTS record_ack AFTER UPDATE OF ack ON records WHEN OLD.ack=0 AND NEW.ack=1 BEGIN
@@ -124,8 +128,9 @@ export class Spool {
  }
  health(){
   const pending=(this.db.prepare('SELECT pending FROM capacity WHERE id=1').get() as any).pending as number;
-  const row=this.db.prepare('SELECT d.* FROM delivery_rejection d JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY r.id LIMIT 1').get() as any;
-  return {pending,rejected:row?{id:row.id,code:row.code,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file>'}:null};
+  const row=this.db.prepare('SELECT d.*,json_extract(r.body,'$.window_end') AS windowEnd FROM delivery_rejection d JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY r.id LIMIT 1').get() as any;
+  const end=typeof row?.windowEnd==='string'?Date.parse(row.windowEnd.replace(' ','T')+'Z'):NaN;
+  return {pending,rejected:row?{id:row.id,code:row.code,windowEnd:row.windowEnd,windowAgeSeconds:Number.isFinite(end)?Math.max(0,(Date.now()-end)/1000):undefined,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file>'}:null};
  }
  close(){this.db.close();}
 }
