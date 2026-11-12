@@ -22,6 +22,7 @@ run build yarn build
 run packages yarn test:packages
 run node-first yarn test
 run node-second yarn test
+run metering-drain node scripts/wait-metering-drain.mjs
 run browser env PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 RUN_AUTHORITY_FAULT=1 JETBRIDGE_CENTRAL_LIVE=1 yarn test:browser
 run firefox ./scripts/firefox-faults.sh
 run recovery env PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 RUN_RECOVERY_CRASH=1 yarn test:browser tests/browser/recovery-crash.spec.ts
