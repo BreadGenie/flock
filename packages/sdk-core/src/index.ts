@@ -864,7 +864,7 @@ export class Call {
       this.publications.clear();this.send=undefined;
     }else{
       for(const [id,c] of this.consumers){c.close();this.onTrackClosed?.(id);}
-      this.consumers.clear();this.recv=undefined;this.subscriptions=Promise.resolve();
+      this.consumers.clear();this.recv=undefined;this.pendingSubscriptions.clear();this.subscriptions=Promise.resolve();
     }
     old.close();await this.request("closeTransport",{transportId:old.id});
     if(generation!==this.generation)return;
@@ -992,13 +992,14 @@ export class Call {
     }
     return result;
   }
+  private pendingSubscriptions=new Map<string,Promise<void>>();
   private subscribe(id: string, connection?: string) {
-    if(this.exhaustedSubscriptions.has(id))return;
+    if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
     this.seenProducers.add(id);
     const generation = this.generation, recv = this.recv, device = this.device;
     const current = () => generation === this.generation && this.recv === recv &&
       this.state === "joined" && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
-    this.subscriptions = this.subscriptions.then(async () => {
+    const work=(async () => {
       if (!current() || this.consumers.has(id) || !recv || !device) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
@@ -1026,7 +1027,7 @@ export class Call {
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
-            if (generation === this.generation) {
+            if (generation === this.generation && this.recv===recv) {
               try {
                 await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
               } catch (error) {
@@ -1039,7 +1040,12 @@ export class Call {
         }
         await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
       }
-    });
+    })();
+    this.pendingSubscriptions.set(id,work);
+    void work.finally(()=>{if(this.pendingSubscriptions.get(id)===work)this.pendingSubscriptions.delete(id);}).catch(()=>{});
+    // mediasoup-client coalesces concurrent consume calls into receive SDP
+    // batches. Preserve the public join barrier without serial negotiations.
+    this.subscriptions=Promise.all([this.subscriptions,work]).then(()=>{});
   }
   publish(source: Source, deviceId?: string): Promise<MediaStreamTrack> {
     const pending = this.publishing.get(source);
@@ -1324,6 +1330,7 @@ export class Call {
     this.publishing.clear();
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
+    this.pendingSubscriptions.clear();
     this.socket = undefined;
     clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
     for (const track of this.retained.values()) track.stop();
