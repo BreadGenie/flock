@@ -842,11 +842,11 @@ export class Call {
       });
       this.localConnection=joined.connection;
       await this.trackRosterSize(joined);
-      if(this.demandConfigured)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
+      if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
       check();this.change("joined");
       const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
       for(const p of startup){
-        if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
+        if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&this.announced.get(p.id)?.source!=='screen'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
         this.queuePublication(p);
       }
       await this.subscriptions;
