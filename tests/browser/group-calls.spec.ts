@@ -78,11 +78,31 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   console.log('GROUP_RESULT',JSON.stringify({cpu:cpu().map(row=>({pid:row.pid,percent:100*(row.ticks-(cpuStart.find(r=>r.pid===row.pid)?.ticks??row.ticks))/(Date.now()-cpuAt)*10})),browser:browser.browserType().name(),count,joins,microphoneIds,receivers:rows}));
   // Promote a previously quiet publisher, then require its decoded audio at
   // every other receiver inside the speaker-selection budget.
-  const promoted=count-1,promotedId=microphoneIds[promoted]!;
-  await Promise.all(pages.slice(0,-1).map(p=>armSpeakerWaveform(p,promotedId)));
-  const switchAt=Date.now();await pages[promoted].evaluate(()=>{(window as any).groupAudio.gain.gain.value=.95;});
-  const switches=await Promise.all(pages.slice(0,-1).map(async(p,receiver)=>{const at=await speakerWaveformTime(p);return {receiver,ms:at===null?null:at-switchAt};}));
-  console.log('GROUP_SWITCH_DIAGNOSTIC',JSON.stringify({count,switchAt,switches,traces:await Promise.all(pages.map(p=>p.evaluate(()=>({trace:(window as any).groupTrace,probe:(window as any).groupSpeakerProbe}))))}));
+  const promoted=count-1;
+  let promotedId=microphoneIds[promoted]!,switchAt=0;
+  let switches:{receiver:number;ms:number|null}[]=[];
+  const measured:{receiver:number;ms:number|null}[][]=[];
+  for(let run=0;run<Number(process.env.GROUP_SPEAKER_RUNS??1);run++){
+   if(run){
+    // Each repetition is a new publication: every remote consumer is cold.
+    await pages[promoted].getByRole('button',{name:'Microphone',exact:true}).click();
+    await expect.poll(()=>pages[0].evaluate(id=>(window as any).jetbridge.getSnapshot().publications.some((p:any)=>p.id===id),promotedId)).toBe(false);
+    await pages[promoted].getByRole('button',{name:'Microphone',exact:true}).click();
+    await expect.poll(()=>pages[promoted].evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.mic)).toBe(true);
+    promotedId=await pages[0].evaluate(()=>{const s=(window as any).jetbridge.getSnapshot(),c=s.participants.find((p:any)=>p.subject==='group-'+(s.participants.length-1)).connection;return s.publications.find((p:any)=>p.connection===c&&p.source==='mic')?.id;});
+    expect(promotedId).toBeTruthy();
+    await pages[0].waitForTimeout(1000);
+   }
+   await Promise.all(pages.slice(0,-1).map(p=>armSpeakerWaveform(p,promotedId)));
+   switchAt=Date.now();await pages[promoted].evaluate(()=>{(window as any).groupAudio.gain.gain.value=.95;});
+   switches=await Promise.all(pages.slice(0,-1).map(async(p,receiver)=>{const at=await speakerWaveformTime(p);return {receiver,ms:at===null?null:at-switchAt};}));
+   measured.push(switches);
+   console.log('GROUP_SWITCH_DIAGNOSTIC',JSON.stringify({count,run,switchAt,switches,traces:await Promise.all(pages.map(p=>p.evaluate(()=>({trace:(window as any).groupTrace,probe:(window as any).groupSpeakerProbe}))))}));
+  }
+  if(process.env.GROUP_SPEAKER_RUNS){
+   for(const sample of measured)for(const row of sample){expect(row.ms).not.toBeNull();expect(row.ms!).toBeLessThan(1000);}
+   return;
+  }
   // Leave/rejoin one member. The other members retain their existing paths.
   const target=pages.at(-1)!,observer=pages[0];const unaffectedBefore=await sampleInbound(pages[1]);
   await target.getByRole('button',{name:'Leave',exact:true}).click();
