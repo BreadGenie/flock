@@ -11,3 +11,15 @@ test('one omitted level report cannot evict a fresh speaker for a quieter challe
  selection.observe([{id:'a',db:-10},{id:'b',db:-20},{id:'quiet',db:-15}],500);
  assert.deepEqual(selection.select('receiver',ids,500),['a','b','quiet'],'a real 6 dB challenger still switches immediately');
 });
+
+test('ordinary windows allow a 3 dB challenger while the larger-room margin stays 6 dB',()=>{
+ const ordinary=new AudioSelection(0,3),larger=new AudioSelection(0);
+ const ids=['a','b','c','challenger'];
+ for(const selection of [ordinary,larger]){
+  selection.observe([{id:'a',db:-10},{id:'b',db:-20},{id:'c',db:-30},{id:'challenger',db:-60}],0);
+  selection.select('receiver',ids,0);
+  selection.observe([{id:'a',db:-10},{id:'b',db:-20},{id:'c',db:-30},{id:'challenger',db:-27}],100);
+ }
+ assert.deepEqual(ordinary.select('receiver',ids,100),['a','b','challenger']);
+ assert.deepEqual(larger.select('receiver',ids,100),['a','b','c']);
+});

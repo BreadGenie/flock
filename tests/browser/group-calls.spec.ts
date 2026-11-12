@@ -44,7 +44,7 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    await p.evaluate(()=>{const w=window as any,join=w.jetbridge.join.bind(w.jetbridge);w.jetbridge.join=async(...args:any[])=>{w.groupJoinResult=undefined;try{await join(...args);w.groupJoinResult={ok:true,at:Date.now()};}catch(error:any){w.groupJoinResult={ok:false,code:error.code};throw error;}};w.groupErrors=[];let last:unknown;w.jetbridge.subscribe(()=>{const error=w.jetbridge.getSnapshot().error;if(error&&error!==last){last=error;w.groupErrors.push({name:error.name,code:error.code,message:error.message});}});});
    await p.locator('#room').fill(room);await p.locator('#subject').fill('group-'+i);
    const began=Date.now();await p.locator('#join').click();await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(p.getByLabel('Connection state')).toHaveText('joined');joins.push((await p.evaluate(()=>(window as any).groupJoinResult.at))-began);expect(joins.at(-1)).toBeLessThan(3000);
-   if(i<4||i===count-1){await p.getByRole('button',{name:'Microphone',exact:true}).click({timeout:5000});await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.mic)).toBe(true);}
+   if(i<4||i===count-1){await p.getByRole('button',{name:'Microphone',exact:true}).press('Enter',{timeout:5000});await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.mic)).toBe(true);}
    await p.getByRole('button',{name:'Camera',exact:true}).click({timeout:5000});
    await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.camera)).toBe(true);
    console.log('GROUP_JOIN',JSON.stringify({count,participant:i,ms:joins.at(-1)}));
@@ -85,9 +85,9 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   for(let run=0;run<Number(process.env.GROUP_SPEAKER_RUNS??1);run++){
    if(run){
     // Each repetition is a new publication: every remote consumer is cold.
-    await pages[promoted].getByRole('button',{name:'Microphone',exact:true}).click();
+    await pages[promoted].getByRole('button',{name:'Microphone',exact:true}).press('Enter');
     await expect.poll(()=>pages[0].evaluate(id=>(window as any).jetbridge.getSnapshot().publications.some((p:any)=>p.id===id),promotedId)).toBe(false);
-    await pages[promoted].getByRole('button',{name:'Microphone',exact:true}).click();
+    await pages[promoted].getByRole('button',{name:'Microphone',exact:true}).press('Enter');
     await expect.poll(()=>pages[promoted].evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.mic)).toBe(true);
     promotedId=await pages[0].evaluate(()=>{const s=(window as any).jetbridge.getSnapshot(),c=s.participants.find((p:any)=>p.subject==='group-'+(s.participants.length-1)).connection;return s.publications.find((p:any)=>p.connection===c&&p.source==='mic')?.id;});
     expect(promotedId).toBeTruthy();
