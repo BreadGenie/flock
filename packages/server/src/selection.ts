@@ -21,7 +21,8 @@ export class AudioSelection {
     for(const id of ranked)if(selected.length<3&&!selected.includes(id))selected.push(id);
     const challenger=ranked.find(id=>!selected.includes(id));
     const weakest=[...selected].sort((a,b)=>this.compare(b,a))[0];
-    if(challenger&&weakest&&((this.levels.get(challenger)?.epoch===this.epoch&&this.levels.get(weakest)?.epoch!==this.epoch)||(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+6)){
+    // A departed/silent speaker's historical level cannot challenge a current one.
+    if(challenger&&weakest&&this.levels.get(challenger)?.epoch===this.epoch&&(this.levels.get(weakest)?.epoch!==this.epoch||(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+6)){
       const old=this.challengers.get(receiver);
       if(this.challengerHoldMs===0||old?.id===challenger&&now-old.since>=this.challengerHoldMs){selected[selected.indexOf(weakest)]=challenger;this.challengers.delete(receiver);}
       else if(old?.id!==challenger)this.challengers.set(receiver,{id:challenger,since:now});
