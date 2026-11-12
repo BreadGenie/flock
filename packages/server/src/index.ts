@@ -471,7 +471,7 @@ export async function start(
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
   const createRoom=(project:string,session:string):Room=>{
-    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -580,7 +580,8 @@ export async function start(
                   // (12 shards at 4 Hz) wedges the loop in large rooms while
                   // buying nothing for the sub-second switch budget.
                   // A change in the room's leading microphones reconciles at once,
-                  // and again once the 200 ms challenger hold has elapsed.
+                  // and again after the large-room challenger hold. Ordinary rooms
+                  // already use a 250 ms averaged level window without an extra hold.
                   home.shard.observer.on('volumes',rows=>{
                     const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
                     const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();

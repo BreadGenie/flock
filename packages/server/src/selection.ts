@@ -1,5 +1,6 @@
 /** Room-wide level history; a receiver excludes itself before choosing three slots. */
 export class AudioSelection {
+  constructor(private challengerHoldMs=200){}
   private levels=new Map<string,{db:number;at:number;epoch:number}>();
   private epoch=0;
   private slots=new Map<string,string[]>();
@@ -22,8 +23,8 @@ export class AudioSelection {
     const weakest=[...selected].sort((a,b)=>this.compare(b,a))[0];
     if(challenger&&weakest&&((this.levels.get(challenger)?.epoch===this.epoch&&this.levels.get(weakest)?.epoch!==this.epoch)||(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+6)){
       const old=this.challengers.get(receiver);
-      if(old?.id!==challenger)this.challengers.set(receiver,{id:challenger,since:now});
-      else if(now-old.since>=200){selected[selected.indexOf(weakest)]=challenger;this.challengers.delete(receiver);}
+      if(this.challengerHoldMs===0||old?.id===challenger&&now-old.since>=this.challengerHoldMs){selected[selected.indexOf(weakest)]=challenger;this.challengers.delete(receiver);}
+      else if(old?.id!==challenger)this.challengers.set(receiver,{id:challenger,since:now});
     }else this.challengers.delete(receiver);
     this.slots.set(receiver,selected);return selected;
   }
