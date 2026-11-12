@@ -22,7 +22,7 @@ export class AudioSelection {
     const challenger=ranked.find(id=>!selected.includes(id));
     const weakest=[...selected].sort((a,b)=>this.compare(b,a))[0];
     // A challenger must be observed now, but a single omitted incumbent report
-    // is not proof of silence. Its fresh level retains the 6 dB margin until
+    // is not proof of silence. Its fresh level retains the configured margin until
     // the normal 800 ms freshness bound expires.
     if(challenger&&weakest&&this.levels.get(challenger)?.epoch===this.epoch&&(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+this.challengerMarginDb){
       const old=this.challengers.get(receiver);

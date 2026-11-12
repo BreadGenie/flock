@@ -585,7 +585,7 @@ export async function start(
                   home.shard.observer.on('volumes',rows=>{
                     const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
                     const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();
-                    // A receiver excludes itself: its weakest slot can cross the 6 dB
+                    // A receiver excludes itself: its weakest slot can cross the configured
                     // margin without changing the global top-three set. Ordinary
                     // rooms reconcile that report immediately; large-room report
                     // coalescing and its 200 ms cadence remain bounded as before.
