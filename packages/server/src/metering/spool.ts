@@ -114,7 +114,7 @@ export class Spool {
  health(){
   const pending=(this.db.prepare('SELECT pending FROM capacity WHERE id=1').get() as any).pending as number;
   const row=this.db.prepare('SELECT d.* FROM delivery_rejection d JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY r.id LIMIT 1').get() as any;
-  return {pending,rejected:row?{id:row.id,code:row.code,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file> --control http://127.0.0.1:7890'}:null};
+  return {pending,rejected:row?{id:row.id,code:row.code,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file>'}:null};
  }
  close(){this.db.close();}
 }

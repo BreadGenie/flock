@@ -585,7 +585,14 @@ export async function start(
                   home.shard.observer.on('volumes',rows=>{
                     const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
                     const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();
-                    if(lead===currentRoom.audioLead)return;
+                    // A receiver excludes itself: its weakest slot can cross the 6 dB
+                    // margin without changing the global top-three set. Ordinary
+                    // rooms reconcile that report immediately; large-room report
+                    // coalescing and its 200 ms cadence remain bounded as before.
+                    if(lead===currentRoom.audioLead){
+                      if(participantLimit<=25)reconcileAudio(currentRoom);
+                      return;
+                    }
                     currentRoom.audioLead=lead;reconcileAudio(currentRoom);
                     setTimeout(()=>{if(currentRoom.peers.size)reconcileAudio(currentRoom);},210).unref();
                   });
