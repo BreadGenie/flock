@@ -24,7 +24,7 @@ def setup():
     return project, claims
 
 def test_spotlight_is_typed_idempotent_and_audited():
-    project, _ = setup()
+    project, claims = setup()
     op = dict(kind='spotlight', room='room', subject='alice', operation_id='spot-' + uuid.uuid4().hex)
     first = moderate(project, op)
     assert first['accepted'] is True
@@ -32,8 +32,8 @@ def test_spotlight_is_typed_idempotent_and_audited():
     with pytest.raises(ControlError, match='operation_conflict'):
         moderate(project, dict(op, subject='bob'))
     assert frappe.db.get_value('Operation', digest([project, op['operation_id']]), 'status') == 'accepted'
-    rows = [r for r in pending({}) if r['payload'].get('subject') == 'alice' and r['payload'].get('reason') == 'spotlight']
-    assert rows, 'spotlight waits for gateway delivery like other moderation'
+    rows = [r for r in pending({'sessions':[dict(project=project,room='room',session=claims['session'])]}) if r['payload'].get('subject') == 'alice' and r['payload'].get('reason') == 'spotlight']
+    assert len(rows) == 1, 'spotlight waits for gateway delivery like other moderation'
 
 def test_spotlight_rejects_unknown_room_and_subject():
     project, _ = setup()
