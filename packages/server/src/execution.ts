@@ -28,8 +28,8 @@ export class ExecutionPool{
  private failures=new Set<Promise<void>>();
  private stopped=new Set<string>();
  private shards=new Map<string,Promise<ExecutionShard>>();
- private constructor(private store:Store,private options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){}
- static async create(store:Store,options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){
+ private constructor(private store:Store,private options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;audioLevelInterval?:100|250;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){}
+ static async create(store:Store,options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;audioLevelInterval?:100|250;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){
   const limit=options.roomWorkerParticipantLimit??125;
   if(!Number.isSafeInteger(limit)||limit<1)throw Error('Room Worker participant limit must be a positive safe integer');
   options={...options,roomWorkerParticipantLimit:limit};
@@ -104,7 +104,7 @@ export class ExecutionPool{
    pending=(async()=>{
     const router=await slot.worker.createRouter({mediaCodecs:codecs});
     try{
-     const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:250});
+     const observer=await router.createAudioLevelObserver({maxEntries:1004,threshold:-80,interval:this.options.audioLevelInterval??250});
      const shard:ExecutionShard={id:String(index),generation:randomUUID(),project,session,worker:slot.worker,rtc:slot.rtc,router,observer,lease:0,index,participants:0};
      await this.renew(shard);this.inventory.add(shard);return shard;
     }catch(error){router.close();throw error;}
