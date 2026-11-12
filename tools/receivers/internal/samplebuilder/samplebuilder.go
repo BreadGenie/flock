@@ -60,6 +60,9 @@ type SampleBuilder struct {
 // Several depacketizers are available in package github.com/pion/rtp/codecs.
 func New(maxLate uint16, depacketizer rtp.Depacketizer, sampleRate uint32, opts ...Option) *SampleBuilder {
 	s := &SampleBuilder{maxLate: maxLate, depacketizer: depacketizer, sampleRate: sampleRate, buffer: make(map[uint16]*rtp.Packet), preparedSamples: make(map[uint16]*media.Sample)}
+	// A packet-count window alone can retain one lost packet for tens of
+	// seconds at thumbnail rates. Bound assembly by RTP media time too.
+	WithMaxTimeDelay(500 * time.Millisecond)(s)
 	for _, o := range opts {
 		o(s)
 	}
