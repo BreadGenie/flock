@@ -7,7 +7,9 @@ for(const [endpoint,valid] of checks){
  try{
   const response=await fetch(endpoint,{signal:AbortSignal.timeout(3000)});
   if(!response.ok)throw Error(`HTTP ${response.status}`);
-  if(!valid(await response.json()))throw Error('invalid or degraded response');
+  const data=await response.json();
+  if(data.metering?.rejected){const r=data.metering.rejected;throw Error(`Metering FIFO head ${r.id} rejected: ${r.code}; age ${r.ageSeconds}s; review exact payload under decision 0011, then run ${r.quarantineCommand}`);}
+  if(!valid(data))throw Error('invalid or degraded response');
  }catch(error){
   console.error(`Browser gate refused: stack unhealthy at ${endpoint}: ${error.message}; run ./scripts/dev.sh start and verify health`);
   process.exitCode=1;break;

@@ -56,6 +56,9 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
    const end=utc();
    for(const [id,r] of relay) {
     if(!r.dirty)continue;
+    // No authorized interval exists when an attachment first appears after expiry.
+    // Do not invent an earlier start or move expiry to manufacture billable time.
+    if(expiry(r.b)<r.start)continue;
     if(r.period!==end.slice(0,7)){
      spool.finish('allocation-'+id+'-'+r.period);r.total=0n;r.start=end;r.period=end.slice(0,7);
     }
@@ -73,7 +76,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
     const now=Date.now();
     const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
     const previous=r.connectedAt;r.connectedAt=connected?now:undefined;
-    if(!connected)continue;
+    if(!connected || expiry(r.b)<r.start || end<r.start)continue;
     // Require consecutive native connectivity observations. A stalled sampler
     // cannot turn an unobserved gap into duration; ICE consent bounds liveness.
     if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
@@ -102,6 +105,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  // Upload latency must never hold the native observation cadence hostage.
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
+  health:()=>spool.health(),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
    const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);

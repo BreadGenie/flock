@@ -144,3 +144,13 @@ test('a full spool preserves restart custody until rejected delivery has a durab
   assert.equal(spool.append({...bad,source_id:'new'}).sequence,'1');
  }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('a rejected FIFO head exposes durable age and reviewed quarantine guidance',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-health-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,'spool.sqlite');let spool=new Spool(path);
+ spool.append({project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'0',window_start:'2026-11-06 00:00:02',window_end:'2026-11-06 00:00:01'});
+ await assert.rejects(spool.flushBatch(async()=>({results:[],error:{code:'reversed_window'}})));
+ spool.close();spool=new Spool(path);
+ try{const health=spool.health();assert.equal(health.pending,1);assert.equal(health.rejected?.code,'reversed_window');assert.ok(health.rejected!.ageSeconds>=0);assert.match(health.rejected!.quarantineCommand,/quarantine-checkpoint.py/);}
+ finally{spool.close();}
+});

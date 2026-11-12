@@ -10,6 +10,7 @@ export class Spool {
   this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
    CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, body TEXT NOT NULL, ack INTEGER NOT NULL DEFAULT 0);
    CREATE INDEX IF NOT EXISTS records_pending ON records(ack,id);
+   CREATE TABLE IF NOT EXISTS delivery_rejection(id INTEGER PRIMARY KEY, code TEXT NOT NULL, since INTEGER NOT NULL);
    CREATE TABLE IF NOT EXISTS active(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS restart_tails(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS cursors(identity TEXT PRIMARY KEY, sequence TEXT NOT NULL);
@@ -78,7 +79,11 @@ export class Spool {
     for(const row of batch.slice(0,result.results.length))this.db.prepare('UPDATE records SET ack=1 WHERE id=?').run(row.id);
     this.db.exec('COMMIT');
    }catch(error){this.db.exec('ROLLBACK');throw error;}
-   if(result.error)throw Error(result.error.code);
+   if(result.error){
+    const head=batch[result.results.length];
+    if(head)this.db.prepare('INSERT INTO delivery_rejection VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET code=excluded.code').run(head.id,result.error.code,Date.now());
+    throw Error(result.error.code);
+   }
    if(result.results.length!==batch.length)throw Error('usage_not_accepted');
    pending.splice(0,batch.length);
   }
@@ -105,6 +110,11 @@ export class Spool {
    this.append({...b,waived:true,reason:'unprovable_close_tail'});
    this.db.prepare('DELETE FROM active WHERE identity=?').run(row.identity);
   }
+ }
+ health(){
+  const pending=(this.db.prepare('SELECT pending FROM capacity WHERE id=1').get() as any).pending as number;
+  const row=this.db.prepare('SELECT d.* FROM delivery_rejection d JOIN records r ON r.id=d.id WHERE r.ack=0 ORDER BY r.id LIMIT 1').get() as any;
+  return {pending,rejected:row?{id:row.id,code:row.code,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file> --control http://127.0.0.1:7890'}:null};
  }
  close(){this.db.close();}
 }
