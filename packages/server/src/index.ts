@@ -471,7 +471,7 @@ export async function start(
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
   const createRoom=(project:string,session:string):Room=>{
-    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;

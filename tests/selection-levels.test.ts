@@ -23,3 +23,19 @@ test('ordinary windows allow a 3 dB challenger while the larger-room margin stay
  assert.deepEqual(ordinary.select('receiver',ids,100),['a','b','challenger']);
  assert.deepEqual(larger.select('receiver',ids,100),['a','b','c']);
 });
+
+test('ordinary speakers tolerate one missing window but retire after three missing windows',()=>{
+ const ordinary=new AudioSelection(0,3,300),larger=new AudioSelection(0);
+ const ids=['a','b','retired','challenger'];
+ for(const selection of [ordinary,larger]){
+  selection.observe([{id:'a',db:-10},{id:'b',db:-10},{id:'retired',db:-10},{id:'challenger',db:-60}],0);
+  assert.deepEqual(selection.select('receiver',ids,0),['a','b','retired']);
+  for(const at of [100,200]){
+   selection.observe([{id:'a',db:-10},{id:'b',db:-10},{id:'challenger',db:-10}],at);
+   assert.deepEqual(selection.select('receiver',ids,at),['a','b','retired']);
+  }
+  selection.observe([{id:'a',db:-10},{id:'b',db:-10},{id:'challenger',db:-10}],300);
+ }
+ assert.deepEqual(ordinary.select('receiver',ids,300),['a','b','challenger']);
+ assert.deepEqual(larger.select('receiver',ids,300),['a','b','retired']);
+});
