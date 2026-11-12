@@ -422,6 +422,10 @@ export class Call {
       }
     }
     if(evidence){
+      // A transport snapshot reads the native connection once instead of once
+      // per track. Receiver identities fence every counter in the shared report.
+      const receiveRows=this.recv?await this.boundedStats(this.recv):[];
+      if(generation!==this.generation)return;
       for(const producer of evidence.producers){
         if(producer.connection===evidence.connection||this.policyPaused.has(producer.id))continue;
         if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
@@ -431,7 +435,9 @@ export class Call {
         if(!this.seenProducers.has(producer.id) && !this.tombstones.has(producer.id))this.subscribe(producer.id,producer.connection);
         const c=this.consumers.get(producer.id);
         if(!c)continue;
-        const rows=await this.boundedStats(c);
+        const ssrcs=new Set(c.rtpParameters.encodings?.flatMap(e=>typeof e.ssrc==='number'?[e.ssrc]:[])??[]);
+        const rows=receiveRows.length?receiveRows.filter(r=>r.type==='inbound-rtp' &&
+          (ssrcs.has(r.ssrc)||r.trackIdentifier===c.track.id)):await this.boundedStats(c);
         if(generation!==this.generation)return;
         const r=rows.find(r=>r.type==="inbound-rtp");
         // Sparse DTX and static sources provide insufficient evidence of expected media.
