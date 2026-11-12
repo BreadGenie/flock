@@ -4,11 +4,13 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 attempt="${1:?Usage: group-calls-gate.sh 1|2}"
 [[ "$attempt" == 1 || "$attempt" == 2 ]] || exit 2
-[[ ! -e "docs/group-calls-artifacts/gate-$attempt-stack.log" ]] || { echo "Attempt $attempt already has evidence; refusing overwrite"; exit 2; }
+prefix=${GROUP_GATE_PREFIX:-gate}
+[[ "$prefix" == gate || "$prefix" == followup-gate ]] || exit 2
+[[ ! -e "docs/group-calls-artifacts/$prefix-$attempt-stack.log" ]] || { echo "Attempt $prefix-$attempt already has evidence; refusing overwrite"; exit 2; }
 result=0
 run() {
   local label="$1"; shift
-  ./scripts/scale-evidence.sh "docs/group-calls-artifacts/gate-$attempt-$label.log" "$@"
+  ./scripts/scale-evidence.sh "docs/group-calls-artifacts/$prefix-$attempt-$label.log" "$@"
   local status=$?
   echo "$label EXIT=$status"
   [[ "$status" == 0 ]] || result=1
