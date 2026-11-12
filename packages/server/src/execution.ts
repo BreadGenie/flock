@@ -125,6 +125,7 @@ export class ExecutionPool{
   else if(!this.stopped.has(shard.generation))throw Error('Native stop proof unavailable');
   await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
  }
+ activeShards(){return [...this.inventory];}
  async snapshot(){return Promise.all(this.slots.map(async(s,index)=>{
   const udp=await udpObservation(s.port,this.options.receive,this.options.send);
   const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,available:!s.dead&&!s.worker.closed,udp};

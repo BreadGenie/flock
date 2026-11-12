@@ -8,17 +8,19 @@ import frappe
 from frappe.utils import get_datetime, now_datetime
 from .operations import ControlError, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
-from . import sessions
+from . import sessions, endpoints
 
 def moderate(project, b):
     kind = b.get('kind')
-    if kind not in ('remove_participant','ban_subject','end_room','spotlight') or not b.get('operation_id'):
+    if kind not in ('remove_participant','ban_subject','end_room','spotlight','close_endpoint') or not b.get('operation_id'):
         raise ControlError('invalid_request')
     room = name(b.get('room'))
     if kind == 'spotlight' and b.get('subject') is None:
         subject = None
     else:
         subject = name(b.get('subject')) if kind != 'end_room' else None
+    endpoint = name(b.get('endpoint')) if kind == 'close_endpoint' else None
+    if kind == 'close_endpoint' and b.get('session') is None: raise ControlError('session_required')
     def apply():
         rid = digest([project,room])
         # Order against concurrent activations of this room; unrelated rooms
@@ -43,7 +45,13 @@ def moderate(project, b):
         if kind == 'ban_subject':
             bans = json.loads(frappe.db.get_value('Room',rid,'banned_subjects') or '[]')
             frappe.db.set_value('Room',rid,'banned_subjects',json.dumps(sorted(set(bans+[subject]))))
+        if kind in ('close_endpoint','remove_participant'):
+            if not selected or selected['status'] != 'active': raise ControlError('session_ended')
+            targets = [endpoint] if endpoint else frappe.get_all('Grant', filters=dict(project=project, session=session, subject=subject), pluck='endpoint', limit_page_length=0)
+            for target in set(targets): endpoints.close(project, session, subject, target)
         filters = dict(project=project,session=session,status=['in',['intended','active']])
+        if kind in ('close_endpoint','remove_participant'): filters.pop('status')
+        if endpoint: filters['endpoint'] = endpoint
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
         for cid in connections: frappe.db.set_value('Connection Intent',cid,'status','revoked')
@@ -52,8 +60,8 @@ def moderate(project, b):
         for cid in connections:
             generation = frappe.db.get_value('Connection Intent',cid,'generation')
             if generation: assignments.setdefault(generation,[]).append(cid)
-            else: unassigned.append(cid)
-        return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=connections,assignments=assignments,unassigned=unassigned)
+            elif kind not in ('close_endpoint','remove_participant'): unassigned.append(cid)
+        return dict(accepted=True,project=project,room=room,session=session,subject=subject,reason=kind,connections=connections,assignments=assignments,unassigned=unassigned,**({'endpoint':endpoint} if endpoint else {}))
     if b.get('expected_resource_version') is None:
         return execute_fast(project,b['operation_id'],dict(kind=kind,payload=b),apply)
     return execute(project,b['operation_id'],dict(kind=kind,payload=b),b.get('expected_resource_version'),apply)
@@ -115,6 +123,7 @@ def activate(b):
     assignment=frappe.db.get_value('Execution Assignment',digest([b['project'],row.session,b['generation']]),['lease_expires_at','status'],as_dict=True)
     if row.project!=b['project'] or row.status!='intended' or get_datetime(row.expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None) or not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at)<=datetime.now(timezone.utc).replace(tzinfo=None): raise ControlError('authority_expired')
     grant=json.loads(frappe.db.get_value('Grant',row.grant,'claims'))
+    endpoints.require_open(row.project, row.session, row.subject, row.endpoint)
     allowed(row.project,grant['room'],row.subject)
     frappe.db.set_value('Connection Intent',row.name,dict(status='active',generation=b['generation']))
     return dict(active=True)
@@ -134,10 +143,10 @@ def pending(b):
                 clauses.append("(project=%s and JSON_VALUE(payload,'$.session')=%s)")
                 values.extend([row['project'], row['session']])
         rows=frappe.db.sql("""select name,payload from `tabOutbox` where delivered_at is null
-            and topic in ('remove_participant','ban_subject','end_room','end_session','spotlight')
+            and topic in ('remove_participant','ban_subject','end_room','end_session','spotlight','close_endpoint')
             and ("""+' or '.join(clauses)+") order by creation asc limit 100", values, as_dict=True)
     else:
-        rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',['remove_participant','ban_subject','end_room','end_session','spotlight']]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
+        rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',['remove_participant','ban_subject','end_room','end_session','spotlight','close_endpoint']]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
     return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
 
 def receipt(b):
@@ -175,7 +184,15 @@ def receipt(b):
 def reconcile(b):
     # An expired intent cannot allocate or renew. Keep undelivered moderation rows
     # pending when a crashed worker's actual enforcement was not observed.
-    frappe.db.sql("update `tabConnection Intent` set status='expired' where status in ('intended','active') and expires_at <= %s", datetime.now(timezone.utc).replace(tzinfo=None))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if 'sessions' in b:
+        rows = b['sessions']
+        if not isinstance(rows, list) or len(rows) > 1024: raise ControlError('invalid_request')
+        for row in rows:
+            project, session = name(row.get('project')), name(row.get('session'))
+            frappe.db.sql("update `tabConnection Intent` set status='expired' where project=%s and session=%s and status in ('intended','active') and expires_at <= %s", (project, session, now))
+    else:
+        frappe.db.sql("update `tabConnection Intent` set status='expired' where status in ('intended','active') and expires_at <= %s", now)
     return dict(reconciled=True)
 
 def retire(b):
@@ -187,3 +204,23 @@ def retire(b):
     if frappe.db.exists('Execution Assignment',identity):
         frappe.db.set_value('Execution Assignment',identity,'status','retired')
     return dict(retired=True)
+
+
+def observe_closure(project, operation_id):
+    """Use durable native retirement proof, or a command with no native targets.
+
+    Never infer enforcement from connection release, missing sockets or an ACK
+    for a different generation. Non-retired owners still need native receipts.
+    """
+    key = digest([project, operation_id])
+    row = frappe.get_doc('Outbox', key, for_update=True)
+    if row.topic not in ('close_endpoint', 'remove_participant') or row.delivered_at:
+        return
+    payload = json.loads(row.payload)
+    receipts = json.loads(row.assignment_receipts or '{}')
+    for generation in payload['assignments']:
+        status = frappe.db.get_value('Execution Assignment', digest([project, payload['session'], generation]), 'status')
+        if status == 'retired': receipts.setdefault(generation, dict(proof='retired_assignment'))
+    if all(g in receipts for g in payload['assignments']) and not payload.get('unassigned'):
+        frappe.db.set_value('Outbox', key, dict(delivered_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            assignment_receipts=json.dumps(receipts), enforcement_receipt=json.dumps(dict(reason=payload['reason'], assignments=receipts))))

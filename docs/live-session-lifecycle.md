@@ -21,3 +21,35 @@ For existing protocol-1 consumers, unbound issuance and join are restricted to i
 Gateway privately resolves the opaque grant's saved identity before placement, then admits transactionally against that session's assignment. Participant counts remain observations. Placement, deadlines, moderation targets and meter connection attribution retain the authoritative session; late historical meter evidence remains attributed to the old session. Participant removal/spotlight require explicit session after incarnation 1; durable bans/end_room keep Room semantics. Retained old moderation operations replay their historical targets, and explicit stale selection rejects.
 
 No destructive migration/backfill is needed. Existing incarnation-1 Session rows are selected under the Room lock without changing identity or history. `control-bench.sh migrate` adds only the `(project,room,incarnation)` lookup index. Contradictory multiple active/ending rows, unknown statuses and exhausted incarnation bounds fail closed; operators must investigate rather than silently relabeling data. Provisioning and Suite integration are separate batches.
+
+## Endpoint departure and removal for the Suite pilot
+
+Backend-authenticated `/v1/moderation` additionally accepts `kind=close_endpoint`,
+with explicit current `session`, `room`, `subject`, `endpoint` and stable
+`operation_id`. It durably closes that endpoint within the selected session and
+revokes all its connection intents, including already-released history. Old
+unused grants, inspection, admission, activation and renewal are fenced. A closed
+endpoint never reopens; an explicitly authorized new endpoint may join the same
+active session after enforcement proof.
+
+`remove_participant` now closes every previously issued endpoint for that subject
+in the selected session before returning acceptance. It still does not ban:
+fresh backend authorization can select a new endpoint. The Suite adapter removes
+membership first and requires host readmission before doing so. Room-wide bans
+and end semantics remain distinct.
+
+`Endpoint Closure` is an additive authority DocType, keyed by the digest of
+project/session/subject/endpoint. Migrate the owned control site before using
+this coherent gateway/control version. Receipts with no native targets can be
+completed from the durable fence; recorded retired assignments provide local
+stop proof under the existing retirement/lease assumptions. Connection release,
+missing sockets or an unknown execution generation are never sufficient proof.
+
+The gateway registers pending attachments before sending admit, so an admit
+response held after commit cannot install a peer after closure is acknowledged.
+It also drains accepted socket requests and closes late native results before
+its barrier/receipt. Duplicate grant admissions still reach the existing
+single-use transaction and preserve replay/backpressure semantics. Ordinary
+gateway reconciliation is scoped to its observed sessions rather than scanning
+unrelated rooms. Historical closure/operation identities remain retained; this
+slice does not introduce an archival policy or claim distributed clock safety.

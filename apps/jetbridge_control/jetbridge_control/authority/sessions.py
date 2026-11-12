@@ -126,4 +126,6 @@ def inspect_grant(b):
     if b.get('session') is None and claims['incarnation'] != 1: raise ControlError('session_required')
     if b.get('session') is not None and (b['session'], b.get('incarnation')) != (claims['session'], claims['incarnation']):
         raise ControlError('scope_mismatch')
-    return dict(session=claims['session'], incarnation=claims['incarnation'])
+    from .endpoints import require_open
+    require_open(claims['project'], claims['session'], claims['subject'], claims['endpoint'])
+    return dict(session=claims['session'], incarnation=claims['incarnation'], connection=claims['connection'])

@@ -25,6 +25,7 @@ type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
   shard:ExecutionShard;
   releaseHome:()=>void;
+  drained:()=>Promise<void>;
   demand: ReceiverDemand;
   demandProtocol:boolean;
   ws: WebSocket;
@@ -74,6 +75,8 @@ export async function start(
   const store = openStore();
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const rooms = new Map<string, Room>();
+  const nativeClosures = new Map<string,Promise<void>>();
+  const attachments = new Set<{connection:string;project:string;room:string;session:string;shard:ExecutionShard;revoked:boolean}>();
   const cleanupTasks = new Set<Promise<unknown>>();
   const ownCleanup = (task:Promise<unknown>) => {
     cleanupTasks.add(task);void task.then(()=>cleanupTasks.delete(task),()=>cleanupTasks.delete(task));
@@ -238,6 +241,18 @@ export async function start(
         send(other.ws, { event: "producerClosed", data: { id: p.id } });
     }
     for (const { transport } of peer.transports.values()) transport.close();
+    // Expiration may interrupt an awaited native creation before its result is
+    // installed in peer.transports. Drain that socket's accepted requests, then
+    // close late results and obtain the native barrier before acknowledging.
+    const closure=(async()=>{
+      await peer.drained();
+      for(const {transport} of peer.transports.values())transport.close();
+      if(peer.shard.worker.closed)throw Error('Native stop proof pending');
+      await peer.shard.worker.dump();
+    })();
+    nativeClosures.set(peer.grant.connection,closure);
+    void closure.then(()=>{if(nativeClosures.get(peer.grant.connection)===closure)nativeClosures.delete(peer.grant.connection);},()=>{});
+    ownCleanup(closure.catch(()=>{}));
     reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
     if (!room.peers.size && !preserve && room.inflight===0) {
       clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();
@@ -314,7 +329,9 @@ export async function start(
         }
       }
       for(const room of renewedRooms)await refreshOrigins(room);
-      const rows=await store.call<any[]>('pending',{sessions:[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session}))});
+      const sessions=[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session}));
+      for(const pending of attachments.values())if(!sessions.some(row=>row.project===pending.project&&row.session===pending.session))sessions.push({project:pending.project,room:pending.room,session:pending.session});
+      const rows=await store.call<any[]>('pending',{sessions});
       for(const row of rows){
         if(row.payload.reason==='spotlight'){
           // Moderator spotlight overrides the automatic speaker spotlight in
@@ -329,21 +346,25 @@ export async function start(
           continue;
         }
         const room=rooms.get(roomKey(row.payload.project,row.payload.room));
-        if(!room || (row.payload.session && row.payload.session!==room.session))continue;
-        for(const shard of [...room.shards]){
+        if(room && row.payload.session && row.payload.session!==room.session)continue;
+        for(const shard of pool.activeShards().filter(shard=>shard.project===row.payload.project&&shard.session===row.payload.session)){
           const assigned=row.payload.assignments?.[shard.generation]??(row.payload.assignments?undefined:row.payload.connections);
           if(!assigned)continue;
           const key=row.id+':'+shard.generation;
           if(!enforced.has(key)){
-            const targets=[...room.peers].filter(p=>p.shard===shard&&assigned.includes(p.grant.connection));
-            if(targets.length!==assigned.length)continue;
-            for(const p of targets)expire(p,room,row.payload.reason);
+            // Register rejection before the native barrier. An accepted admit
+            // response may still be in flight: it must never install a peer
+            // after we acknowledge closure. Entries exist before admit is sent.
+            for(const pending of attachments)if(pending.shard===shard&&assigned.includes(pending.connection))pending.revoked=true;
+            const targets=room?[...room.peers].filter(p=>p.shard===shard&&assigned.includes(p.grant.connection)):[];
+            for(const p of targets)expire(p,room!,row.payload.reason);
+            await Promise.all(assigned.map((connection:string)=>nativeClosures.get(connection)));
             await shard.worker.dump();enforced.set(key,shard.generation);
           }
           await store.call('receipt',{id:row.id,project:row.payload.project,generation:shard.generation});enforced.delete(key);
         }
       }
-      await store.call("reconcile", {});
+      await store.call("reconcile", {sessions});
     } catch (e) { console.error("Authority delivery pending", (e as Error).message); }
     finally { polling = false; }
   };
@@ -510,6 +531,7 @@ export async function start(
               if(reserved>=Math.min(32,Math.max(1,available)))throw new AuthError("room_busy","Admission queue full; retry with jitter");
               reservations.set(admissionKey,reserved+1);
               let admitted:Grant|undefined;
+              let attachment:Parameters<typeof attachments.add>[0]|undefined;
               let inflightRoom:Room|undefined;
               let home:Awaited<ReturnType<ExecutionPool["reserve"]>>|undefined;
               let key=admissionKey;
@@ -526,17 +548,21 @@ export async function start(
                 // proof is consumed only after a live execution assignment exists.
                 // A reserve failure leaves the grant untouched and reusable.
                 try{
-                  const selected=await store.call<{session:string}>('inspect-grant',b);
+                  const selected=await store.call<{session:string;connection:string}>('inspect-grant',b);
                   const mapped=rooms.get(admissionKey);
                   // A stopped native owner may still have signaling cleanup in
                   // flight. Retry before consuming this successor's grant.
                   if(mapped && mapped.session!==selected.session)throw new AuthError('room_busy','Prior call cleanup is still in progress');
                   home=await pool.reserve(b.project,selected.session);
+                  if(!selected.connection)throw new AuthError('unsupported_protocol','Control must identify pending attachments');
+                  attachment={connection:selected.connection,project:b.project,room:b.room,session:selected.session,shard:home.shard,revoked:false};
+                  attachments.add(attachment);
                 }catch(error){if(error instanceof AuthError&&['replacement_unavailable','fence_required'].includes(error.code)){clearTimeout(authDeadline);ws.close(4003,'replacement_unavailable');}throw error;}
                 // One control transaction consumes the grant and activates the
                 // intent (single use, ban fencing, idempotency, outbox atomicity).
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
+                if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
                 key = roomKey(g.project, g.room);
                 // The read and the conditional insert share one synchronous
@@ -576,8 +602,9 @@ export async function start(
                 // A rejected join releases its activation in the catch handler.
                 if (room.peers.size >= participantLimit) throw new AuthError("room_full","This slice supports two participants");
 
+                if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 peer = {
-                  shard:home.shard,releaseHome:home.release,
+                  shard:home.shard,releaseHome:home.release,drained:()=>queue,
                   demand:admissionDemand,demandProtocol:b.receiverDemandProtocol===1,
                   ws,
                   authority: bootMs() + (g.exp * 1000 - Date.now()) - 100,
@@ -628,6 +655,7 @@ export async function start(
                 if(admitted&&!peer) await store.call("release-connection",{project:admitted.project,connection:admitted.connection}).catch(err=>console.error("Connection release pending",err.code));
                 throw e;
               }finally{
+                if(attachment)attachments.delete(attachment);
                 const count=(reservations.get(admissionKey)??1)-1;
                 if(count)reservations.set(admissionKey,count);else reservations.delete(admissionKey);
               }

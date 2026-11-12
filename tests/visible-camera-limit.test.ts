@@ -12,7 +12,7 @@ async function harness(port:number,rtcPort:number,options:Parameters<typeof star
     const grant=await (await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify({room:'visible-'+room,subject})})).json();
     const ws=new WebSocket(`ws://127.0.0.1:${port}/signal`);sockets.push(ws);await new Promise<void>(r=>ws.once('open',r));let sequence=0;
     const request=(method:string,data:unknown={})=>new Promise<any>((resolve,reject)=>{const id=++sequence;const timer=setTimeout(()=>{ws.off('message',receive);reject(new Error(method+' timed out'));},5000);function receive(raw:Buffer){const m=JSON.parse(String(raw));if(m.id===id){clearTimeout(timer);ws.off('message',receive);resolve(m);}}ws.on('message',receive);ws.send(JSON.stringify({id,method,data}));});
-    const joined=await request('join',{...grant,protocol:1});assert.ok(joined.result);return {request,joined:joined.result};
+    const joined=await request('join',{...grant,protocol:1});assert.ok(joined.result,'admission failed: '+JSON.stringify(joined.error));return {request,joined:joined.result};
   }
   return {app,sockets,client,close:async()=>{for(const ws of sockets)ws.terminate();await app.close();}};
 }

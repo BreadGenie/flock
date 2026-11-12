@@ -7,7 +7,7 @@ import time
 import uuid
 import frappe
 from frappe.utils import now_datetime, get_datetime
-from jetbridge_control.authority import sessions
+from jetbridge_control.authority import sessions, endpoints
 from jetbridge_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock_room, lock_session
 
 
@@ -59,6 +59,7 @@ def issue(project, b):
             raise ControlError('scope_mismatch')
         if selected['status'] != 'active': raise ControlError('session_ended')
         sid = selected['session']
+        endpoints.require_open(project, sid, subject, endpoint)
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
         claims = dict(v=1, iss='jetbridge-local', aud='jetbridge-participant', project=project, room=room,
@@ -94,6 +95,7 @@ def consume(b):
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
     def apply():
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
         if claims['exp'] <= time.time():
@@ -115,6 +117,7 @@ def consume(b):
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='intended', expires_at=grant.expires_at)
         # Recheck policy before returning the transaction outcome.
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
         return claims
@@ -152,9 +155,11 @@ def admit(b):
         # through commit. Repeat the policy check at the operation fence.
         if lock_room(grant.project, claims['room']) is None:
             raise ControlError('not_found')
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
     def apply():
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
         if claims['exp'] <= time.time():
