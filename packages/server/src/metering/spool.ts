@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 // SQLite FULL commits precede checkpoint acknowledgement. Never delete before receipt.
 export class Spool {
  private db: DatabaseSync;
+ private batching=false;
  constructor(path:string, private maxPending=100000, private limits:{maxPendingBytes?:number;maxActive?:number;maxCursors?:number}={}) {
   mkdirSync(dirname(path),{recursive:true,mode:0o700});
   this.db=new DatabaseSync(path);
@@ -27,7 +28,8 @@ export class Spool {
  }
  append(sample:Record<string,unknown>) {
   const identity=JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);
-  this.db.exec('BEGIN IMMEDIATE');
+  const ownTransaction=!this.batching;
+  if(ownTransaction)this.db.exec('BEGIN IMMEDIATE');
   try {
    const prior=this.db.prepare('SELECT sequence FROM cursors WHERE identity=?').get(identity) as any;
    // Retain source cursors for the spool lifetime: eviction would reopen an old
@@ -47,8 +49,17 @@ export class Spool {
     this.db.prepare('DELETE FROM active WHERE identity=?').run(identity);
     this.db.prepare('DELETE FROM restart_tails WHERE identity=?').run(identity);
    }
-   this.db.exec('COMMIT'); return body;
-  } catch(e) { this.db.exec('ROLLBACK');throw e; }
+   if(ownTransaction)this.db.exec('COMMIT'); return body;
+  } catch(e) { if(ownTransaction)this.db.exec('ROLLBACK');throw e; }
+ }
+ // One FULL durability boundary per native sampling tick, with all-or-none
+ // capacity/cursor updates. No transaction is held across asynchronous media I/O.
+ appendMany(samples:Record<string,unknown>[]){
+  if(!samples.length)return [];
+  this.db.exec('BEGIN IMMEDIATE');this.batching=true;
+  try{const rows=samples.map(sample=>this.append(sample));this.db.exec('COMMIT');return rows;}
+  catch(error){this.db.exec('ROLLBACK');throw error;}
+  finally{this.batching=false;}
  }
  async flush(send:(body:any)=>Promise<any>) {
   for(const row of this.db.prepare('SELECT id,body FROM records WHERE ack=0 ORDER BY id LIMIT 100').all() as any[]) {

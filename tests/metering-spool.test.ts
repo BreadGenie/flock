@@ -154,3 +154,16 @@ test('a rejected FIFO head exposes durable age and reviewed quarantine guidance'
  try{const health=spool.health();assert.equal(health.pending,1);assert.equal(health.rejected?.code,'reversed_window');assert.ok(health.rejected!.ageSeconds>=0);assert.match(health.rejected!.quarantineCommand,/quarantine-checkpoint.py/);}
  finally{spool.close();}
 });
+
+test('a sampling batch commits every checkpoint or retains all prior cursors on capacity failure',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-atomic-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let spool=new Spool(join(dir,'spool.sqlite'),2);t.after(()=>spool.close());
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ assert.throws(()=>spool.appendMany([sample,sample,sample]),/metering_spool_full/);
+ assert.equal(spool.health().pending,0);
+ const rows=spool.appendMany([sample,{...sample,cumulative:'200'}]);
+ assert.deepEqual(rows.map(r=>r.sequence),['1','2']);
+ spool.close();spool=new Spool(join(dir,'spool.sqlite'),2);
+ const delivered:any[]=[];await spool.flushBatch(async rows=>{delivered.push(...rows);return {results:rows.map(()=>({accepted:true}))};});
+ assert.deepEqual(delivered.map(r=>r.cumulative),['100','200']);assert.equal(spool.health().pending,0);
+});
