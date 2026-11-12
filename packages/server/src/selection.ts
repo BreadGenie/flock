@@ -12,7 +12,7 @@ export class AudioSelection {
   }
   private compare(a:string,b:string){
     const x=this.levels.get(a),y=this.levels.get(b);
-    return Number(y?.epoch===this.epoch)-Number(x?.epoch===this.epoch)||(y?.db??-127)-(x?.db??-127);
+    return (y?.db??-127)-(x?.db??-127);
   }
   rank(candidates:string[],now:number){return candidates.filter(id=>!this.observed||now-(this.levels.get(id)?.at??0)<800).sort((a,b)=>this.compare(a,b));}
   select(receiver:string,candidates:string[],now:number){
@@ -21,8 +21,10 @@ export class AudioSelection {
     for(const id of ranked)if(selected.length<3&&!selected.includes(id))selected.push(id);
     const challenger=ranked.find(id=>!selected.includes(id));
     const weakest=[...selected].sort((a,b)=>this.compare(b,a))[0];
-    // A departed/silent speaker's historical level cannot challenge a current one.
-    if(challenger&&weakest&&this.levels.get(challenger)?.epoch===this.epoch&&(this.levels.get(weakest)?.epoch!==this.epoch||(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+6)){
+    // A challenger must be observed now, but a single omitted incumbent report
+    // is not proof of silence. Its fresh level retains the 6 dB margin until
+    // the normal 800 ms freshness bound expires.
+    if(challenger&&weakest&&this.levels.get(challenger)?.epoch===this.epoch&&(this.levels.get(challenger)?.db??-127)>=(this.levels.get(weakest)?.db??-127)+6){
       const old=this.challengers.get(receiver);
       if(this.challengerHoldMs===0||old?.id===challenger&&now-old.since>=this.challengerHoldMs){selected[selected.indexOf(weakest)]=challenger;this.challengers.delete(receiver);}
       else if(old?.id!==challenger)this.challengers.set(receiver,{id:challenger,since:now});
