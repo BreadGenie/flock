@@ -40,10 +40,10 @@ type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:Publishe
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
-  // Programmatic test-only override; never read from deployment environment.
-  const participantLimit = options.testParticipantLimit ?? 2;
-  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > 1004)
-    throw new Error("testParticipantLimit must be an integer from 2 to 1004");
+  // Ordinary rooms are bounded to 25; larger synthetic fixtures stay test-only.
+  const participantLimit = options.testParticipantLimit ?? Number(process.env.JETBRIDGE_ROOM_PARTICIPANT_LIMIT ?? 25);
+  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > (options.testParticipantLimit === undefined ? 25 : 1004))
+    throw new Error("participantLimit must be an integer from 2 to 25 (test override: 1004)");
   // Bounded per-room admission concurrency (test override or deployment env).
   // 1 reproduces the legacy serialized lane; the default overlaps independent
   // joins while the reservation cap still bounds the backlog.
@@ -145,7 +145,7 @@ export async function start(
       for(const id of room.stage.members()){const owner=room.videos.get(id);if(owner&&owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length>=maxVisibleCameras)break;}}
       return ids;
     }
-    const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;})();
+    const ids:string[]=[];for(const [id,owner] of room.videos)if(owner!==peer&&room.peers.has(owner)&&owner.producers.get(id)?.appData.source!=='screen'){ids.push(id);if(ids.length===maxVisibleCameras)break;}return ids;})();
   const isScreenVideo=(room:Room,id:string)=>{const owner=room.videos.get(id);const p=owner?.producers.get(id);return !!owner&&!!p&&!p.closed&&p.kind==='video'&&p.appData?.source==='screen';};
   const isCameraVideo=(room:Room,id:string,owner:Peer)=>{const p=owner.producers.get(id);return !!p&&!p.closed&&p.kind==='video'&&p.appData?.source!=='screen';};
   const stageView=(room:Room):SharedStageSnapshot=>{const active=room.peers.size>sharedStageThreshold;return {active,version:room.stage.version,epoch:room.stage.epoch,members:active?room.stage.members():[],spotlight:active?room.stageSpotlight:null};};
@@ -184,7 +184,7 @@ export async function start(
     const view=stageView(room),encoded=JSON.stringify(view);
     if(encoded!==room.stageSent){room.stageSent=encoded;for(const peer of room.peers)send(peer.ws,{event:'sharedStage',data:view});}
   }
-  const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&(room.peers.size>sharedStageThreshold&&isScreenVideo(room,id)||peer.demand.allows(id,kind,()=>videoDefaults(room,peer))));
+  const selected=(room:Room,peer:Peer,id:string,kind:string)=>peer.grant.actions.includes('subscribe')&&(kind==='audio'?(room.audioSlots.get(peer.grant.connection)??[]).includes(id):room.videos.has(id)&&room.videos.get(id)!==peer&&(isScreenVideo(room,id)||peer.demand.allows(id,kind,()=>videoDefaults(room,peer))));
   function reconcileVideo(room:Room){
     const maximum=new Map<string,number>();
     for(const receiver of room.peers)if(receiver.grant.actions.includes('subscribe')){
@@ -194,6 +194,7 @@ export async function start(
       }
     }
     for(const [id,owner] of room.videos){
+      if(isScreenVideo(room,id)&&[...room.peers].some(p=>p!==owner&&p.grant.actions.includes('subscribe')))maximum.set(id,2);
       room.publisherDemand.update(id,maximum.get(id)??0,(revision,spatialLayer)=>send(owner.ws,{event:'producerDemand',data:{producerId:id,revision,spatialLayer}}));
     }
   }
@@ -211,7 +212,7 @@ export async function start(
       const all=[...owners.keys()].filter(id=>owners.get(id)!==peer);
       const candidates=[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer);
       // Every open microphone fits: readiness must not wait for a level report.
-      const next=all.length<=3?all:!peer.demandProtocol&&participantLimit===2?[...owners.keys()].filter(id=>owners.get(id)!==peer).slice(0,3):room.audio.select(peer.grant.connection,candidates,performance.now());
+      const next=all.length<=3?all:room.audio.select(peer.grant.connection,candidates,performance.now());
       room.audioSlots.set(peer.grant.connection,[...next]);
       for(const id of previous)if(!next.includes(id)){
         // Expectation changes before native closure and before any readiness continuation.
@@ -600,7 +601,7 @@ export async function start(
                 // The limit check stays in the same synchronous section as the
                 // insertion below, so concurrent joins cannot over-admit past it.
                 // A rejected join releases its activation in the catch handler.
-                if (room.peers.size >= participantLimit) throw new AuthError("room_full","This slice supports two participants");
+                if (room.peers.size >= participantLimit) throw new AuthError("room_full",`Room is full (maximum ${participantLimit} participants)`);
 
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 peer = {
