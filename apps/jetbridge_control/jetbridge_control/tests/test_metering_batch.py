@@ -126,3 +126,25 @@ def test_batch_validates_identity_before_internal_append(field, value):
     assert len(result['results']) == 1
     assert result['results'][0]['quantity'] == '100'
     assert result['error']['code'] == 'invalid_request'
+
+
+def test_batch_preserves_project_version_fences_for_new_prefix_and_replays():
+    from jetbridge_control.metering.ledger import accept_batch
+    from jetbridge_control.authority.operations import execute, ControlError
+    b = sample(); initial = frappe.db.get_value('Project', b['project'], 'resource_version') or 0
+    second = {**b, 'sequence': '2', 'cumulative': '200'}
+    bad = {**b, 'sequence': '3', 'cumulative': '1'}
+    result = accept_batch(dict(checkpoints=[b, b, second, bad]))
+    assert len(result['results']) == 3 and result['error']['code'] == 'counter_reset_requires_generation'
+    assert accept_batch(dict(checkpoints=[b, b, second, bad])) == result
+    with pytest.raises(ControlError, match='version_conflict'):
+        execute(b['project'], 'wrong-version', dict(kind='version_probe'), initial+1, lambda: {})
+    assert execute(b['project'], 'right-version', dict(kind='version_probe'), initial+2, lambda: dict(accepted=True)) == dict(accepted=True)
+
+
+def test_prefetched_metadata_does_not_authorize_a_foreign_connection():
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample(); other = sample()
+    result = accept_batch(dict(checkpoints=[b, {**b, 'sequence': '2', 'connection': other['connection']}]))
+    assert len(result['results']) == 1 and result['results'][0]['quantity'] == '100'
+    assert result['error']['code'] == 'scope_mismatch'

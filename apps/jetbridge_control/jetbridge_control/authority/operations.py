@@ -96,12 +96,12 @@ def execute_fast(project, operation_id, request, apply, fence=None):
         return json.loads(rows[0].result)
     return result
 
-def execute(project, operation_id, request, expected_resource_version, apply, *, persist=None):
+def execute(project, operation_id, request, expected_resource_version, apply, *, persist=None, versions=None):
     if not isinstance(operation_id, str) or not 1 <= len(operation_id) <= 80:
         raise ControlError('invalid_request')
     if expected_resource_version is not None and (type(expected_resource_version) is not int or expected_resource_version < 0):
         raise ControlError('invalid_request')
-    version = lock(project)
+    version = versions.lock(project) if versions else lock(project)
     identity = digest([project, operation_id])
     request_digest = digest([request, expected_resource_version])
     rows = frappe.db.sql('select request_digest, result from `tabOperation` where name=%s for update', identity, as_dict=True)
@@ -119,5 +119,6 @@ def execute(project, operation_id, request, expected_resource_version, apply, *,
            status='accepted', result=canonical(result))
     write('Outbox', identity, project=project, operation=identity,
            topic=request['kind'], payload=canonical(result))
-    frappe.db.set_value('Project', project, 'resource_version', version + 1)
+    if versions: versions.advance(project)
+    else: frappe.db.set_value('Project', project, 'resource_version', version + 1)
     return result
