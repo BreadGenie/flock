@@ -1,0 +1,157 @@
+"""Room-serialized admission policy. Waiting never creates a Connection Intent."""
+import hashlib
+import json
+import time
+import uuid
+import frappe
+from frappe.utils import get_datetime
+from . import sessions, endpoints
+from .operations import ControlError, digest, execute_fast
+
+ROLES = ('host', 'cohost', 'member', 'guest')
+
+def load(project, room):
+    sessions.room_lock(project, room)
+    row = frappe.db.get_value('Room', digest([project, room]), ['status', 'admission'], as_dict=True)
+    if not row or row.status != 'open': raise ControlError('room_ended')
+    state = json.loads(row.admission or '{}')
+    state.setdefault('roles', {})
+    state.setdefault('entries', {})
+    state.setdefault('meeting_type', 'open')
+    state.setdefault('approved', [])
+    state.setdefault('denied', [])
+    return state
+
+def save(project, room, state):
+    frappe.db.set_value('Room', digest([project, room]), 'admission', json.dumps(state))
+
+def bind(project, room, subject, b):
+    state = load(project, room)
+    role = b.get('role', 'member')
+    if role not in ROLES: raise ControlError('invalid_role')
+    if 'meeting_type' in b:
+        if role != 'host' or b['meeting_type'] not in ('open', 'restricted'): raise ControlError('action_denied')
+        state['meeting_type'] = b['meeting_type']
+    if role=='host' and any(r=='host' for s,r in state['roles'].items() if s!=subject): raise ControlError('action_denied')
+    state['roles'].setdefault(subject, role)
+    if b.get('approved') is True and role=='member' and subject not in state['approved']: state['approved'].append(subject)
+    save(project, room, state)
+    return state['roles'][subject]
+
+def role(claims, state):
+    return state['roles'].get(claims['subject'], claims.get('role', 'member'))
+
+def entry_key(claims):
+    return digest([claims['session'], claims['subject'], claims['endpoint']])
+
+def status(claims, state):
+    from .grants import allowed
+    allowed(claims['project'], claims['room'], claims['subject'])
+    endpoints.require_open(claims['project'], claims['session'], claims['subject'], claims['endpoint'])
+    sessions.require_active(claims['project'], claims['room'], claims['session'])
+    current = state['entries'].get(entry_key(claims))
+    if claims['subject'] in state['denied'] or (current and current['status'] == 'denied'): raise ControlError('lobby_denied')
+    if role(claims, state) in ('host', 'cohost') or state['meeting_type'] == 'open' or claims['subject'] in state['approved']: return 'admitted'
+    if current and current['connection'] == claims['connection'] and current['expires'] > time.time(): return current['status']
+    return 'waiting'
+
+def require_admitted(claims):
+    state = load(claims['project'], claims['room'])
+    if status(claims, state) != 'admitted': raise ControlError('lobby_waiting')
+    claims['role'] = role(claims, state)
+
+def enter(b):
+    from .grants import allowed
+    sessions.inspect_grant(b)
+    token_hash = hashlib.sha256(b['token'].encode()).hexdigest()
+    grant = frappe.db.get_value('Grant', {'token_hash': token_hash}, ['claims', 'consumed_at'], as_dict=True)
+    if grant.consumed_at: raise ControlError('grant_replayed')
+    claims = json.loads(grant.claims)
+    state = load(claims['project'], claims['room'])
+    selected = status(claims, state)
+    key = entry_key(claims)
+    if selected == 'waiting':
+        existing = state['entries'].get(key)
+        if not existing or existing['connection'] != claims['connection'] or existing['expires'] <= time.time():
+            state['entries'][key] = dict(id=key, revision=uuid.uuid4().hex, connection=claims['connection'],
+                session=claims['session'], subject=claims['subject'], endpoint=claims['endpoint'],
+                name=claims.get('display_name', claims['subject']), role=role(claims,state), status='waiting', expires=claims['exp'])
+            save(claims['project'], claims['room'], state)
+    return dict(status=selected, role=role(claims,state), expires_at=claims['exp'])
+
+def actor(b):
+    cid = b.get('connection')
+    intent = frappe.db.get_value('Connection Intent', cid, ['grant','status','expires_at'], as_dict=True)
+    if not intent or intent.status != 'active' or get_datetime(intent.expires_at).timestamp() <= time.time(): raise ControlError('authority_expired')
+    claims = json.loads(frappe.db.get_value('Grant', intent.grant, 'claims'))
+    state = load(claims['project'], claims['room'])
+    require_admitted(claims)
+    return claims, state
+
+def snapshot(b):
+    claims, state = actor(b)
+    if role(claims,state) not in ('host','cohost'): raise ControlError('action_denied')
+    def visible(e):
+        try:
+            from .grants import allowed
+            allowed(claims['project'],claims['room'],e['subject'])
+            endpoints.require_open(claims['project'],claims['session'],e['subject'],e['endpoint'])
+            return True
+        except ControlError: return False
+    return dict(role=role(claims,state), waiting=[e for e in state['entries'].values()
+        if e['session']==claims['session'] and e['status']=='waiting' and e['expires']>time.time() and visible(e)])
+
+def decide(b):
+    claims, state = actor(b)
+    if role(claims,state) not in ('host','cohost'): raise ControlError('action_denied')
+    if b.get('decision') not in ('admit','deny'): raise ControlError('invalid_request')
+    entries = b.get('entries')
+    if not isinstance(entries,list) or not 1 <= len(entries) <= 100: raise ControlError('invalid_request')
+    def fence():
+        for target in entries:
+            current=state['entries'].get(target.get('id'))
+            if not current or current['revision']!=target.get('revision') or current['status']!='waiting' or current['session']!=claims['session'] or current['expires']<=time.time(): raise ControlError('stale_lobby')
+            from .grants import allowed
+            allowed(claims['project'],claims['room'],current['subject'])
+            endpoints.require_open(claims['project'],claims['session'],current['subject'],current['endpoint'])
+    def apply():
+        fence()
+        for target in entries:
+            current=state['entries'][target['id']]
+            current['status']='admitted' if b['decision']=='admit' else 'denied'
+            current['revision']=uuid.uuid4().hex
+            if b['decision']=='admit' and current['role']!='guest' and current['subject'] not in state['approved']: state['approved'].append(current['subject'])
+            if b['decision']=='deny' and current['role']!='guest' and current['subject'] not in state['denied']: state['denied'].append(current['subject'])
+        save(claims['project'],claims['room'],state)
+        return dict(accepted=True)
+    fence()
+    return execute_fast(claims['project'], b['operation_id'], dict(kind='lobby_decision',payload=b), apply)
+
+def set_role(b):
+    claims, state = actor(b)
+    target, selected = b.get('subject'), b.get('role')
+    if role(claims,state)!='host' or selected not in ('member','cohost') or state['roles'].get(target) not in ('member','cohost'): raise ControlError('action_denied')
+    if not frappe.db.exists('Connection Intent',dict(project=claims['project'],session=claims['session'],subject=target,status='active')): raise ControlError('not_found')
+    def apply():
+        state['roles'][target]=selected
+        save(claims['project'],claims['room'],state)
+        return dict(subject=target,role=selected)
+    return execute_fast(claims['project'],b['operation_id'],dict(kind='set_role',payload=b),apply)
+
+def leave(b):
+    sessions.inspect_grant(b)
+    raw=frappe.db.get_value('Grant',{'token_hash':hashlib.sha256(b['token'].encode()).hexdigest()},'claims')
+    claims=json.loads(raw)
+    state=load(claims['project'],claims['room'])
+    current=state['entries'].get(entry_key(claims))
+    if current and current['connection']==claims['connection'] and current['status']=='waiting':
+        del state['entries'][entry_key(claims)]
+        save(claims['project'],claims['room'],state)
+    return dict(left=True)
+
+def moderate(b):
+    from . import enforcement
+    claims, state = actor(b)
+    if role(claims,state) not in ('host','cohost') or state['roles'].get(b.get('subject')) in ('host','cohost'): raise ControlError('action_denied')
+    if b.get('kind') not in ('remove_participant','ban_subject'): raise ControlError('invalid_request')
+    return enforcement.moderate(claims['project'],dict(kind=b['kind'],room=claims['room'],session=claims['session'],subject=b['subject'],operation_id=b['operation_id']))

@@ -48,6 +48,10 @@ def application(environ, start_response):
         elif path.removeprefix('/internal/v1/') in ('ensure-session','get-session','end-session'):
             method = path.removeprefix('/internal/v1/').split('-')[0]
             result = getattr(sessions, method)(grants.backend(b.get('backend_authorization')), b['request'])
+        elif path.removeprefix('/internal/v1/') in ('lobby-enter','lobby-snapshot','lobby-decide','lobby-role','lobby-leave','lobby-moderate'):
+            from jetbridge_control.authority import lobby
+            method = {'lobby-enter':'enter','lobby-snapshot':'snapshot','lobby-decide':'decide','lobby-role':'set_role','lobby-leave':'leave','lobby-moderate':'moderate'}[path.removeprefix('/internal/v1/')]
+            result = getattr(lobby, method)(b)
         elif path == '/internal/v1/inspect-grant':
             result = sessions.inspect_grant(b)
         elif path == '/internal/v1/consume-grant':

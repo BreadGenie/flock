@@ -1,0 +1,47 @@
+# 0016 — Durable roles and admission before media allocation
+
+The control app owns Room admission policy, Subject roles and endpoint-scoped
+waiting decisions. Grants assert host, cohost, member or guest, plus a validated
+display name. Backend credentials alone may assert initial roles; participant
+messages cannot. Role changes resolve against control's current Room policy,
+rather than a client-supplied role or a cached grant. The gateway never creates
+a participant for a waiter. Its existing admit transaction checks admission
+again under the Room lock, alongside bans, endpoint closure and Session lifecycle.
+
+The small admission interface is enter, snapshot, decide, set-role and leave.
+The existing Operation/Outbox transaction records decisions. Snapshot entries carry
+opaque revisions; decide requires those revisions and the active Session, so a
+stale admit cannot undo a denial, ban or endpoint closure. Polling entry never
+consumes a grant or creates a Connection Intent. SDK joining waits at this seam
+before starting its media admission budget. Waiting ends on disconnect or grant
+expiry. A denial remains terminal for that Subject/endpoint in the Session.
+
+Reference inspected: the isolated pilot snapshot's guest_access.py,
+api/meeting.py, doctype/meet_room/meet_room.py, internal_sdk.py and InternalSDK.vue.
+Meet's room setting is open/restricted, not a separate guest-only lobby setting.
+Open permits direct entry; restricted requires approval except for the owner or
+previously approved signed-in members. Restricted guests receive a pending lease,
+with a separate guest session proof and no media token. Signed-in waiters can get
+a presence-preview token, but restricted unapproved users cannot preview the roster.
+The host and cohosts get named requests and waiting-count notifications and may
+approve/reject one or all. Signed-in rejection also bans the user; guest leases
+use terminal state and generation checks. Only the owner can promote a currently
+joined signed-in member; guests cannot be promoted. Existing cohosts cannot be
+removed through the ordinary member-removal path. No inspected code automatically
+admits waiters or ends the room when the owner leaves: pending requests remain for
+a returning host or cohost. Guests use a link, validated display name and retained
+session proof without Suite login.
+
+The prior pilot rejected guests and unapproved members. Its guest interface now
+uses Meet guest leases and validates the session proof for every subsequent grant.
+Signed-in grant issuance may reach the lobby before approval. Only a trusted
+backend may assert retained signed-in approval. Live Jetbridge role and admission
+decisions are authoritative for this adapter; they do not rewrite Suite's member
+and cohost tables. The older Suite-only management controls remain a separate
+policy surface and require reconciliation before replacement qualification.
+Signed-in admission is retained for the Subject; signed-in denial blocks further
+entry for the Subject. Guest decisions remain endpoint-scoped and terminal denial
+is retained for the guest identity.
+
+Pre-approved test seams: gateway WebSocket, control API, packed SDK and real
+browsers. Actual qualification is recorded in ../guests-lobby-evidence.md.
