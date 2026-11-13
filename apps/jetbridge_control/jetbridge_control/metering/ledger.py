@@ -42,13 +42,14 @@ def _seals(project,period):
     return frappe.get_all('Usage Revision',filters=dict(project=project,period=period,sealed=1),fields=['payload'])
 
 
-def accept(b, cache=None):
+def accept(b, cache=None, persist=None):
     # Request-local projections live only while this batch holds the Project
     # lock. Never share them between requests or across a rejected savepoint.
     cache = {} if cache is None else cache
     def cached(key, load):
         if key not in cache: cache[key] = load()
         return cache[key]
+    write = persist or _append_checkpoint_document
     project=b['project']
     # Operation identity is source + boot + leg + sequence, scoped to project.
     gid=digest([project,b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
@@ -70,7 +71,7 @@ def accept(b, cache=None):
             g=cached(('generation_doc',gid),lambda:frappe.get_doc('Usage Generation',gid))
             if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
         else:
-            generation=_append_checkpoint_document('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
+            generation=write('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
             cache[('generation',gid)]=True
             cache[('generation_doc',gid)]=generation
             cache[('previous',gid)]=[]
@@ -88,6 +89,7 @@ def accept(b, cache=None):
             # Serialized by Project: union all established transport/reconnect
             # intervals for this logical Participant Connection, across sources.
             intervals=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,connection=connection.name,leg_type='duration',disposition='measured',window_start=['<',end],window_end=['>',start]),fields=['window_start','window_end'])
+            intervals += cache.get(('pending_intervals',connection.name),[])
             covered=sorted((max(start,get_datetime(r.window_start)),min(end,get_datetime(r.window_end))) for r in intervals if get_datetime(r.window_start)<end and get_datetime(r.window_end)>start)
             cursor=start; quantity=0
             for lo,hi in covered:
@@ -109,12 +111,12 @@ def accept(b, cache=None):
         reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
         if waived: quantity=0
         identity=digest([gid,b['sequence']])
-        _append_checkpoint_document('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
-        _append_checkpoint_document('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='connected_milliseconds' if duration else 'inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
+        write('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
+        write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='connected_milliseconds' if duration else 'inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
         if not previous or seq>int(previous.sequence):
             cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end)]
         return dict(accepted=True,entry=identity,quantity=str(quantity),disposition='waived' if waived else 'measured')
-    return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply,persist=_append_checkpoint_document)
+    return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply,persist=write)
 
 
 def revision(b, seal=False):
@@ -162,15 +164,34 @@ def accept_batch(b):
         any(not isinstance(row,dict) or not isinstance(row.get('project'),str) for row in checkpoints) or
         len({row['project'] for row in checkpoints})!=1):
         raise ControlError('invalid_request')
-    results=[]; cache={}
+    results=[]; cache={}; pending={}
+    def write(kind, name, **fields):
+        # Operations must be visible immediately for a duplicate inside this
+        # request. Generations must exist before validating a later source row.
+        if kind in ('Operation','Usage Generation'):
+            return _append_checkpoint_document(kind,name,**fields)
+        doc=frappe.get_doc(dict(doctype=kind,name=name,**fields))
+        doc.creation=doc.modified=frappe.utils.now()
+        doc.owner=doc.modified_by=frappe.session.user
+        pending.setdefault(kind,[]).append(doc.get_valid_dict(convert_dates_to_str=True,ignore_virtual=True))
+        if kind=='Usage Ledger Entry' and fields['leg_type']=='duration' and fields['disposition']=='measured':
+            cache.setdefault(('pending_intervals',fields['connection']),[]).append(frappe._dict(window_start=fields['window_start'],window_end=fields['window_end']))
+        return doc
+    def finish(error=None):
+        # All rows are still in the same transaction as their Operation. A bulk
+        # insert/storage failure aborts the HTTP request; no receipt escapes.
+        for kind,rows in pending.items():
+            fields=tuple(rows[0])
+            frappe.db.bulk_insert(kind,fields=fields,values=[tuple(row.get(key) for key in fields) for row in rows])
+        return dict(results=results,**(dict(error=dict(code=error.code)) if error else {}))
     for checkpoint in checkpoints:
         frappe.db.savepoint('checkpoint_acceptance')
         try:
-            results.append(accept(checkpoint,cache))
+            results.append(accept(checkpoint,cache,persist=write))
         except ControlError as error:
             frappe.db.rollback(save_point='checkpoint_acceptance')
-            return dict(results=results,error=dict(code=error.code))
-    return dict(results=results)
+            return finish(error)
+    return finish()
 
 
 def evidence(b):

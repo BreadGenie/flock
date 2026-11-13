@@ -90,16 +90,29 @@ def test_checkpoint_storage_failure_rolls_back_operation_ledger_and_outbox(monke
     from jetbridge_control.metering import ledger
     b = sample()
     frappe.db.savepoint('checkpoint_failure')
-    write = ledger._append_checkpoint_document
+    write = frappe.db.bulk_insert
     def fail(kind, *args, **kwargs):
         if kind == 'Outbox':
             raise RuntimeError('injected receipt storage failure')
         return write(kind, *args, **kwargs)
-    monkeypatch.setattr(ledger, '_append_checkpoint_document', fail)
+    monkeypatch.setattr(frappe.db, 'bulk_insert', fail)
     with pytest.raises(RuntimeError, match='injected receipt storage failure'):
         ledger.accept_batch(dict(checkpoints=[b]))
     frappe.db.rollback(save_point='checkpoint_failure')
-    monkeypatch.setattr(ledger, '_append_checkpoint_document', write)
+    monkeypatch.setattr(frappe.db, 'bulk_insert', write)
     accepted = ledger.accept_batch(dict(checkpoints=[b]))
     assert accepted['results'][0]['quantity'] == '100'
     assert ledger.accept_batch(dict(checkpoints=[b])) == accepted
+
+
+def test_batch_duration_unions_staged_rows_and_replays_an_in_request_duplicate():
+    from jetbridge_control.metering.ledger import accept_batch, revision
+    b = {**sample(), 'leg_type': 'duration', 'cumulative': '500'}
+    start = datetime.fromisoformat(b['window_start'])
+    a = {**b, 'source_id': 'a', 'window_start': str(start), 'window_end': str(start+timedelta(milliseconds=500))}
+    overlap = {**b, 'source_id': 'b', 'window_start': str(start+timedelta(milliseconds=250)), 'window_end': str(start+timedelta(milliseconds=750))}
+    result = accept_batch(dict(checkpoints=[a, a, overlap]))
+    assert [r['quantity'] for r in result['results']] == ['500', '500', '250']
+    assert accept_batch(dict(checkpoints=[a, a, overlap])) == result
+    view = revision(dict(project=b['project'], period=start.strftime('%Y-%m'), operation_id='union-batch'))
+    assert view['connected_milliseconds'] == '750'
