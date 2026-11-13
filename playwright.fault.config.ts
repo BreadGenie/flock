@@ -2,7 +2,7 @@ import base from './playwright.config';
 import {defineConfig} from '@playwright/test';
 export default defineConfig({
  ...base,
- testMatch: /(?:group-calls|group-screen|group-join|group-speaker|small-session|authority-wire|lease-fanout|sharded-media|worker-failure|audio-startup|audio-selection|video-demand|layer-continuity|health-signaling|receive-stats|inventory-race|repair-authority|decode-stall|inventory-faults|video-health|video-receive-health|diagnostics|receive-health|media-health|activation|lifecycle|readiness|publication|recovery|recovery-crash|renewal)\.spec\.ts/,
+ testMatch: /(?:daily-features|group-calls|group-screen|group-join|group-speaker|small-session|authority-wire|lease-fanout|sharded-media|worker-failure|audio-startup|audio-selection|video-demand|layer-continuity|health-signaling|receive-stats|inventory-race|repair-authority|decode-stall|inventory-faults|video-health|video-receive-health|diagnostics|receive-health|media-health|activation|lifecycle|readiness|publication|recovery|recovery-crash|renewal)\.spec\.ts/,
  use: {
   ...base.use,
   browserName: process.env.FAULT_BROWSER === 'firefox' ? 'firefox' : 'chromium',

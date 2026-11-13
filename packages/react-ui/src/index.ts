@@ -150,6 +150,7 @@ export function DeviceChooser({ strings }: Labels) {
       },
       s.refresh,
     ),
+    session.speakerSupported?h('label',null,'Speaker',h('select',{'aria-label':'Speaker device',onChange:(e:React.ChangeEvent<HTMLSelectElement>)=>void run(()=>session.selectSpeaker(e.target.value))},h('option',{value:''},'Default'),...devices.filter(d=>d.kind==='audiooutput').map(d=>h('option',{key:d.deviceId,value:d.deviceId},d.label||'Speaker')))):null,
     ...(["mic", "camera"] as const).map((source) =>
       h(
         "label",
@@ -221,5 +222,22 @@ export function Meeting({
     layout ? layout(tiles) : tiles,
     h(Toolbar, { strings }),
     h(DeviceChooser, { strings }),
+    h(DailyPanel),
   );
+}
+
+export { REACTION_EMOJI } from '@jetbridge/react';
+export type {DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from '@jetbridge/react';
+export function DailyPanel(){
+ const {session,snapshot}=useMeeting(),[text,setText]=useState(''),[open,setOpen]=useState(false);
+ const run=(work:Promise<unknown>)=>void work.catch(session.reportError);
+ return h('aside',{'aria-label':'In-call activity'},
+  h('button',{onClick:()=>{setOpen(!open);session.setChatOpen(!open);}},`Chat (${snapshot.unreadChat})`),
+  open?h('section',{'aria-label':'Chat'},
+   ...snapshot.daily.messages.map(m=>h('p',{key:m.id},`${m.subject}: ${m.text}`)),
+   h('form',{onSubmit:(e:React.FormEvent)=>{e.preventDefault();run(session.sendChat(text).then(()=>setText('')));}},h('input',{'aria-label':'Message',value:text,maxLength:4096,onChange:(e:React.ChangeEvent<HTMLInputElement>)=>setText(e.target.value)}),h('button',{type:'submit'},'Send'))):null,
+  h('button',{onClick:()=>run(session.setHand(!snapshot.daily.hands.some(x=>snapshot.participants.some(p=>p.local&&p.connection===x.connection))))},'Raise or lower hand'),
+  h('ol',{'aria-label':'Raised hands'},...snapshot.daily.hands.map(hand=>h('li',{key:hand.connection},hand.subject,h('button',{onClick:()=>run(session.setHand(false,hand.connection))},'Lower hand')))),
+  ...(['👍','👏','❤️','😂','🎉'] as const).map(emoji=>h('button',{key:emoji,'aria-label':`React ${emoji}`,onClick:()=>run(session.react(emoji))},emoji)),
+  h('output',{'aria-label':'Reactions'},snapshot.daily.reactions.map(r=>`${r.subject} ${r.emoji}`).join(' ')));
 }
