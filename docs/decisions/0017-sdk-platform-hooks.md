@@ -14,12 +14,13 @@ packages supply a borrowed `Preview` renderer, leaving the flow to applications.
 Leave and framework disposal release capture, including cancelled acquisition.
 
 `setProcessor(source, processor | undefined)` accepts an application adapter from
-raw track to `{track, dispose?}`. This uses standard MediaStreamTrack output:
+`(raw, context)` to `{track, dispose?}`. This uses standard MediaStreamTrack output:
 canvas capture and Web Audio graphs work across Chromium, Firefox and Safari,
 without requiring browser-specific encoded or raw insertable stream support.
 The SDK owns raw/output track lifetime; the adapter owns its graph and releases
-it in dispose. Adapters must return a live same-kind track and signal terminal
-failure by ending it. A typed `processor_failed` event reports failures and raw
+it in dispose. Adapters must return a live same-kind track and report runtime failure through `context.onError(cause)`. Natural output
+termination also triggers fallback. Runtime failure detaches the adapter; the
+application may reattach once its graph is healthy. A typed `processor_failed` event reports failures and raw
 capture is the fallback. Detach replaces the existing sender track, retaining
 its publication identity. The configured adapter survives capture replacement,
 unpublish/republish and recovery; retained live outputs are reused during ICE
