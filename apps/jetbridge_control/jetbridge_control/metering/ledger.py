@@ -10,6 +10,22 @@ from frappe.utils import get_datetime
 from jetbridge_control.authority.operations import ControlError, canonical, digest, execute, insert
 
 
+def _append_checkpoint_document(kind, name, **fields):
+    """Insert validated internal checkpoint rows, without generic Desk lifecycle.
+
+    These five schemas have no creation hooks. All scope, authority, immutability,
+    identity and counter validation is performed by accept/execute under the
+    Project lock. db_insert still supplies audit fields and enforces unique keys;
+    it neither ignores duplicates nor commits. Public revision/receipt creation
+    continues through the ordinary document API.
+    """
+    if kind not in ('Usage Generation', 'Usage Sequence', 'Usage Ledger Entry', 'Operation', 'Outbox'):
+        raise ValueError('unsupported_checkpoint_document')
+    doc = frappe.get_doc(dict(doctype=kind, name=name, **fields))
+    doc.db_insert()
+    return doc
+
+
 def uint(value):
     if not isinstance(value,str) or not re.fullmatch(r'0|[1-9][0-9]{0,19}',value):
         raise ControlError('invalid_counter')
@@ -54,7 +70,10 @@ def accept(b, cache=None):
             g=cached(('generation_doc',gid),lambda:frappe.get_doc('Usage Generation',gid))
             if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
         else:
-            insert('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
+            generation=_append_checkpoint_document('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
+            cache[('generation',gid)]=True
+            cache[('generation_doc',gid)]=generation
+            cache[('previous',gid)]=[]
         rows=cached(('previous',gid),lambda:frappe.db.sql("""SELECT sequence,cumulative,window_end FROM `tabUsage Ledger Entry`
             WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1""", (gid,), as_dict=True))
         previous=rows[0] if rows else None
@@ -90,15 +109,12 @@ def accept(b, cache=None):
         reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
         if waived: quantity=0
         identity=digest([gid,b['sequence']])
-        insert('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
-        insert('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='connected_milliseconds' if duration else 'inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
+        _append_checkpoint_document('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
+        _append_checkpoint_document('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='connected_milliseconds' if duration else 'inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
         if not previous or seq>int(previous.sequence):
             cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end)]
-        # Force a database read of a new generation on the next checkpoint;
-        # its relationship checks are still applied before using the projection.
-        cache.pop(('generation',gid),None)
         return dict(accepted=True,entry=identity,quantity=str(quantity),disposition='waived' if waived else 'measured')
-    return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply)
+    return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply,persist=_append_checkpoint_document)
 
 
 def revision(b, seal=False):

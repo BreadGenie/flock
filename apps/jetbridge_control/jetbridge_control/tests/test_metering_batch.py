@@ -84,3 +84,22 @@ def test_batch_projection_handles_reordering_and_counter_reset_without_losing_pr
     assert [r['quantity'] for r in result['results']] == ['100', '200', '0', '100']
     assert result['error']['code'] == 'counter_reset_requires_generation'
     assert accept_batch(dict(checkpoints=rows)) == result
+
+
+def test_checkpoint_storage_failure_rolls_back_operation_ledger_and_outbox(monkeypatch):
+    from jetbridge_control.metering import ledger
+    b = sample()
+    frappe.db.savepoint('checkpoint_failure')
+    write = ledger._append_checkpoint_document
+    def fail(kind, *args, **kwargs):
+        if kind == 'Outbox':
+            raise RuntimeError('injected receipt storage failure')
+        return write(kind, *args, **kwargs)
+    monkeypatch.setattr(ledger, '_append_checkpoint_document', fail)
+    with pytest.raises(RuntimeError, match='injected receipt storage failure'):
+        ledger.accept_batch(dict(checkpoints=[b]))
+    frappe.db.rollback(save_point='checkpoint_failure')
+    monkeypatch.setattr(ledger, '_append_checkpoint_document', write)
+    accepted = ledger.accept_batch(dict(checkpoints=[b]))
+    assert accepted['results'][0]['quantity'] == '100'
+    assert ledger.accept_batch(dict(checkpoints=[b])) == accepted
