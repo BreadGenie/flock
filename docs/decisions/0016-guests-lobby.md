@@ -36,9 +36,16 @@ The prior pilot rejected guests and unapproved members. Its guest interface now
 uses Meet guest leases and validates the session proof for every subsequent grant.
 Signed-in grant issuance may reach the lobby before approval. Only a trusted
 backend may assert retained signed-in approval. Live Jetbridge role and admission
-decisions are authoritative for this adapter; they do not rewrite Suite's member
-and cohost tables. The older Suite-only management controls remain a separate
-policy surface and require reconciliation before replacement qualification.
+decisions are authoritative for this adapter. The blocker follow-up projects
+current roles and approvals into Suite's member/cohost tables at permission
+checks. Both host/cohost predicates and cohost-list reads consult authenticated
+control policy and fail closed on authority failure. This direction preserves
+the live socket decision fence; making Suite authoritative would leave existing
+socket commands and delayed adapter writes as competing policy owners. Older
+Suite admission and promotion methods cross the same control transactions via a
+backend-authenticated actor identity, never an asserted role. Guest status reads
+reconcile durable admission/denial into the retained Meet lease with its existing
+proof and generation checks. These projections do not grant independent authority.
 Signed-in admission is retained for the Subject; signed-in denial blocks further
 entry for the Subject. Guest admission survives fresh grants for the same Session/Subject/endpoint;
 each grant still crosses expiry, ban and endpoint-closure fences. Terminal denial
@@ -51,3 +58,10 @@ Issuance advertises lobbyProtocol=1. SDKs negotiate the waiting interface only
 with that advertisement, retaining the existing bounded join behaviour with
 older signaling peers. The gateway checks control admission even when clients
 omit or forge the advertisement; it is capability negotiation, not authority.
+
+
+Waiting-list changes now invalidate the host/cohost view over signaling. The SDK
+exposes the event through the meeting snapshot; the pilot loads the named list
+on invalidation and keeps a ten-second fallback poll. Notification carries no
+waiting names or admission authority. Policy reads follow the same Room-before-
+Session lock order as participant commands.

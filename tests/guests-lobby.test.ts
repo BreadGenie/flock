@@ -16,11 +16,13 @@ test('restricted lobby fences media, denies stale decisions and permits live coh
   const host=await socket(),hg=await issue('host',{role:'host',meeting_type:'restricted'});
   assert.ok((await host.rpc('join',hg)).result);
   const guest=await socket(),gg=await issue('guest',{role:'guest',display_name:'Visitor'});
+  const pushed=new Promise<any>(resolve=>host.ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.event==='lobbyChanged')resolve(m);}));
   const waiting=await guest.rpc('enterLobby',gg);assert.equal(waiting.result?.status,'waiting');
   for(const method of ['join','createTransport','consume','rosterSnapshot','dailySnapshot','sendChat']){
    const reply=await guest.rpc(method,method==='join'?gg:{});assert.ok(reply.error,method+' must reject');
   }
   assert.equal((await guest.rpc('decideLobby',{decision:'admit',role:'host'})).error.code,'not_joined');
+  await Promise.race([pushed,new Promise((_,reject)=>setTimeout(()=>reject(Error('waiting list was not pushed')),1000))]);
   const snapshot=(await host.rpc('lobbySnapshot')).result;assert.equal(snapshot.waiting.length,1);assert.equal(snapshot.waiting[0].name,'Visitor');
   const target=snapshot.waiting[0];
   assert.ok((await host.rpc('decideLobby',{decision:'deny',entries:[target],operation_id:randomUUID()})).result);
@@ -32,6 +34,15 @@ test('restricted lobby fences media, denies stale decisions and permits live coh
   const joined=(await member.rpc('join',mg)).result;assert.ok(joined);
   assert.ok((await host.rpc('setRole',{subject:'member',role:'cohost',operation_id:randomUUID()})).result);
   assert.ok((await member.rpc('lobbySnapshot')).result);
+  const policy=async()=>{const response=await fetch(base+'/v1/rooms/policy',{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,session:hg.session})});assert.equal(response.status,200);return response.json();};
+  assert.equal((await policy()).roles.member,'cohost');
+  const manage=async(actor:string,action:string,extra:any={})=>fetch(base+'/v1/rooms/manage',{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,session:hg.session,actor,action,operation_id:randomUUID(),...extra})});
+  assert.equal((await manage('member','snapshot')).status,200);
+  await host.rpc('setRole',{subject:'member',role:'member',operation_id:randomUUID()});
+  assert.equal((await policy()).roles.member,'member');
+  assert.equal((await manage('member','snapshot')).status,403);
+  for(const [method,data] of [['lobbySnapshot',{}],['decideLobby',{decision:'admit',entries:[],operation_id:randomUUID()}],['moderateParticipant',{subject:'other',kind:'ban_subject',operation_id:randomUUID()}]])assert.equal((await member.rpc(String(method),data)).error.code,'action_denied');
+  await host.rpc('setRole',{subject:'member',role:'cohost',operation_id:randomUUID()});
   const other=await socket(),og=await issue('other',{role:'guest'});await other.rpc('enterLobby',og);
   assert.ok((await member.rpc('decideLobby',{decision:'admit',entries:(await member.rpc('lobbySnapshot')).result.waiting,operation_id:randomUUID()})).result);
   assert.ok((await other.rpc('join',og)).result);

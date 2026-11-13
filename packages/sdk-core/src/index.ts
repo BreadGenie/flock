@@ -75,6 +75,7 @@ export type LobbyEntry=Readonly<{id:string;revision:string;connection:string;sub
 export type AdmissionState=Readonly<{status:'waiting'|'admitted'|'denied';role:ParticipantRole;expires_at?:number}>;
 export type LobbyState=Readonly<{role:ParticipantRole;waiting:readonly LobbyEntry[]}>;
 export class Call {
+  onLobbyChanged?:()=>void;
   admission?:AdmissionState;
   onAdmission?:(state:AdmissionState)=>void;
   private updateAdmission(state:AdmissionState){this.admission=Object.freeze({...state});this.onAdmission?.(this.admission);}
@@ -661,6 +662,8 @@ export class Call {
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
         this.queuePublication(m.data);
+      } else if(m.event==='lobbyChanged'){
+        this.onLobbyChanged?.();
       } else if(m.event==='roleChanged'){
         if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {

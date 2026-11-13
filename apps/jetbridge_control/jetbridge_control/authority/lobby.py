@@ -158,3 +158,25 @@ def moderate(b):
     if role(claims,state) not in ('host','cohost') or state['roles'].get(b.get('subject')) in ('host','cohost'): raise ControlError('action_denied')
     if b.get('kind') not in ('remove_participant','ban_subject'): raise ControlError('invalid_request')
     return enforcement.moderate(claims['project'],dict(kind=b['kind'],room=claims['room'],session=claims['session'],subject=b['subject'],operation_id=b['operation_id']))
+
+
+def policy(project, b):
+    state = load(project, b['room'])
+    sessions.require_active(project, b['room'], b['session'])
+    return dict(roles=state['roles'], approved=state['approved'], denied=state['denied'],
+        entries=[e for e in state['entries'].values() if e['session']==b['session']])
+
+
+def manage(project, b):
+    # Application adapter asserts the authenticated actor, never a role. Every
+    # command reuses the participant transaction's current-role checks and fences.
+    load(project, b['room'])
+    sessions.require_active(project, b['room'], b['session'])
+    connection = frappe.db.get_value('Connection Intent', dict(project=project,
+        session=b['session'], subject=b['actor'], status='active'), 'name')
+    if not connection: raise ControlError('action_denied')
+    command = dict(b, connection=connection)
+    action = b.get('action')
+    handler = {'snapshot':snapshot,'decide':decide,'role':set_role,'moderate':moderate}.get(action)
+    if handler: return dict(handler(command), project=project)
+    raise ControlError('invalid_request')

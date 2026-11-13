@@ -12,6 +12,7 @@ export interface RemoteTrack {
   readonly connection?: string;
 }
 export interface MeetingSnapshot {
+  readonly lobbyRevision?:number;
   readonly admission?:import("./index.js").AdmissionState;
   readonly state: State;
   readonly daily:DailyState;
@@ -31,7 +32,7 @@ export interface MeetingSnapshot {
 export type SessionCall = Pick<
   Call,
   | "moderateParticipant"
-  | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
+  | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
   | "onDaily" | "sendChat" | "setHand" | "react"
   | "onRecoveryChange"
   | "onLocalTracks"
@@ -91,6 +92,7 @@ export class MeetingSession {
   private readonly call: SessionCall;
   constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
     const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
+    call.onLobbyChanged=()=>this.update({lobbyRevision:(this.snapshot.lobbyRevision??0)+1});
     call.onAdmission=admission=>this.update({admission});
     call.onDaily=daily=>{const previous=this.snapshot.daily.messages;const added=daily.messages.filter(m=>!previous.some(p=>p.id===m.id)).length;this.update({daily,unreadChat:daily.messages.length?(this.chatOpen?0:this.snapshot.unreadChat+added):0});};
     call.onRecoveryChange = recovery => this.update({recovery});
