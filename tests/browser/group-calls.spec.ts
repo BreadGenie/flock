@@ -84,6 +84,12 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   // Promote a previously quiet publisher, then require its decoded audio at
   // every other receiver inside the speaker-selection budget.
   const promoted=count-1;
+  // Use the complete pre-promotion sample, so speaker SDP cannot silently
+  // shrink the baseline. Only the departing camera may acquire a new Consumer.
+  const departingCamera=await pages[1].evaluate(()=>{const s=(window as any).jetbridge.getSnapshot(),connection=s.participants.find((p:any)=>p.subject==='group-'+(s.participants.length-1)).connection;return s.publications.find((p:any)=>p.connection===connection&&p.source==='camera').id;});
+  const unaffectedBefore=rows[1].stats.filter((r:any)=>r.kind==='video'&&r.producerId!==departingCamera);
+  expect(unaffectedBefore).toHaveLength(count-2);
+
   let promotedId=microphoneIds[promoted]!,switchAt=0;
   let switches:{receiver:number;ms:number|null}[]=[];
   const measured:{receiver:number;ms:number|null}[][]=[];
@@ -109,7 +115,7 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    return;
   }
   // Leave/rejoin one member. The other members retain their existing paths.
-  const target=pages.at(-1)!,observer=pages[0];const unaffectedBefore=await sampleInbound(pages[1]);
+  const target=pages.at(-1)!,observer=pages[0];
   await target.getByRole('button',{name:'Leave',exact:true}).click();
   for(const p of pages.slice(0,-1))await expect.poll(()=>p.evaluate(()=>(window as any).jetbridge.getSnapshot().participants.length)).toBe(count-1);
   const rejoinAt=Date.now();await target.getByRole('button',{name:'Join',exact:true}).click();await expect.poll(()=>target.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(target.getByLabel('Connection state')).toHaveText('joined');
@@ -117,10 +123,8 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   await expect.poll(async()=>(await sampleInbound(target)).filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length,{timeout:Math.max(1,10000-(Date.now()-rejoinAt))}).toBe(count-1);
   for(const p of pages)await expect.poll(()=>p.evaluate(()=>(window as any).jetbridge.getSnapshot().participants.length)).toBe(count);
   const rejoinMs=Date.now()-rejoinAt;expect(rejoinMs).toBeLessThan(10000);
-  const unaffectedAfter=await sampleInbound(pages[1]);
-  const retained=unaffectedBefore.filter((r:any)=>r.producerId!==promotedId&&r.kind==='video').filter((r:any)=>unaffectedAfter.some((a:any)=>a.producerId===r.producerId));
-  expect(retained.length).toBeGreaterThanOrEqual(count-2);
-  for(const r of retained){const after=unaffectedAfter.find((a:any)=>a.producerId===r.producerId);expect(after.consumerId).toBe(r.consumerId);}
+  const unaffectedAfter=await sampleInbound(pages[1],unaffectedBefore.map((r:any)=>r.producerId));
+  for(const r of unaffectedBefore){const after=unaffectedAfter.find((a:any)=>a.producerId===r.producerId);expect(after,`retained video ${r.producerId}`).toBeTruthy();expect(after.consumerId).toBe(r.consumerId);}
   // Drop both real UDP directions for this member only, retaining WebSocket.
   await expect.poll(()=>target.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.camera)).toBe(true);
   await expect.poll(()=>observer.evaluate(()=>(window as any).jetbridge.getSnapshot().publications.filter((p:any)=>p.source==='camera').length)).toBe(count-1);

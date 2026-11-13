@@ -60,10 +60,12 @@ export async function observeReceiveEpochs(context:BrowserContext) {
 
 /** Finish a native stats read in one settled receive SDP epoch. This only waits
  * for observability, never retries a progression assertion or substitutes counters.
+ * Required publications must also have a native report; SDP can settle before
+ * Firefox restores every report. Identity/progression assertions stay outside.
  * The 1500ms read budget matches the SDK's bounded native stats reads. */
 const latestWindows=new Map<string,any>();
-export async function sampleInbound(page:import('@playwright/test').Page) {
-  const result=await page.evaluate(async()=>{
+export async function sampleInbound(page:import('@playwright/test').Page, requiredProducers:string[] = []) {
+  const result=await page.evaluate(async(requiredProducers)=>{
     const w=window as any,deadline=Date.now()+1500;
     do {
       const epoch=w.receiveEpoch??0;
@@ -72,7 +74,7 @@ export async function sampleInbound(page:import('@playwright/test').Page) {
       if(!pending() && epoch===(w.receiveEpoch??0)){
         // Firefox can publish the answer before the first audio RTP report.
         const warming=Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);
-        if(!warming){
+        if(!warming && requiredProducers.every(id=>rows.some((r:any)=>r.producerId===id))){
           const observation={wall:Date.now(),monotonic:performance.now(),peer:w.progressPeer,
             subject:(document.querySelector('#subject') as HTMLInputElement)?.value};
           return {observation,rows:rows.map((r:any)=>{
@@ -87,7 +89,7 @@ export async function sampleInbound(page:import('@playwright/test').Page) {
       await new Promise(r=>setTimeout(r,20));
     } while(Date.now()<deadline);
     throw Error('Native receive stats did not settle within 1500ms');
-  });
+  },requiredProducers);
   latestWindows.set(result.observation.peer,{...result,rows:result.rows.slice(0,8)});
   if(latestWindows.size>8)latestWindows.delete(latestWindows.keys().next().value!);
   return result.rows;
