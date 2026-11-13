@@ -32,4 +32,4 @@ and future attached remote tracks. Device removal selects the default input/outp
 
 Pre-approved test seams: gateway WebSocket, packed SDK, real browsers including
 the authenticated isolated pilot. Evidence and qualification limits belong in
-../daily-features-evidence.md.
+[the feature evidence](../daily-features-evidence.md).
