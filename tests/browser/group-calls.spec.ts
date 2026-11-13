@@ -56,6 +56,12 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   }
   for(const p of pages)await expect.poll(()=>p.evaluate(()=>(window as any).jetbridge.getSnapshot().participants.length)).toBe(count);
   const microphoneIds=await Promise.all(pages.map((_,i)=>i>=4&&i!==count-1?null:pages[i===0?1:0].evaluate(i=>{const s=(window as any).jetbridge.getSnapshot(),connection=s.participants.find((p:any)=>p.subject==='group-'+i).connection;return s.publications.find((p:any)=>p.connection===connection&&p.source==='mic').id;},i)));
+  console.log('GROUP_CAPTURE_CADENCE',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>{
+   const w=window as any,s=w.jetbridge.getSnapshot(),subject=(document.querySelector('#subject') as HTMLInputElement)?.value;
+   const connection=s.participants.find((p:any)=>p.subject===subject)?.connection;
+   return {subject,producerId:s.publications.find((p:any)=>p.connection===connection&&p.source==='camera')?.id,visibility:document.visibilityState,
+    clock:w.groupCamera?.clock??'timer',draws:w.groupCamera?.draws,ownAudioContext:w.groupToneMaster?.context.state};
+  })))));
   const rows=[];
   for(const [receiver,p] of pages.entries()){
    const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
@@ -72,7 +78,7 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    const video=after.filter((r:any)=>r.kind==='video'&&before.some((b:any)=>b.producerId===r.producerId&&r.framesDecoded>b.framesDecoded));
    const audio=after.filter((r:any)=>r.kind==='audio'&&before.some((b:any)=>b.producerId===r.producerId&&r.totalAudioEnergy>b.totalAudioEnergy));
    console.log('GROUP_RECEIVER',JSON.stringify({count,receiver,before,after,host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));
-   if(video.length!==videoCount)console.log('GROUP_CAPTURE_PLATEAU',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>({subject:(document.querySelector('#subject') as HTMLInputElement)?.value,visibility:document.visibilityState,draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState}))))));
+   if(video.length!==videoCount)console.log('GROUP_CAPTURE_PLATEAU',JSON.stringify(await Promise.all(pages.map(p=>p.evaluate(()=>({subject:(document.querySelector('#subject') as HTMLInputElement)?.value,visibility:document.visibilityState,draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState,outbound:[...(window as any).nativeOutboundReports.values()]}))))));
    expect(video.length,`receiver ${receiver} video`).toBe(videoCount);
    expect(audio.length,`receiver ${receiver} audio`).toBe(audioCount);
    expect(audio.map((r:any)=>r.producerId).sort(),`receiver ${receiver} expected speakers`).toEqual(microphoneIds.filter((id,i)=>id&&i!==receiver).slice(0,3).sort());
