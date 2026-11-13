@@ -71,7 +71,7 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    }
    const video=after.filter((r:any)=>r.kind==='video'&&before.some((b:any)=>b.producerId===r.producerId&&r.framesDecoded>b.framesDecoded));
    const audio=after.filter((r:any)=>r.kind==='audio'&&before.some((b:any)=>b.producerId===r.producerId&&r.totalAudioEnergy>b.totalAudioEnergy));
-   console.log('GROUP_RECEIVER',JSON.stringify({count,receiver,before,after}));
+   console.log('GROUP_RECEIVER',JSON.stringify({count,receiver,before,after,host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));
    expect(video.length,`receiver ${receiver} video`).toBe(videoCount);
    expect(audio.length,`receiver ${receiver} audio`).toBe(audioCount);
    expect(audio.map((r:any)=>r.producerId).sort(),`receiver ${receiver} expected speakers`).toEqual(microphoneIds.filter((id,i)=>id&&i!==receiver).slice(0,3).sort());

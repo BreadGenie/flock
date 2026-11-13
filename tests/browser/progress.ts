@@ -27,7 +27,7 @@ export async function observeReceiveEpochs(context:BrowserContext) {
       for(const row of report.values())if(row.type==='inbound-rtp'){
         const history=w.nativeProgressReports.get(row.id)??[];
         history.push({timestamp:row.timestamp,receiveEpoch:w.receiveEpoch??0,negotiating:[...w.receiveNegotiations].some((p:any)=>p.signalingState!=='closed'),peerId:pc?peerId(pc):undefined,trackId:receiver?.track.id,codec:report.get(row.codecId)?.mimeType,mid:row.mid,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived,ssrc:row.ssrc,
-          framesDecoded:row.framesDecoded,framesReceived:row.framesReceived,framesDropped:row.framesDropped,
+          framesDecoded:row.framesDecoded,framesReceived:row.framesReceived,framesDropped:row.framesDropped,pliCount:row.pliCount,firCount:row.firCount,nackCount:row.nackCount,totalDecodeTime:row.totalDecodeTime,
           keyFramesDecoded:row.keyFramesDecoded,frameWidth:row.frameWidth,frameHeight:row.frameHeight});
         w.nativeProgressReports.set(row.id,history.slice(-8));
         if(w.nativeProgressReports.size>64)w.nativeProgressReports.delete(w.nativeProgressReports.keys().next().value);
