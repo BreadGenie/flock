@@ -46,3 +46,8 @@ is retained for the guest identity.
 
 Pre-approved test seams: gateway WebSocket, control API, packed SDK and real
 browsers. Actual qualification is recorded in ../guests-lobby-evidence.md.
+
+Issuance advertises lobbyProtocol=1. SDKs negotiate the waiting interface only
+with that advertisement, retaining the existing bounded join behaviour with
+older signaling peers. The gateway checks control admission even when clients
+omit or forge the advertisement; it is capability negotiation, not authority.

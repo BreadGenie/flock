@@ -63,7 +63,7 @@ function sourceCounters(rows:any[],type:string){
 }
 /** Immutable authority selected by the trusted backend, independent of placement. */
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
-export type JoinGrant = Readonly<{token:string;project:string;room:string}> & SessionIdentity;
+export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1}> & SessionIdentity;
 export type ChatMessage=Readonly<{id:string;connection:string;subject:string;time:number;text:string}>;
 export type RaisedHand=Readonly<{subject:string;endpoint:string;connection:string;time:number;order:number}>;
 export type ReactionEmoji='👍'|'👏'|'❤️'|'😂'|'🎉';
@@ -790,7 +790,7 @@ export class Call {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Join superseded");
     };
     try {
-      for(;;){
+      for(;options.lobbyProtocol===1;){
         check();
         try{this.updateAdmission(await this.request('enterLobby',options));}
         catch(error){if(error instanceof JetbridgeError && error.code==='lobby_denied')this.updateAdmission({status:'denied',role:this.admission?.role??'guest'});throw error;}
