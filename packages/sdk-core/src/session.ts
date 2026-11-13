@@ -2,6 +2,8 @@ import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type CallOptions, t
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
+  readonly role?:import("./index.js").ParticipantRole;
+  readonly name?:string;
   readonly local?: boolean;
 }
 export interface RemoteTrack {
@@ -10,6 +12,7 @@ export interface RemoteTrack {
   readonly connection?: string;
 }
 export interface MeetingSnapshot {
+  readonly admission?:import("./index.js").AdmissionState;
   readonly state: State;
   readonly daily:DailyState;
   readonly unreadChat:number;
@@ -27,6 +30,8 @@ export interface MeetingSnapshot {
 }
 export type SessionCall = Pick<
   Call,
+  | "moderateParticipant"
+  | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
   | "onDaily" | "sendChat" | "setHand" | "react"
   | "onRecoveryChange"
   | "onLocalTracks"
@@ -86,6 +91,7 @@ export class MeetingSession {
   private readonly call: SessionCall;
   constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
     const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
+    call.onAdmission=admission=>this.update({admission});
     call.onDaily=daily=>{const previous=this.snapshot.daily.messages;const added=daily.messages.filter(m=>!previous.some(p=>p.id===m.id)).length;this.update({daily,unreadChat:daily.messages.length?(this.chatOpen?0:this.snapshot.unreadChat+added):0});};
     call.onRecoveryChange = recovery => this.update({recovery});
     call.onLocalTracks = localTracks => this.update({localTracks});
@@ -94,7 +100,7 @@ export class MeetingSession {
       this.update({
         state,
         ...(state === "closed"
-          ? { daily:{messages:[],hands:[],reactions:[]},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
+          ? { admission:undefined, daily:{messages:[],hands:[],reactions:[]},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
           : {}),
       });
     call.onError = (error) => this.reportError(error);
@@ -157,6 +163,11 @@ export class MeetingSession {
       throw e;
     }
   }
+  moderateParticipant(subject:string,kind:'remove_participant'|'ban_subject'){return this.action(()=>this.call.moderateParticipant(subject,kind));}
+  lobbySnapshot(){return this.call.lobbySnapshot();}
+  decideLobby(decision:'admit'|'deny',entries:readonly import('./index.js').LobbyEntry[]){return this.action(()=>this.call.decideLobby(decision,entries));}
+  admitAll(){return this.action(()=>this.call.admitAll());}
+  setRole(subject:string,role:'member'|'cohost'){return this.action(()=>this.call.setRole(subject,role));}
   sendChat(text:string){return this.action(()=>this.call.sendChat(text));}
   setHand(raised:boolean,connection?:string){return this.action(()=>this.call.setHand(raised,connection));}
   react(emoji:ReactionEmoji){return this.action(()=>this.call.react(emoji));}
