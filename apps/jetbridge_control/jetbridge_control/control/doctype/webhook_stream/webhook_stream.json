@@ -1,0 +1,26 @@
+{
+  "doctype": "DocType",
+  "name": "Webhook Stream",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "project",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "room",
+      "label": "room",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "sequence",
+      "label": "sequence",
+      "fieldtype": "Int"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

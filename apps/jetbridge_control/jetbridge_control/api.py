@@ -55,6 +55,14 @@ def application(environ, start_response):
         elif path in ('/internal/v1/room-policy','/internal/v1/room-manage'):
             from jetbridge_control.authority import lobby
             result = getattr(lobby, 'manage' if path.endswith('manage') else 'policy')(grants.backend(b.get('backend_authorization')), b['request'])
+        elif path.removeprefix('/internal/v1/') in ('webhook-configure','ensure-room','webhook-claim','webhook-ack'):
+            from jetbridge_control.authority import webhooks
+            method=path.removeprefix('/internal/v1/')
+            if method in ('webhook-claim','webhook-ack'):
+                result=getattr(webhooks, method.split('-')[1])(b)
+            else:
+                project=grants.backend(b.get('backend_authorization'))
+                result=getattr(webhooks, 'configure' if method=='webhook-configure' else 'ensure_room')(project,b['request'])
         elif path == '/internal/v1/inspect-grant':
             result = sessions.inspect_grant(b)
         elif path == '/internal/v1/consume-grant':

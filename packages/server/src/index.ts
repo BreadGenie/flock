@@ -1,3 +1,4 @@
+import {deliverWebhooks} from './webhooks.js';
 import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
 import {ExecutionPool,type ExecutionShard} from './execution.js';
@@ -74,6 +75,7 @@ export async function start(
   verifyNative();
   const generation = randomUUID();
   const store = openStore();
+  const stopWebhooks=deliverWebhooks(store);
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const rooms = new Map<string, Room>();
   const nativeClosures = new Map<string,Promise<void>>();
@@ -398,6 +400,10 @@ export async function start(
         const result = await store.call("issue-grant", { backend_authorization: req.headers.authorization, request: b });
         res.end(JSON.stringify(result));
         return;
+      }
+      if(req.method==='POST' && ['/v1/webhooks','/v1/rooms/ensure'].includes(url.pathname)){
+        let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw new AuthError('invalid_request','Body too large');}
+        res.end(JSON.stringify(await store.call(url.pathname==='/v1/webhooks'?'webhook-configure':'ensure-room',{backend_authorization:req.headers.authorization,request:JSON.parse(body)})));return;
       }
       if (req.method === "POST" && ['/v1/sessions/ensure','/v1/sessions/get','/v1/sessions/end'].includes(url.pathname)) {
         let body = '';
@@ -1061,7 +1067,7 @@ export async function start(
       resolve,
     );
   });
-  }catch(error){clearInterval(delivery);wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  }catch(error){await stopWebhooks();clearInterval(delivery);wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
@@ -1070,6 +1076,7 @@ export async function start(
     server,
     store,
     close() {return closing??=(async()=>{
+      await stopWebhooks();
       clearInterval(delivery);
       await deliveryFlight;
       await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));

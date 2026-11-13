@@ -126,6 +126,8 @@ def activate(b):
     endpoints.require_open(row.project, row.session, row.subject, row.endpoint)
     allowed(row.project,grant['room'],row.subject)
     frappe.db.set_value('Connection Intent',row.name,dict(status='active',generation=b['generation']))
+    from .webhooks import participant
+    participant(grant,'participant_joined')
     return dict(active=True)
 
 def pending(b):

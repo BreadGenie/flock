@@ -80,6 +80,8 @@ def enter(b):
                 session=claims['session'], subject=claims['subject'], endpoint=claims['endpoint'],
                 name=claims.get('display_name', claims['subject']), role=role(claims,state), status='waiting', expires=claims['exp'])
             save(claims['project'], claims['room'], state)
+            from .webhooks import participant
+            participant(claims,'lobby_waiting')
     return dict(status=selected, role=role(claims,state), expires_at=claims['exp'])
 
 def actor(b):
@@ -123,6 +125,8 @@ def decide(b):
             current=state['entries'][target['id']]
             current['status']='admitted' if b['decision']=='admit' else 'denied'
             current['revision']=uuid.uuid4().hex
+            from .webhooks import participant
+            participant(dict(current,project=claims['project'],room=claims['room']),'lobby_admitted' if b['decision']=='admit' else 'lobby_denied')
             if b['decision']=='admit' and current['role']!='guest' and current['subject'] not in state['approved']: state['approved'].append(current['subject'])
             if b['decision']=='deny' and current['role']!='guest' and current['subject'] not in state['denied']: state['denied'].append(current['subject'])
         save(claims['project'],claims['room'],state)

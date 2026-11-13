@@ -186,6 +186,8 @@ def admit(b):
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='active', generation=generation,
                expires_at=grant.expires_at)
+        from .webhooks import participant
+        participant(claims,'participant_joined')
         return claims
     return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence)
 
@@ -198,6 +200,10 @@ def release(b):
     if not rows or rows[0].project != project:
         raise ControlError('scope_mismatch')
     def apply():
+        intent=frappe.db.get_value('Connection Intent',cid,['status','grant'],as_dict=True)
+        if intent.status != 'released':
+            from .webhooks import participant
+            participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')
         frappe.db.set_value('Connection Intent', cid, 'status', 'released')
         return dict(released=True)
     return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply)

@@ -1,0 +1,56 @@
+{
+  "doctype": "DocType",
+  "name": "Webhook Event",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "project",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "room",
+      "label": "room",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "sequence",
+      "label": "sequence",
+      "fieldtype": "Int"
+    },
+    {
+      "fieldname": "payload",
+      "label": "payload",
+      "fieldtype": "Long Text"
+    },
+    {
+      "fieldname": "attempts",
+      "label": "attempts",
+      "fieldtype": "Int"
+    },
+    {
+      "fieldname": "next_at",
+      "label": "next_at",
+      "fieldtype": "Float"
+    },
+    {
+      "fieldname": "lease_until",
+      "label": "lease_until",
+      "fieldtype": "Float"
+    },
+    {
+      "fieldname": "lease_token",
+      "label": "lease_token",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "delivered",
+      "label": "delivered",
+      "fieldtype": "Check"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

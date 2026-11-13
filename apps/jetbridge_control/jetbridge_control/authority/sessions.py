@@ -48,6 +48,8 @@ def current(project, room):
                get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp() + 5 <= time.time()) for a in assignments):
             frappe.db.set_value('Session', row.name, 'status', 'ended')
             row.status = 'ended'
+            from .webhooks import emit
+            emit(project,room,'room_ended',dict(session=row.name,incarnation=row.incarnation))
     return dict(project=project, room=room, session=row.name, incarnation=row.incarnation, status=row.status)
 
 
@@ -81,6 +83,8 @@ def create(project, room, selected=None):
     sid = digest([project, room, incarnation])
     insert('Session', sid, project=project, room=rid, session_id=rid,
            incarnation=incarnation, status='active', resource_version=0)
+    from .webhooks import emit
+    emit(project, room, 'room_started', dict(session=sid,incarnation=incarnation))
     return dict(project=project, room=room, session=sid, incarnation=incarnation, status='active')
 
 def get(project, b):
@@ -99,9 +103,12 @@ def end(project, b):
         if selected['status'] == 'active':
             frappe.db.set_value('Session', sid, 'status', 'ending')
         connections = frappe.get_all('Connection Intent', filters=dict(project=project, session=sid,
-                                      status=['in',['intended','active']]), fields=['name','generation'])
+                                      status=['in',['intended','active']]), fields=['name','generation','grant'])
         assignments, unassigned = {}, []
         for c in connections:
+            import json
+            from .webhooks import participant
+            participant(json.loads(frappe.db.get_value('Grant',c.grant,'claims')),'participant_left')
             frappe.db.set_value('Connection Intent', c.name, 'status', 'revoked')
             if c.generation: assignments.setdefault(c.generation, []).append(c.name)
             else: unassigned.append(c.name)
