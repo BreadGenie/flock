@@ -31,6 +31,9 @@ for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands,
   for(const p of pages.slice(1))await expect.poll(()=>p.evaluate(async()=>{const rows=await (window as any).jetbridge.inboundStats();return rows.some((r:any)=>r.kind==='video'&&r.framesDecoded>0)&&rows.some((r:any)=>r.kind==='audio'&&r.totalAudioEnergy>0);})).toBe(true);
   await Promise.all(pages.slice(1).map(p=>p.evaluate(()=>{const w=window as any;w.continuity={last:{},gaps:[],ids:[]};w.continuityTimer=setInterval(async()=>{for(const r of await w.jetbridge.inboundStats()){const c=w.continuity,key=r.producerId,prev=c.last[key],value=r.kind==='video'?r.framesDecoded:r.totalAudioEnergy;if(prev&&value>prev.value)c.gaps.push(Date.now()-prev.time);if(!prev||value>prev.value)c.last[key]={time:Date.now(),value,kind:r.kind};c.ids.push(key);}},50);}))); 
   await pages[0].waitForTimeout(400);
+  // Firefox defers enumerateDevices for hidden documents. Device settings
+  // are an action in the foreground page, just as in the pilot UI.
+  await pages[0].bringToFront();
   const devices=await pages[0].evaluate(async()=>{const s=(window as any).jetbridge,d=await s.devices();for(const kind of ['camera','mic']){const device=d.find((d:any)=>d.kind===(kind==='camera'?'videoinput':'audioinput'));if(!device)throw Error('Missing fake device');await s.selectDevice(kind,device.deviceId);}if(s.speakerSupported)await s.selectSpeaker('');return d.map((d:any)=>d.kind);});
   await pages[0].evaluate(async()=>{const s=(window as any).jetbridge,media=navigator.mediaDevices,native=media.enumerateDevices.bind(media),ids=['mic','camera'].map(k=>s.getSnapshot().localTracks[k].getSettings().deviceId);media.enumerateDevices=async()=>(await native()).filter(d=>!ids.includes(d.deviceId));media.dispatchEvent(new Event('devicechange'));await new Promise(r=>setTimeout(r,400));media.enumerateDevices=native;});
   await pages[0].waitForTimeout(1500);
