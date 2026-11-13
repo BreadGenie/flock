@@ -15,7 +15,7 @@ Leave and framework disposal release capture, including cancelled acquisition.
 
 `setProcessor(source, processor | undefined)` accepts an application adapter from
 `(raw, context)` to `{track, dispose?}`. This uses standard MediaStreamTrack output:
-canvas capture and Web Audio graphs work across Chromium, Firefox and Safari,
+canvas capture and Web Audio graphs can supply application-owned adapters,
 without requiring browser-specific encoded or raw insertable stream support.
 The SDK owns raw/output track lifetime; the adapter owns its graph and releases
 it in dispose. Adapters must return a live same-kind track and report runtime failure through `context.onError(cause)`. Natural output
@@ -76,3 +76,8 @@ Surviving gateway webhook loops reconcile expired presences from lost gateways;
 without any gateway, events wait for the next delivery loop, as other outbox work
 does. Safari remains **unqualified**; MediaStreamTrack portability is an interface
 choice, not a Safari compatibility claim.
+
+Expiry maintenance starts from enabled subscriptions using the existing project
+index; each gateway must not scan all historical Intents on every delivery tick.
+Terminal lobby entries retain a left tombstone so a stale admission still crosses
+the authoritative ban fence before returning a stale-entry error.
