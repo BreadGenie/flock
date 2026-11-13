@@ -4,6 +4,7 @@ test('preview owns capture before joining and publishes the exact tracks',async(
  try {
   const a=await context.newPage(),b=await context.newPage(),room='preview-'+Date.now();
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+  await a.bringToFront();
   const ids=await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;w.previewTracks=[await c.preview('camera'),await c.preview('mic')];return w.previewTracks.map((t:MediaStreamTrack)=>t.id);});
   expect(await a.evaluate(async()=> (await (window as any).jetbridge.devices()).filter((d:MediaDeviceInfo)=>d.kind!=='audiooutput').every((d:MediaDeviceInfo)=>!!d.label))).toBe(true);
   for(const page of [a,b]){await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
@@ -20,6 +21,7 @@ test('processor output is decoded remotely and detach restores the live raw came
  try{
   const a=await context.newPage(),b=await context.newPage(),room='processor-'+Date.now();
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+  await a.bringToFront();
   await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;w.raw=await c.preview('camera');await c.setProcessor('camera',async(raw:MediaStreamTrack)=>{
    w.raw=raw;w.processorCalls=(w.processorCalls??0)+1;const video=document.createElement('video');video.muted=true;video.srcObject=new MediaStream([raw]);await video.play();
    const canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;const ctx=canvas.getContext('2d')!;
