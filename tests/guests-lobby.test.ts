@@ -57,6 +57,9 @@ test('restricted lobby fences media, denies stale decisions and permits live coh
   }finally{await packed.leave();}
 
   assert.equal((await host.rpc('setRole',{subject:'other',role:'cohost',operation_id:randomUUID()})).error.code,'action_denied');
+  const renewed=await issue('other',{role:'guest'});
+  assert.ok((await other.rpc('renew',renewed)).result,'admitted guest must renew without returning to the lobby');
+
   const five=[];for(let i=0;i<5;i++){const participant=await socket(),grant=await issue('batch'+i);await participant.rpc('enterLobby',grant);five.push({participant,grant});}
   const batch=(await host.rpc('lobbySnapshot')).result.waiting;assert.equal(batch.length,5);
   assert.ok((await host.rpc('decideLobby',{decision:'admit',entries:batch,operation_id:randomUUID()})).result);

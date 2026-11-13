@@ -40,7 +40,8 @@ decisions are authoritative for this adapter; they do not rewrite Suite's member
 and cohost tables. The older Suite-only management controls remain a separate
 policy surface and require reconciliation before replacement qualification.
 Signed-in admission is retained for the Subject; signed-in denial blocks further
-entry for the Subject. Guest decisions remain endpoint-scoped and terminal denial
+entry for the Subject. Guest admission survives fresh grants for the same Session/Subject/endpoint;
+each grant still crosses expiry, ban and endpoint-closure fences. Terminal denial
 is retained for the guest identity.
 
 Pre-approved test seams: gateway WebSocket, control API, packed SDK and real

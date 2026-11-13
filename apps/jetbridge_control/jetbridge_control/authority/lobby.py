@@ -52,6 +52,9 @@ def status(claims, state):
     current = state['entries'].get(entry_key(claims))
     if claims['subject'] in state['denied'] or (current and current['status'] == 'denied'): raise ControlError('lobby_denied')
     if role(claims, state) in ('host', 'cohost') or state['meeting_type'] == 'open' or claims['subject'] in state['approved']: return 'admitted'
+    # Admission survives a fresh grant for the same Session/Subject/endpoint.
+    # Each grant still passes expiry, ban and endpoint-closure fences above.
+    if current and current['status']=='admitted': return 'admitted'
     if current and current['connection'] == claims['connection'] and current['expires'] > time.time(): return current['status']
     return 'waiting'
 
