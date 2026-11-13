@@ -1,9 +1,11 @@
+import {observeMediaTiming,mediaTiming} from './media-timing';
 import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 const snapshot=(p:Page)=>p.evaluate(()=>(window as any).jetbridge.getSnapshot());
 for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands, reactions and input continuity`,async({browser})=>{
  test.setTimeout(180000);
  const context=await browser.newContext(),pages:Page[]=[],room='daily-browser-'+Date.now();
+ await observeMediaTiming(context);
  async function join(index:number){
   const p=await context.newPage();pages.push(p);
   await p.addInitScript(()=>{const w=window as any;w.chatEvents=[];const Native=WebSocket;w.WebSocket=class extends Native {constructor(...args:ConstructorParameters<typeof WebSocket>){super(...args);this.addEventListener('message',e=>{const m=JSON.parse(e.data);if(m.event==='chat')w.chatEvents.push({message:m.data,at:Date.now()});});}};});
@@ -37,6 +39,7 @@ for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands,
   const devices=await pages[0].evaluate(async()=>{const s=(window as any).jetbridge,d=await s.devices();for(const kind of ['camera','mic']){const device=d.find((d:any)=>d.kind===(kind==='camera'?'videoinput':'audioinput'));if(!device)throw Error('Missing fake device');await s.selectDevice(kind,device.deviceId);}if(s.speakerSupported)await s.selectSpeaker('');return d.map((d:any)=>d.kind);});
   await pages[0].evaluate(async()=>{const s=(window as any).jetbridge,media=navigator.mediaDevices,native=media.enumerateDevices.bind(media),ids=['mic','camera'].map(k=>s.getSnapshot().localTracks[k].getSettings().deviceId);media.enumerateDevices=async()=>(await native()).filter(d=>!ids.includes(d.deviceId));media.dispatchEvent(new Event('devicechange'));await new Promise(r=>setTimeout(r,400));media.enumerateDevices=native;});
   await pages[0].waitForTimeout(1500);
+  console.log('DAILY_MEDIA_TIMING',JSON.stringify(await Promise.all(pages.map(mediaTiming))));
   const continuity=[];
   for(const p of pages.slice(1)){const row=await p.evaluate(()=>{const w=window as any;clearInterval(w.continuityTimer);return w.continuity;});console.log('DAILY_CONTINUITY_DIAGNOSTIC',JSON.stringify({browser:browser.browserType().name(),size,row}));expect(Object.keys(row.last)).toHaveLength(2);expect(row.gaps.length).toBeGreaterThan(0);expect(Math.max(...row.gaps)).toBeLessThan(1000);for(const last of Object.values(row.last) as any[])expect(Date.now()-last.time).toBeLessThan(1000);continuity.push({maximumGap:Math.max(...row.gaps),publications:[...new Set(row.ids)]});}
   for(const p of pages)await expect.poll(async()=>(await snapshot(p)).daily.reactions.length).toBe(0);

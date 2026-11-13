@@ -50,8 +50,10 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    await p.locator('#room').fill(room);await p.locator('#subject').fill('group-'+i);
    const began=Date.now();await p.locator('#join').click();await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(p.getByLabel('Connection state')).toHaveText('joined');joins.push((await p.evaluate(()=>(window as any).groupJoinResult.at))-began);expect(joins.at(-1)).toBeLessThan(3000);
    if(i<4||i===count-1){await toggleMicrophone(p);await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.mic)).toBe(true);}
+   const cameraAt=Date.now();
    await p.getByRole('button',{name:'Camera',exact:true}).click({timeout:5000});
-   await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.camera)).toBe(true);
+   try{await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.camera)).toBe(true);}
+   finally{console.log('GROUP_CAMERA_TIMING',JSON.stringify({count,participant:i,ms:Date.now()-cameraAt,details:await p.evaluate(()=>({trace:(window as any).groupTrace,draws:(window as any).groupCamera?.draws,errors:(window as any).groupErrors,hostVisibility:document.visibilityState})),host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));}
    console.log('GROUP_JOIN',JSON.stringify({count,participant:i,ms:joins.at(-1)}));
   }
   for(const p of pages)await expect.poll(()=>p.evaluate(()=>(window as any).jetbridge.getSnapshot().participants.length)).toBe(count);
