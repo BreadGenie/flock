@@ -58,18 +58,23 @@ def issue(project, b):
         elif b['session'] != selected['session'] or b.get('incarnation', selected['incarnation']) != selected['incarnation']:
             raise ControlError('scope_mismatch')
         if selected['status'] != 'active': raise ControlError('session_ended')
+        from . import lobby
+        role = lobby.bind(project, room, subject, b)
+        display_name = b.get('display_name', subject)
+        if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 120: raise ControlError('invalid_request')
+        if role == 'guest' and 'moderate_hands' in actions: raise ControlError('action_denied')
         sid = selected['session']
         endpoints.require_open(project, sid, subject, endpoint)
         token = secrets.token_urlsafe(48)
         jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
         claims = dict(v=1, iss='jetbridge-local', aud='jetbridge-participant', project=project, room=room,
-                      subject=subject, endpoint=endpoint, actions=actions, session=sid,
+                      subject=subject, endpoint=endpoint, actions=actions, role=role, role_policy='role' in b, display_name=display_name.strip(), session=sid,
                       incarnation=selected['incarnation'], connection=connection, jti=jti, exp=int(time.time())+ttl)
         insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
         allowed(project, room, subject)
-        return dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1)
+        return dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
     operation_id = b.get('operation_id', str(uuid.uuid4()))
     expected = b.get('expected_resource_version')
     if expected is None:
@@ -98,6 +103,8 @@ def consume(b):
         endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
+        from .lobby import require_admitted
+        require_admitted(claims)
         if claims['exp'] <= time.time():
             raise ControlError('grant_expired')
         if grant.consumed_at:
@@ -162,6 +169,8 @@ def admit(b):
         endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
         allowed(grant.project, claims['room'], claims['subject'])
         sessions.require_active(grant.project, claims['room'], grant.session)
+        from .lobby import require_admitted
+        require_admitted(claims)
         if claims['exp'] <= time.time():
             raise ControlError('grant_expired')
         if grant.consumed_at:

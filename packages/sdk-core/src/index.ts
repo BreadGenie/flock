@@ -63,14 +63,28 @@ function sourceCounters(rows:any[],type:string){
 }
 /** Immutable authority selected by the trusted backend, independent of placement. */
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
-export type JoinGrant = Readonly<{token:string;project:string;room:string}> & SessionIdentity;
+export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1}> & SessionIdentity;
 export type ChatMessage=Readonly<{id:string;connection:string;subject:string;time:number;text:string}>;
 export type RaisedHand=Readonly<{subject:string;endpoint:string;connection:string;time:number;order:number}>;
 export type ReactionEmoji='👍'|'👏'|'❤️'|'😂'|'🎉';
 export type Reaction=Readonly<{connection:string;subject:string;emoji:ReactionEmoji;time:number;expiresAt:number}>;
 export type DailyState=Readonly<{messages:readonly ChatMessage[];hands:readonly RaisedHand[];reactions:readonly Reaction[]}>;
 export const REACTION_EMOJI:readonly ReactionEmoji[]=Object.freeze(['👍','👏','❤️','😂','🎉']);
+export type ParticipantRole='host'|'cohost'|'member'|'guest';
+export type LobbyEntry=Readonly<{id:string;revision:string;connection:string;subject:string;name:string;role:ParticipantRole}>;
+export type AdmissionState=Readonly<{status:'waiting'|'admitted'|'denied';role:ParticipantRole;expires_at?:number}>;
+export type LobbyState=Readonly<{role:ParticipantRole;waiting:readonly LobbyEntry[]}>;
 export class Call {
+  onLobbyChanged?:()=>void;
+  admission?:AdmissionState;
+  onAdmission?:(state:AdmissionState)=>void;
+  private updateAdmission(state:AdmissionState){this.admission=Object.freeze({...state});this.onAdmission?.(this.admission);}
+  async lobbySnapshot():Promise<LobbyState>{const state=await this.request('lobbySnapshot');return Object.freeze({...state,waiting:Object.freeze(state.waiting.map((e:LobbyEntry)=>Object.freeze({...e})))});}
+  decideLobby(decision:'admit'|'deny',entries:readonly LobbyEntry[]){return this.request('decideLobby',{decision,entries:entries.map(e=>({id:e.id,revision:e.revision})),operation_id:crypto.randomUUID()});}
+  moderateParticipant(subject:string,kind:'remove_participant'|'ban_subject'){return this.request('moderateParticipant',{subject,kind,operation_id:crypto.randomUUID()});}
+  async admitAll(){return this.decideLobby('admit',(await this.lobbySnapshot()).waiting);}
+  setRole(subject:string,role:'member'|'cohost'){return this.request('setRole',{subject,role,operation_id:crypto.randomUUID()});}
+
   daily:DailyState=Object.freeze({messages:[],hands:[],reactions:[]});
   onDaily?: (state:DailyState)=>void;
   private reactionTimer?:ReturnType<typeof setTimeout>;
@@ -648,6 +662,10 @@ export class Call {
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
         this.queuePublication(m.data);
+      } else if(m.event==='lobbyChanged'){
+        this.onLobbyChanged?.();
+      } else if(m.event==='roleChanged'){
+        if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {
         if(!this.daily.messages.some(row=>row.id===m.data.id))this.updateDaily({messages:[...this.daily.messages,m.data].slice(-100)});
       } else if (m.event === "hands") {this.updateDaily({hands:m.data});
@@ -775,6 +793,13 @@ export class Call {
       if (generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Join superseded");
     };
     try {
+      for(;options.lobbyProtocol===1;){
+        check();
+        try{this.updateAdmission(await this.request('enterLobby',options));}
+        catch(error){if(error instanceof JetbridgeError && error.code==='lobby_denied')this.updateAdmission({status:'denied',role:this.admission?.role??'guest'});throw error;}
+        if(this.admission?.status==='admitted')break;
+        await new Promise(resolve=>setTimeout(resolve,250));
+      }
       const deadline=performance.now()+3000;
       let joined:any,attempt=0;
       for(;;){

@@ -101,6 +101,10 @@ export async function start(
   }});
   }catch(error){await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
+  const notifyLobby=(project:unknown,id:unknown)=>{
+    const current=rooms.get(roomKey(String(project),String(id)));
+    if(current)for(const target of current.peers)if(['host','cohost'].includes(target.grant.role??''))send(target.ws,{event:'lobbyChanged',data:{}});
+  };
   const send = (ws: WebSocket, message: unknown) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     const encoded=JSON.stringify(message);
@@ -112,7 +116,7 @@ export async function start(
   const dailyEligible=(p:Peer)=>p.ws.readyState===WebSocket.OPEN && p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
   const dailyBroadcast=(room:Room,event:string,data:unknown)=>{for(const p of room.peers)if(dailyEligible(p))send(p.ws,{event,data});};
   const notifyParticipants = (room:Room, p:Peer, removed=false) => {
-    const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
+    const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject,...p.grant.role?{role:p.grant.role,name:p.grant.display_name}:{}},removed);
     const sendEncoded=(encoded:string)=>{
       for(const other of room.peers){
         const ws=other.ws;
@@ -402,6 +406,20 @@ export async function start(
         res.end(JSON.stringify(await store.call(method,{backend_authorization:req.headers.authorization,request:JSON.parse(body)})));
         return;
       }
+      if (req.method === "POST" && ["/v1/rooms/policy","/v1/rooms/manage"].includes(url.pathname)) {
+        let body="";
+        for await(const chunk of req){body+=chunk;if(body.length>8192)throw new AuthError("invalid_request","Body too large");}
+        res.setHeader("Content-Type","application/json");
+        const b=JSON.parse(body),result:any=await store.call(url.pathname.endsWith("manage")?"room-manage":"room-policy",{backend_authorization:req.headers.authorization,request:b});
+        if(url.pathname.endsWith('manage')){
+          // Project comes from authenticated control, never the request body.
+          const current=rooms.get(roomKey(result.project,b.room));
+          if(current && b.action==='role')for(const target of current.peers)if(target.grant.subject===result.subject){target.grant.role=result.role;send(target.ws,{event:'roleChanged',data:{role:result.role}});notifyParticipants(current,target);}
+          notifyLobby(result.project,b.room);
+        }
+        res.end(JSON.stringify(result));
+        return;
+      }
       if (req.method === "POST" && url.pathname === "/v1/moderation") {
         let body = "";
         for await (const chunk of req) { body += chunk; if (body.length > 8192) throw new Error("Body too large"); }
@@ -497,6 +515,8 @@ export async function start(
       () => ws.close(4001, "join timeout"),
       10000,
     );
+    let lobbyGrant:Record<string,unknown>|undefined;
+    let lobbyTimer:ReturnType<typeof setTimeout>|undefined;
     let queue = Promise.resolve();
     let queued=0;
     let readRoster:ReturnType<typeof rosterReader>|undefined;
@@ -510,7 +530,16 @@ export async function start(
             id = m.id;
             const b = m.data ?? {};
             let result: unknown = {};
-            if (m.method === "join") {
+            if(m.method==='enterLobby'){
+              if(peer)throw new AuthError('invalid_state','Already joined');
+              if(lobbyGrant && lobbyGrant.token!==b.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
+              const firstEntry=!lobbyGrant;
+              result=await store.call('lobby-enter',b);
+              if(firstEntry && (result as any).status==='waiting')notifyLobby(b.project,b.room);
+              lobbyGrant={token:b.token,project:b.project,room:b.room,session:b.session,incarnation:b.incarnation};
+              clearTimeout(authDeadline);clearTimeout(lobbyTimer);
+              lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number((result as any).expires_at)*1000)-Date.now()));
+            } else if (m.method === "join") {
               if (peer) throw new AuthError("invalid_state", "Already joined");
 
               if (b.protocol !== 1)
@@ -567,6 +596,7 @@ export async function start(
                 // intent (single use, ban fencing, idempotency, outbox atomicity).
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
+                clearTimeout(lobbyTimer);lobbyGrant=undefined;
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
                 key = roomKey(g.project, g.room);
@@ -699,12 +729,21 @@ export async function start(
                 if (!peer!.grant.actions.includes(action)) throw new AuthError("action_denied",action);
               };
               switch (m.method) {
+                case 'moderateParticipant': result=await store.call('lobby-moderate',{connection:peer.grant.connection,subject:b.subject,kind:b.kind,operation_id:b.operation_id});break;
+                case 'lobbySnapshot': result=await store.call('lobby-snapshot',{connection:peer.grant.connection});break;
+                case 'decideLobby': result=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});notifyLobby(peer.grant.project,peer.grant.room);break;
+                case 'setRole': {
+                  result=await store.call('lobby-role',{connection:peer.grant.connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
+                  for(const target of room.peers)if(target.grant.subject===b.subject){target.grant.role=b.role;send(target.ws,{event:'roleChanged',data:{role:b.role}});notifyParticipants(room,target);}
+                  break;
+                }
                 case "dailySnapshot":
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
                   result=room.daily.snapshot();break;
                 case "setHand":
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
-                  result=room.daily.hand(peer.grant,b);dailyBroadcast(room,'hands',result);break;
+                  if(peer.grant.role_policy && b.connection && b.connection!==peer.grant.connection){await store.call('lobby-snapshot',{connection:peer.grant.connection});}
+                  result=room.daily.hand(peer.grant.role_policy && b.connection && b.connection!==peer.grant.connection?{...peer.grant,actions:[...peer.grant.actions,'moderate_hands']}:peer.grant,b);dailyBroadcast(room,'hands',result);break;
                 case "react":
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
                   result=room.daily.reaction(peer.grant,b);dailyBroadcast(room,'reaction',result);break;
@@ -1006,8 +1045,9 @@ export async function start(
         .catch(() => ws.close(1011)).finally(()=>{queued--;});
     });
     ws.on("close", () => {
-      clearTimeout(authDeadline);
+      clearTimeout(authDeadline);clearTimeout(lobbyTimer);
       ownCleanup(queue.finally(() => {
+        if(lobbyGrant){const grant=lobbyGrant;return store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{});}
         if (peer && room) cleanup(peer, room, false, true);
       }));
     });

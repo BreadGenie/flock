@@ -39,6 +39,11 @@
       "fieldname": "spotlight_subject",
       "label": "Spotlight Subject",
       "fieldtype": "Data"
+    },
+    {
+      "fieldname": "admission",
+      "label": "Admission Policy",
+      "fieldtype": "JSON"
     }
   ],
   "permissions": [],

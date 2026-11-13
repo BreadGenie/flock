@@ -17,6 +17,9 @@ export interface Grant {
   session: string;
   endpoint: string;
   actions: string[];
+  role?: "host"|"cohost"|"member"|"guest";
+  display_name?: string;
+  role_policy?: boolean;
   incarnation: number;
   jti: string;
   exp: number;
