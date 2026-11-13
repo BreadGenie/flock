@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {chromium,expect} from '@playwright/test';
-import {checkDecodedAudio,checkMovingVideo,writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
+import {writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
 execFileSync('python3',['scripts/check-suite-pilot-assets.py'],{stdio:'inherit'});
 const root=resolve('.dev/suite-pilot');
 const extra=JSON.parse(readFileSync(root+'/private/group-accounts.json','utf8'));
@@ -46,7 +46,17 @@ try{
  const camera=pages[0].getByLabel('Camera',{exact:true});
  await camera.click();
  await pages[0].getByRole('option',{name:'Default',exact:true}).click();
- for(let i=0;i<pages.length;i++)console.log('DAILY_PILOT_MEDIA',i,JSON.stringify(await checkMovingVideo(pages[i])));
+ for(const [receiver,p] of pages.entries()){
+  await expect.poll(()=>p.locator('video').evaluateAll((els:HTMLVideoElement[])=>els.filter(e=>!e.muted&&e.videoWidth>0&&!e.paused).length)).toBe(2);
+  const rows=await p.locator('video').evaluateAll(async(els:HTMLVideoElement[])=>{
+   const videos=els.filter(e=>!e.muted),hashes=videos.map(()=>new Set<number>()),before=videos.map(e=>e.getVideoPlaybackQuality().totalVideoFrames);
+   const canvas=document.createElement('canvas');canvas.width=160;canvas.height=120;const c=canvas.getContext('2d',{willReadFrequently:true})!;
+   for(let i=0;i<8;i++){await new Promise(r=>setTimeout(r,250));for(const [n,v] of videos.entries()){c.drawImage(v,0,0,160,120);let hash=2166136261;const pixels=c.getImageData(0,0,160,120).data;for(let k=0;k<pixels.length;k+=4)hash=Math.imul(hash^pixels[k],16777619);hashes[n].add(hash);}}
+   return videos.map((v,n)=>({frames:v.getVideoPlaybackQuality().totalVideoFrames-before[n],unique:hashes[n].size}));
+  });
+  for(const row of rows){expect(row.frames).toBeGreaterThan(10);expect(row.unique).toBeGreaterThan(3);}
+  console.log('DAILY_PILOT_MEDIA',JSON.stringify({receiver,rows}));
+ }
  console.log('DAILY_PILOT_FEATURES_PASS');
  for(const page of pages){await page.getByRole('button',{name:'Leave',exact:true}).click();await expect(page.getByRole('button',{name:'Join',exact:true})).toBeEnabled({timeout:15000});}
  console.log('PERSISTENT_PILOT_LOGIN_AND_CALL_PASS');
