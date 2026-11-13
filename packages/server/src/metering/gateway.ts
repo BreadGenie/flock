@@ -11,12 +11,15 @@ type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;epoch:number;start
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,19);
 // Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
-export function metering(store:{call:(method:string,body:any)=>Promise<any>},instance:string) {
+export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
  const dir=process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data');
  const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`));
  try{spool.recover();}catch(error){spool.close();throw error;}
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
+ let closing=false;
+ let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
+ const send=(checkpoints:any[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined; let offset=0,inode=0,partial='';
  const log=resolve(repoRoot,'.dev/turn.log');
  const config=readFileSync(resolve(repoRoot,'.dev/turnserver.conf'),'utf8');
@@ -92,7 +95,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
     r.c.observe(path,String(stats.bytesSent),epoch===r.epoch?epoch:-1);
     samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'direct',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
    }
-   spool.appendMany(samples);
+   spool.retainMany(samples);
    for(const id of sampledRelays)relay.get(id)!.dirty=false;
 
   } catch(e) {console.error('Metering pending:',(e as Error).message);}
@@ -100,7 +103,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  }
  function deliver() {
   if(delivery)return delivery;
-  delivery=spool.flushBatch(checkpoints=>store.call('usage-checkpoints',{checkpoints}))
+  delivery=spool.flushBatch(send,32,()=>!closing)
    .catch(e=>{console.error('Metering delivery pending:',(e as Error).message);})
    .finally(()=>{delivery=undefined;});
   return delivery;
@@ -108,13 +111,13 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  // Upload latency must never hold the native observation cadence hostage.
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
-  health:()=>spool.health(),
+  health:()=>({...spool.health(),controlTiming}),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
    const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
    t.on('iceselectedtuplechange',()=>row.epoch++);
   },
   renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
-  async close(){clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);await spool.flushBatch(checkpoints=>store.call('usage-checkpoints',{checkpoints})).catch(()=>{});}finally{spool.close();}},
+  async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);let passes=0;await spool.flushBatch(send,32,()=>passes++===0).catch(()=>{});}finally{spool.close();}},
  };
 }

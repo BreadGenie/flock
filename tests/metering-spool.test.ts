@@ -30,12 +30,12 @@ test('batch delivery bounds payloads and preserves Project order without droppin
   for(let i=0;i<35;i++)spool.append({project:i===17?'q':'p',source_id:'source',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:String(i),reason:'x'.repeat(1500)});
   const delivered:any[]=[];let calls=0;
   await spool.flushBatch(async checkpoints=>{
-   calls++;assert.ok(checkpoints.length<=16);assert.equal(new Set(checkpoints.map(r=>r.project)).size,1);
-   assert.ok(Buffer.byteLength(JSON.stringify({checkpoints}))<=16384);
+   calls++;assert.ok(checkpoints.length<=128);assert.equal(new Set(checkpoints.map(r=>r.project)).size,1);
+   assert.ok(Buffer.byteLength(JSON.stringify({checkpoints}))<=131072);
    delivered.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};
   });
   assert.deepEqual(delivered.map(r=>r.cumulative),Array.from({length:35},(_,i)=>String(i)));
-  assert.ok(calls>3);assert.ok(calls<35);
+  assert.equal(calls,3);
  }finally{spool.close();}
 });
 test('durable checkpoint survives restart and unknown acceptance without inflation', async (t) => {
@@ -179,4 +179,56 @@ test('acknowledged rejection diagnostics cannot follow a reused local record ID'
  spool.append({...sample,source_id:'fresh'});
  assert.equal(spool.health().pending,1);
  assert.equal(spool.health().rejected,null,'a fresh checkpoint has never been rejected');
+});
+
+
+test('one delivery pass drains a backlog beyond the old 100-row tick bound',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-throughput-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'));t.after(()=>spool.close());
+ spool.appendMany(Array.from({length:300},(_,i)=>({project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:String(i)})));
+ let calls=0;const rows:any[]=[];
+ await spool.flushBatch(async checkpoints=>{calls++;rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
+ assert.equal(rows.length,300);assert.ok(calls<=10);assert.equal(spool.health().pending,0);
+});
+
+test('full sampling custody survives restart with exact duration windows and FIFO replay',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-overflow-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,'spool.sqlite');let spool=new Spool(path,1);
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'duration',cumulative:'500',window_start:'2026-11-06 00:00:00.000',window_end:'2026-11-06 00:00:00.500'};
+ try{
+  spool.retainMany([sample]);
+  spool.retainMany([{...sample,cumulative:'1000',window_start:sample.window_end,window_end:'2026-11-06 00:00:01.000'}]);
+  assert.equal(spool.health().deferred,1);
+  spool.close();spool=new Spool(path,1);spool.recover();
+  const rows:any[]=[];
+  await spool.flushBatch(async checkpoints=>{rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
+  assert.deepEqual(rows.map(r=>r.sequence),['1','2','3']);
+  assert.equal(rows[1].window_start,sample.window_end);assert.equal(rows[1].cumulative,'1000');
+  assert.equal(rows[2].reason,'gateway_restart');assert.equal(spool.health().deferred,0);
+ }finally{spool.close();}
+});
+
+test('malformed and incomplete acknowledgements retain the unacknowledged suffix',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-receipt-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'));t.after(()=>spool.close());
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ spool.appendMany([sample,sample]);
+ await assert.rejects(spool.flushBatch(async()=>({results:[{accepted:false}]})),/usage_not_accepted/);
+ assert.equal(spool.health().pending,2);
+ await assert.rejects(spool.flushBatch(async()=>({results:[{accepted:true}]})),/usage_not_accepted/);
+ assert.equal(spool.health().pending,1);
+ const sent:any[]=[];await spool.flushBatch(async rows=>{sent.push(...rows);return {results:rows.map(()=>({accepted:true}))};});
+ assert.deepEqual(sent.map(r=>r.sequence),['2']);
+});
+
+test('close during saturation retains its exact tail after the deferred observation',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-close-overflow-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,'spool.sqlite');let spool=new Spool(path,1);
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ try{
+  spool.retainMany([sample]);spool.retainMany([{...sample,cumulative:'200'}]);spool.finish('s');
+  spool.close();spool=new Spool(path,1);spool.recover();
+  const rows:any[]=[];await spool.flushBatch(async checkpoints=>{rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
+  assert.deepEqual(rows.map(r=>[r.sequence,r.cumulative,r.reason]),[['1','100',undefined],['2','200',undefined],['3','200','unprovable_close_tail']]);
+ }finally{spool.close();}
 });
