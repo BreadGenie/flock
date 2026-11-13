@@ -58,3 +58,29 @@ def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quaranti
     assert view()['direct'] == '101'
     print('METER_BATCH_CUSTODY', json.dumps(dict(prefix=1, rejected='ambiguous_window',
           uncommitted_receipt_blocks=True, committed_quantity='101', quarantined_quantity='0')))
+
+
+def test_larger_batch_keeps_exact_retry_and_stops_at_first_rejection():
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample()
+    rows = [{**b, 'sequence': str(i), 'cumulative': str(i*100)} for i in range(1, 129)]
+    result = accept_batch(dict(checkpoints=rows))
+    assert len(result['results']) == 128
+    assert sum(int(r['quantity']) for r in result['results']) == 12800
+    assert accept_batch(dict(checkpoints=rows)) == result
+    changed = [{**rows[0], 'cumulative': '101'}, *rows[1:]]
+    assert accept_batch(dict(checkpoints=changed)) == dict(results=[], error=dict(code='operation_conflict'))
+    from jetbridge_control.authority.operations import ControlError
+    with pytest.raises(ControlError, match='invalid_request'):
+        accept_batch(dict(checkpoints=rows+[rows[-1]]))
+
+
+def test_batch_projection_handles_reordering_and_counter_reset_without_losing_prefix():
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample()
+    rows = [{**b, 'sequence': str(seq), 'cumulative': str(total)}
+            for seq, total in [(1, 100), (3, 300), (2, 200), (4, 400), (5, 1), (6, 600)]]
+    result = accept_batch(dict(checkpoints=rows))
+    assert [r['quantity'] for r in result['results']] == ['100', '200', '0', '100']
+    assert result['error']['code'] == 'counter_reset_requires_generation'
+    assert accept_batch(dict(checkpoints=rows)) == result
