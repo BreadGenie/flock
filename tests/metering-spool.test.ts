@@ -257,3 +257,12 @@ test('finishing one source retains each boot identity and its latest deferred co
  assert.deepEqual(rows.filter(r=>r.reason==='unprovable_close_tail').map(r=>[r.boot_id,r.sequence,r.cumulative]),[['a','3','200'],['b','3','300']]);
  assert.equal(rows.length,6);
 });
+
+test('UTF-8 payload bytes bound large batches without truncating or reordering checkpoints',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-utf8-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'));t.after(()=>spool.close());
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100',padding:'µ'.repeat(40000)};
+ spool.appendMany([sample,sample,sample]);const sent:string[]=[];let calls=0;
+ await spool.flushBatch(async rows=>{calls++;assert.ok(Buffer.byteLength(JSON.stringify({checkpoints:rows}))<=131072);for(const r of rows){assert.equal(r.padding,sample.padding);sent.push(r.sequence);}return {results:rows.map(()=>({accepted:true}))};},128);
+ assert.equal(calls,3);assert.deepEqual(sent,['1','2','3']);assert.equal(spool.health().pending,0);
+});

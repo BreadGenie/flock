@@ -109,7 +109,7 @@ export class Spool {
   }
   this.drainRestartTails();
  }
- async flushBatch(send:(checkpoints:any[])=>Promise<{results:{accepted:boolean}[];error?:{code:string}}>, maxBatch=32, keepGoing=()=>true) {
+ async flushBatch(send:(checkpoints:any[])=>Promise<{results:{accepted:boolean}[];error?:{code:string}}>, maxBatch=128, keepGoing=()=>true) {
   while(keepGoing()){
    const pending=this.db.prepare('SELECT id,body FROM records WHERE ack=0 ORDER BY id LIMIT 128').all() as any[];
    if(!pending.length){
@@ -119,11 +119,13 @@ export class Spool {
    }
    const batch:typeof pending=[],checkpoints:any[]=[];
    const project=JSON.parse(pending[0].body).project;
+   let bytes=Buffer.byteLength('{"checkpoints":[]}');
    for(const row of pending){
     const checkpoint=JSON.parse(row.body);
     if(batch.length===maxBatch || checkpoint.project!==project)break;
-    if(Buffer.byteLength(JSON.stringify({checkpoints:[...checkpoints,checkpoint]}))>131072)break;
-    batch.push(row);checkpoints.push(checkpoint);
+    const added=Buffer.byteLength(JSON.stringify(checkpoint))+(batch.length?1:0);
+    if(bytes+added>131072)break;
+    bytes+=added;batch.push(row);checkpoints.push(checkpoint);
    }
    if(!batch.length)throw Error('usage_checkpoint_too_large');
    const started=performance.now();
