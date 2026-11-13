@@ -58,3 +58,93 @@ def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quaranti
     assert view()['direct'] == '101'
     print('METER_BATCH_CUSTODY', json.dumps(dict(prefix=1, rejected='ambiguous_window',
           uncommitted_receipt_blocks=True, committed_quantity='101', quarantined_quantity='0')))
+
+
+def test_larger_batch_keeps_exact_retry_and_stops_at_first_rejection():
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample()
+    rows = [{**b, 'sequence': str(i), 'cumulative': str(i*100)} for i in range(1, 129)]
+    result = accept_batch(dict(checkpoints=rows))
+    assert len(result['results']) == 128
+    assert sum(int(r['quantity']) for r in result['results']) == 12800
+    assert accept_batch(dict(checkpoints=rows)) == result
+    changed = [{**rows[0], 'cumulative': '101'}, *rows[1:]]
+    assert accept_batch(dict(checkpoints=changed)) == dict(results=[], error=dict(code='operation_conflict'))
+    from jetbridge_control.authority.operations import ControlError
+    with pytest.raises(ControlError, match='invalid_request'):
+        accept_batch(dict(checkpoints=rows+[rows[-1]]))
+
+
+def test_batch_projection_handles_reordering_and_counter_reset_without_losing_prefix():
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample()
+    rows = [{**b, 'sequence': str(seq), 'cumulative': str(total)}
+            for seq, total in [(1, 100), (3, 300), (2, 200), (4, 400), (5, 1), (6, 600)]]
+    result = accept_batch(dict(checkpoints=rows))
+    assert [r['quantity'] for r in result['results']] == ['100', '200', '0', '100']
+    assert result['error']['code'] == 'counter_reset_requires_generation'
+    assert accept_batch(dict(checkpoints=rows)) == result
+
+
+def test_checkpoint_storage_failure_rolls_back_operation_ledger_and_outbox(monkeypatch):
+    from jetbridge_control.metering import ledger
+    b = sample()
+    frappe.db.savepoint('checkpoint_failure')
+    write = frappe.db.bulk_insert
+    def fail(kind, *args, **kwargs):
+        if kind == 'Outbox':
+            raise RuntimeError('injected receipt storage failure')
+        return write(kind, *args, **kwargs)
+    monkeypatch.setattr(frappe.db, 'bulk_insert', fail)
+    with pytest.raises(RuntimeError, match='injected receipt storage failure'):
+        ledger.accept_batch(dict(checkpoints=[b]))
+    frappe.db.rollback(save_point='checkpoint_failure')
+    monkeypatch.setattr(frappe.db, 'bulk_insert', write)
+    accepted = ledger.accept_batch(dict(checkpoints=[b]))
+    assert accepted['results'][0]['quantity'] == '100'
+    assert ledger.accept_batch(dict(checkpoints=[b])) == accepted
+
+
+def test_batch_duration_unions_staged_rows_and_replays_an_in_request_duplicate():
+    from jetbridge_control.metering.ledger import accept_batch, revision
+    b = {**sample(), 'leg_type': 'duration', 'cumulative': '500'}
+    start = datetime.fromisoformat(b['window_start'])
+    a = {**b, 'source_id': 'a', 'window_start': str(start), 'window_end': str(start+timedelta(milliseconds=500))}
+    overlap = {**b, 'source_id': 'b', 'window_start': str(start+timedelta(milliseconds=250)), 'window_end': str(start+timedelta(milliseconds=750))}
+    result = accept_batch(dict(checkpoints=[a, a, overlap]))
+    assert [r['quantity'] for r in result['results']] == ['500', '500', '250']
+    assert accept_batch(dict(checkpoints=[a, a, overlap])) == result
+    view = revision(dict(project=b['project'], period=start.strftime('%Y-%m'), operation_id='union-batch'))
+    assert view['connected_milliseconds'] == '750'
+
+
+@pytest.mark.parametrize('field,value', [('source_id', None), ('boot_id', ''), ('source_id', 123), ('boot_id', 'x'*141)])
+def test_batch_validates_identity_before_internal_append(field, value):
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample()
+    result = accept_batch(dict(checkpoints=[b, {**b, 'sequence': '2', field: value}]))
+    assert len(result['results']) == 1
+    assert result['results'][0]['quantity'] == '100'
+    assert result['error']['code'] == 'invalid_request'
+
+
+def test_batch_preserves_project_version_fences_for_new_prefix_and_replays():
+    from jetbridge_control.metering.ledger import accept_batch
+    from jetbridge_control.authority.operations import execute, ControlError
+    b = sample(); initial = frappe.db.get_value('Project', b['project'], 'resource_version') or 0
+    second = {**b, 'sequence': '2', 'cumulative': '200'}
+    bad = {**b, 'sequence': '3', 'cumulative': '1'}
+    result = accept_batch(dict(checkpoints=[b, b, second, bad]))
+    assert len(result['results']) == 3 and result['error']['code'] == 'counter_reset_requires_generation'
+    assert accept_batch(dict(checkpoints=[b, b, second, bad])) == result
+    with pytest.raises(ControlError, match='version_conflict'):
+        execute(b['project'], 'wrong-version', dict(kind='version_probe'), initial+1, lambda: {})
+    assert execute(b['project'], 'right-version', dict(kind='version_probe'), initial+2, lambda: dict(accepted=True)) == dict(accepted=True)
+
+
+def test_prefetched_metadata_does_not_authorize_a_foreign_connection():
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample(); other = sample()
+    result = accept_batch(dict(checkpoints=[b, {**b, 'sequence': '2', 'connection': other['connection']}]))
+    assert len(result['results']) == 1 and result['results'][0]['quantity'] == '100'
+    assert result['error']['code'] == 'scope_mismatch'

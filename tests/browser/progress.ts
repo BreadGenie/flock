@@ -21,16 +21,26 @@ export async function observeReceiveEpochs(context:BrowserContext) {
   await context.addInitScript(()=>{
     const w=window as any;
     w.receiveNegotiations=new Set<RTCPeerConnection>();
-    w.progressPeer=crypto.randomUUID();w.nativeProgressReports=new Map();w.nativePeerIds=new WeakMap();w.nativeReceiverPeers=new WeakMap();
+    w.progressPeer=crypto.randomUUID();w.nativeProgressReports=new Map();w.nativeOutboundReports=new Map();w.nativePeerIds=new WeakMap();w.nativeReceiverPeers=new WeakMap();
     const peerId=(pc:RTCPeerConnection)=>{if(!w.nativePeerIds.has(pc))w.nativePeerIds.set(pc,crypto.randomUUID());return w.nativePeerIds.get(pc);};
     const remember=(report:RTCStatsReport,pc?:RTCPeerConnection,receiver?:RTCRtpReceiver)=>{
-      for(const row of report.values())if(row.type==='inbound-rtp'){
+      for(const row of report.values()){
+       if(row.type==='outbound-rtp'&&(row.kind??row.mediaType)==='video'){
+        const history=w.nativeOutboundReports.get(row.id)??[];
+        history.push({timestamp:row.timestamp,ssrc:row.ssrc,rid:row.rid,framesEncoded:row.framesEncoded,framesSent:row.framesSent,
+         keyFramesEncoded:row.keyFramesEncoded,packetsSent:row.packetsSent,bytesSent:row.bytesSent,pliCount:row.pliCount,
+         firCount:row.firCount,nackCount:row.nackCount,totalEncodeTime:row.totalEncodeTime,qualityLimitationReason:row.qualityLimitationReason});
+        w.nativeOutboundReports.set(row.id,history.slice(-8));
+        if(w.nativeOutboundReports.size>64)w.nativeOutboundReports.delete(w.nativeOutboundReports.keys().next().value);
+       }
+       if(row.type==='inbound-rtp'){
         const history=w.nativeProgressReports.get(row.id)??[];
         history.push({timestamp:row.timestamp,receiveEpoch:w.receiveEpoch??0,negotiating:[...w.receiveNegotiations].some((p:any)=>p.signalingState!=='closed'),peerId:pc?peerId(pc):undefined,trackId:receiver?.track.id,codec:report.get(row.codecId)?.mimeType,mid:row.mid,bytesReceived:row.bytesReceived,packetsReceived:row.packetsReceived,ssrc:row.ssrc,
-          framesDecoded:row.framesDecoded,framesReceived:row.framesReceived,framesDropped:row.framesDropped,
+          framesDecoded:row.framesDecoded,framesReceived:row.framesReceived,framesDropped:row.framesDropped,pliCount:row.pliCount,firCount:row.firCount,nackCount:row.nackCount,totalDecodeTime:row.totalDecodeTime,
           keyFramesDecoded:row.keyFramesDecoded,frameWidth:row.frameWidth,frameHeight:row.frameHeight});
         w.nativeProgressReports.set(row.id,history.slice(-8));
         if(w.nativeProgressReports.size>64)w.nativeProgressReports.delete(w.nativeProgressReports.keys().next().value);
+      }
       }
       return report;
     };

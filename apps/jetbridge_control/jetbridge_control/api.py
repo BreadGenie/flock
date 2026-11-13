@@ -27,7 +27,7 @@ def application(environ, start_response):
         if environ.get('REQUEST_METHOD') != 'POST':
             raise ControlError('invalid_request')
         length = int(environ.get('CONTENT_LENGTH') or 0)
-        if length > 16384:
+        if length > (131072 if path=='/internal/v1/usage-checkpoints' else 16384):
             raise ControlError('invalid_request')
         b = json.loads(environ['wsgi.input'].read(length) or '{}')
         frappe.init(site='control.localhost', sites_path=os.getcwd())

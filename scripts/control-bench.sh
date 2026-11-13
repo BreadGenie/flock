@@ -35,18 +35,27 @@ if [[ "${1:-status}" == start && "${JETBRIDGE_CONTROL_SERVICE:-0}" != 1 ]]; then
     env JETBRIDGE_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" stop
   fi
   control_env=(JETBRIDGE_CONTROL_SERVICE=1)
-  for name in PATH LD_LIBRARY_PATH JETBRIDGE_DATA_DIR CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS; do
+  for name in PATH LD_LIBRARY_PATH JETBRIDGE_DATA_DIR CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS CONTROL_DB_BUFFER_POOL_SIZE CONTROL_DB_BUFFER_POOL_MAX; do
     [[ ! -v "$name" ]] || control_env+=("$name=${!name}")
   done
   exec systemd-run --user --quiet --collect --unit="$control_unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=15s env "${control_env[@]}" "$ROOT/scripts/control-bench.sh" start
 fi
 services() {
-  mkdir -p "$BENCH/mariadb" "$BENCH/logs"
+  mkdir -p "$BENCH/mariadb" "$BENCH/logs" "$BENCH/config"
+  # Keep the local qualification cache budget explicit and persistent. The
+  # default fits small development hosts; larger retained ledgers need a sized
+  # profile. Preserve FULL commit durability and the fixed owned data directory.
+  if [[ ! -f "$BENCH/config/mariadb-memory.cnf" ]]; then
+    pool="${CONTROL_DB_BUFFER_POOL_SIZE:-1G}" maximum="${CONTROL_DB_BUFFER_POOL_MAX:-4G}"
+    [[ "$pool" =~ ^[0-9]+[MG]$ && "$maximum" =~ ^[0-9]+[MG]$ ]] || { echo 'Invalid control DB cache size'; return 1; }
+    printf '[mysqld]\ninnodb-buffer-pool-size=%s\ninnodb-buffer-pool-size-max=%s\n' "$pool" "$maximum" > "$BENCH/config/mariadb-memory.cnf"
+    chmod 600 "$BENCH/config/mariadb-memory.cnf"
+  fi
   if [[ ! -d "$BENCH/mariadb/mysql" ]]; then
     "$MDB/scripts/mariadb-install-db" --no-defaults --basedir="$MDB" --datadir="$BENCH/mariadb" --auth-root-authentication-method=normal >"$BENCH/logs/db-init.log" 2>&1
   fi
   if ! alive mariadb; then
-    (cd "$BENCH"; exec setsid nohup "$MDB/bin/mariadbd" --no-defaults --basedir="$MDB" --datadir="$BENCH/mariadb" --socket="$BENCH/mariadb.sock" --port="$CONTROL_DB_PORT" --bind-address=127.0.0.1 --pid-file="$BENCH/mariadb.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-flush-log-at-trx-commit=1) >"$BENCH/logs/mariadb.log" 2>&1 < /dev/null &
+    (cd "$BENCH"; exec setsid nohup "$MDB/bin/mariadbd" --defaults-file="$BENCH/config/mariadb-memory.cnf" --basedir="$MDB" --datadir="$BENCH/mariadb" --socket="$BENCH/mariadb.sock" --port="$CONTROL_DB_PORT" --bind-address=127.0.0.1 --pid-file="$BENCH/mariadb.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-flush-log-at-trx-commit=1) >"$BENCH/logs/mariadb.log" 2>&1 < /dev/null &
   fi
   for i in {1..100}; do "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null 2>&1 && break; sleep .1; done
   "$MDB/bin/mariadb-admin" --no-defaults --socket="$BENCH/mariadb.sock" -u root ping >/dev/null

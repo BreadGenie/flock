@@ -10,7 +10,7 @@ test('speaker handoff does not wait for an evicted audio transceiver stop negoti
    const p=await context.newPage();pages.push(p);
    await p.addInitScript(index=>{
     navigator.mediaDevices.getUserMedia=async()=>{const context=new AudioContext(),oscillator=context.createOscillator(),gain=context.createGain(),destination=context.createMediaStreamDestination();gain.gain.value=[.08,.16,.32,.01][index]??0;oscillator.connect(gain).connect(destination);oscillator.start();await context.resume();(window as any).handoffSource={context,oscillator,gain,destination};return destination.stream;};
-    if(index===4){const remote=RTCPeerConnection.prototype.setRemoteDescription;RTCPeerConnection.prototype.setRemoteDescription=async function(...args){const sdp=args[0]?.sdp??'';if(args[0]?.type==='offer'&&sdp.split('\r\nm=audio').length-1===3&&sdp.includes('a=inactive')){(window as any).slowStops=((window as any).slowStops??0)+1;await new Promise(r=>setTimeout(r,1000));}return remote.apply(this,args);};}
+    if(index===4){const remote=RTCPeerConnection.prototype.setRemoteDescription;RTCPeerConnection.prototype.setRemoteDescription=async function(...args){const sdp=args[0]?.sdp??'';if(args[0]?.type==='offer'&&sdp.includes('a=inactive')){(window as any).slowStops=((window as any).slowStops??0)+1;await new Promise(r=>setTimeout(r,1000));}return remote.apply(this,args);};}
    },i);
    await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill('handoff-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
    if(i<4){await p.locator('#mic').click();await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.localTracks().mic)).toBe(true);}
@@ -22,6 +22,7 @@ test('speaker handoff does not wait for an evicted audio transceiver stop negoti
   const switchMs=Date.now()-at;
   await expect.poll(()=>receiver.evaluate(()=>(window as any).groupPeers.flatMap((p:RTCPeerConnection)=>p.getReceivers()).filter((r:RTCRtpReceiver)=>r.track.kind==='audio'&&r.track.readyState==='live').length),{timeout:3000}).toBe(3);
   expect((await receiver.evaluate(()=>(window as any).jetbridge.mediaInventory())).consumers).toHaveLength(3);
+  await expect.poll(()=>receiver.evaluate(()=>(window as any).slowStops??0)).toBeGreaterThan(0);
   console.log('GROUP_HANDOFF_PROOF',JSON.stringify({switchMs,slowStops:await receiver.evaluate(()=>(window as any).slowStops??0),trace:await receiver.evaluate(()=>(window as any).groupTrace)}));
   expect(switchMs).toBeLessThan(1000);
  }finally{for(const page of pages)await page.locator('#leave').click({timeout:1000}).catch(()=>{});await context.close();}
