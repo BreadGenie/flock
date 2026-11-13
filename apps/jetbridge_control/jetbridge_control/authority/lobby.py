@@ -118,6 +118,10 @@ def decide(b):
     def fence():
         for target in entries:
             current=state['entries'].get(target.get('id'))
+            # Keep the established ban fence even for a terminal lobby presence.
+            if current:
+                from .grants import allowed
+                allowed(claims['project'],claims['room'],current['subject'])
             if not current or current['revision']!=target.get('revision') or current['status']!='waiting' or current['session']!=claims['session'] or current['expires']<=time.time(): raise ControlError('stale_lobby')
             from .grants import allowed
             allowed(claims['project'],claims['room'],current['subject'])
@@ -204,5 +208,5 @@ def finish_waiters(project,room,subject=None,session=None,expired=False,endpoint
         if expired and entry['expires']>time.time(): continue
         from .webhooks import participant
         participant(dict(entry,project=project,room=room),'lobby_left')
-        del entries[key]
+        entry['status']='left'
     save(project,room,state)

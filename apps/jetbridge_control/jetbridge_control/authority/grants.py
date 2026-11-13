@@ -204,7 +204,7 @@ def release(b):
     if not rows or rows[0].project != project:
         raise ControlError('scope_mismatch')
     def apply():
-        intent=frappe.db.get_value('Connection Intent',cid,['status','grant'],as_dict=True)
+        intent=frappe.get_doc('Connection Intent',cid,for_update=True)
         if intent.status == 'active':
             from .webhooks import participant
             participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')

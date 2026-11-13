@@ -101,7 +101,7 @@ export async function start(
       for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room);peer.ws.close(1012,'worker_replaced');}
     }
   }});
-  }catch(error){await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  }catch(error){await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const notifyLobby=(project:unknown,id:unknown)=>{
     const current=rooms.get(roomKey(String(project),String(id)));

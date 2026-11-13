@@ -62,6 +62,7 @@ def emit(project,room,kind,data,event_id=None):
 
 
 def participant(claims,kind):
+    if not frappe.db.get_value('Webhook Subscription',claims['project'],'url'): return
     # Locking read observes a role committed while this departure waited for Room.
     row=frappe.db.sql('select admission from `tabRoom` where name=%s for update',digest([claims['project'],claims['room']]),as_dict=True)
     policy=json.loads((row[0].admission if row else None) or '{}')
@@ -73,7 +74,7 @@ def claim(b):
     # Observe native retirement without requiring an application GET. Acquire
     # Room before Session, before any event delivery locks.
     from . import sessions, enforcement
-    enforcement.reconcile({})
+    enforcement.reconcile(dict(webhooks=True))
     from .lobby import finish_waiters
     waiting=frappe.db.sql("select r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.admission like %s order by r.name limit 100",'%"waiting"%',as_dict=True)
     for item in waiting:

@@ -198,6 +198,14 @@ def reconcile(b):
     filters = dict(status=['in',['intended','active']],expires_at=['<=',now])
     scopes=[dict(project=name(r.get('project')),session=name(r.get('session'))) for r in selected] if selected is not None else [{}]
     rows=[]
+    if b.get('webhooks'):
+        # Start from configured projects and use the project index, rather than
+        # scanning every historical Intent once per gateway delivery tick.
+        rows=frappe.db.sql("""select i.name,i.project,i.session,i.`grant`
+            from `tabWebhook Subscription` w join `tabConnection Intent` i on i.project=w.project
+            where w.url!='' and i.status in ('intended','active') and i.expires_at<=%s
+            limit 100""",now,as_dict=True)
+        scopes=[]
     for scope in scopes:
         rows.extend(frappe.get_all('Connection Intent',filters=dict(filters,**scope),fields=['name','project','session','grant'],limit_page_length=100))
     for item in rows:
