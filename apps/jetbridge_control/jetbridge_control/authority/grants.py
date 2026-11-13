@@ -42,7 +42,7 @@ def issue(project, b):
     if type(ttl) is not int or not 1 <= ttl <= 300:
         raise ControlError('invalid_request')
     actions = b.get('actions', ['publish_audio','publish_video','publish_screen','subscribe'])
-    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe'] for a in actions):
+    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands'] for a in actions):
         raise ControlError('invalid_actions')
     def apply():
         allowed(project, room, subject)
