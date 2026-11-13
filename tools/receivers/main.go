@@ -43,6 +43,17 @@ func list(v any) []any { a, _ := v.([]any); return a }
 
 var captureDirectory string
 var sessions sync.Map
+var captureClosers sync.Map
+
+// PeerConnection.Close does not join application OnTrack callbacks. Drain them
+// before main exits so a frame length cannot outlive its payload write.
+func closeReceiver(pc *webrtc.PeerConnection) {
+	if stop, ok := captureClosers.LoadAndDelete(pc); ok {
+		stop.(func())()
+	} else {
+		pc.Close()
+	}
+}
 
 type dynamicSession struct{ add func(any) (*health, error) }
 
@@ -232,7 +243,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		pc.Close()
 		return nil, hs, fmt.Errorf("feedback observer missing")
 	}
-	fail := func(e error) (*webrtc.PeerConnection, []*health, error) { pc.Close(); return nil, hs, e }
+	fail := func(e error) (*webrtc.PeerConnection, []*health, error) { closeReceiver(pc); return nil, hs, e }
 	for _, src := range sources {
 		source := obj(src)
 		kind := str(source["kind"])
@@ -244,7 +255,25 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			return fail(err)
 		}
 	}
+	var readers sync.WaitGroup
+	var captureLife sync.Mutex
+	captureClosing := false
+	captureClosers.Store(pc, func() {
+		captureLife.Lock()
+		captureClosing = true
+		captureLife.Unlock()
+		pc.Close()
+		readers.Wait()
+	})
 	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		captureLife.Lock()
+		if captureClosing {
+			captureLife.Unlock()
+			return
+		}
+		readers.Add(1)
+		captureLife.Unlock()
+		defer readers.Done()
 		sourceMutex.RLock()
 		h := bySSRC[uint32(track.SSRC())]
 		sourceMutex.RUnlock()
@@ -821,7 +850,7 @@ func main() {
 					h.Receiver = i
 				}
 				paths = append(paths, hs...)
-				closers = append(closers, func() { pc.Close() })
+				closers = append(closers, func() { closeReceiver(pc) })
 				mu.Unlock()
 			}
 			// Track selected/evicted microphones and renew the same connection with fresh proof.
