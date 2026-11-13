@@ -53,14 +53,18 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  async function sample() {
   try {
    logs();
+   const samples:Record<string,unknown>[]=[],sampledRelays=new Set<string>();
    const end=utc();
    for(const [id,r] of relay) {
     if(!r.dirty)continue;
+    // No authorized interval exists when an attachment first appears after expiry.
+    // Do not invent an earlier start or move expiry to manufacture billable time.
+    if(expiry(r.b)<r.start)continue;
     if(r.period!==end.slice(0,7)){
      spool.finish('allocation-'+id+'-'+r.period);r.total=0n;r.start=end;r.period=end.slice(0,7);
     }
-    spool.append({...r.b,source_id:'allocation-'+id+'-'+r.period,boot_id:r.generation,leg_type:'turn',cumulative:r.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
-    r.dirty=false;
+    samples.push({...r.b,source_id:'allocation-'+id+'-'+r.period,boot_id:r.generation,leg_type:'turn',cumulative:r.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
+    sampledRelays.add(id);
    }
    for(const [id,r] of tracked) {
     if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
@@ -73,21 +77,23 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
     const now=Date.now();
     const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
     const previous=r.connectedAt;r.connectedAt=connected?now:undefined;
-    if(!connected)continue;
+    if(!connected || expiry(r.b)<r.start || end<r.start)continue;
     // Require consecutive native connectivity observations. A stalled sampler
     // cannot turn an unobserved gap into duration; ICE consent bounds liveness.
     if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
      const stop=Math.min(now,r.b.exp*1000);
      r.milliseconds+=BigInt(stop-previous);
-     spool.append({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:new Date(previous).toISOString().replace('T',' ').slice(0,-1),window_end:new Date(stop).toISOString().replace('T',' ').slice(0,-1)});
+     samples.push({...r.b,source_id:id+'-duration-'+r.period,boot_id:boot,leg_type:'duration',cumulative:r.milliseconds.toString(),window_start:new Date(previous).toISOString().replace('T',' ').slice(0,-1),window_end:new Date(stop).toISOString().replace('T',' ').slice(0,-1)});
     }
     const tuple=r.t.iceSelectedTuple!;
     // Dedicated local relay ports are excluded from SFU billing even before
     // the first allocation log arrives. Unknown paths are never double charged.
     const path=tuple.remotePort===undefined || (tuple.remotePort>=minPort&&tuple.remotePort<=maxPort)?'turn':'direct';
     r.c.observe(path,String(stats.bytesSent),epoch===r.epoch?epoch:-1);
-    spool.append({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'direct',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
+    samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'direct',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
    }
+   spool.appendMany(samples);
+   for(const id of sampledRelays)relay.get(id)!.dirty=false;
 
   } catch(e) {console.error('Metering pending:',(e as Error).message);}
 
@@ -102,6 +108,7 @@ export function metering(store:{call:(method:string,body:any)=>Promise<any>},ins
  // Upload latency must never hold the native observation cadence hostage.
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
+  health:()=>spool.health(),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
    const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);

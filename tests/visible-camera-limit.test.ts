@@ -32,9 +32,9 @@ test('unconfigured receiver demand defaults to the first 16 cameras',async()=>{
   const h=await harness(7873,50187);
   try{
     const publishers=await Promise.all(Array.from({length:6},(_,i)=>h.client('publisher-'+i)));
-    const videos:string[]=[];
+    const videos:string[]=[], sends:string[]=[];
     for(const [pi,p] of publishers.entries()){
-      const send=(await p.request('createTransport',{direction:'send'})).result;
+      const send=(await p.request('createTransport',{direction:'send'})).result;sends.push(send.id);
       for(let k=0;k<3;k++){
         const v=(await p.request('produce',{transportId:send.id,kind:'video',source:'camera',rtpParameters:{codecs:[{mimeType:'video/VP8',payloadType:96,clockRate:90000}],encodings:[{ssrc:400000+pi*10+k}],rtcp:{cname:'sixteen'}}}));
         assert.ok((v as any).result?.id,'camera produce accepted: '+JSON.stringify((v as any).error));
@@ -52,6 +52,14 @@ test('unconfigured receiver demand defaults to the first 16 cameras',async()=>{
       assert.ok((c as any).result?.id,'default demand covers the first 16 cameras: '+JSON.stringify((c as any).error));
     }
     assert.equal((await receiver.request('consume',{transportId:recv.id,producerId:videos[16],rtpCapabilities:receiver.joined.rtpCapabilities})).error?.code,'policy_paused','the 17th camera stays outside default demand');
+    const screenPublisher=await h.client('screen-publisher');
+    const send=(await screenPublisher.request('createTransport',{direction:'send'})).result;
+    const screen=(await screenPublisher.request('produce',{transportId:send.id,kind:'video',source:'screen',rtpParameters:{codecs:[{mimeType:'video/VP8',payloadType:96,clockRate:90000}],encodings:[{ssrc:499999}],rtcp:{cname:'screen'}}})).result;
+    assert.ok(screen?.id);
+    await receiver.request('setReceiverDemand',{revision:1,visible:[]});
+    const shared=await receiver.request('consume',{transportId:recv.id,producerId:screen.id,rtpCapabilities:receiver.joined.rtpCapabilities});
+    assert.ok(shared.result?.id,'screenshare is delivered above camera demand in an ordinary room: '+JSON.stringify(shared.error));
+
   }finally{await h.close();}
 });
 test('visible-camera limit is configurable per gateway',async()=>{

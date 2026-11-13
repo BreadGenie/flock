@@ -26,7 +26,10 @@ if [[ "${1:-status}" == start && "${JETBRIDGE_CONTROL_SERVICE:-0}" != 1 ]]; then
   for name in mariadb redis control; do
     if ! alive "$name" || ! grep -Fq "$control_unit" "/proc/$(cat "$BENCH/$name.pid" 2>/dev/null)/cgroup" 2>/dev/null; then owned=0; fi
   done
-  if systemctl --user is-active --quiet "$control_unit" && [[ "$owned" == 1 ]]; then exit 0; fi
+  if systemctl --user is-active --quiet "$control_unit" && [[ "$owned" == 1 ]]; then
+    env JETBRIDGE_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" refresh
+    exit 0
+  fi
   if alive mariadb || alive redis || alive control || systemctl --user is-active --quiet "$control_unit"; then
     echo 'Recovering owned control daemons in their independent service'
     env JETBRIDGE_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" stop
@@ -52,6 +55,16 @@ services() {
   fi
   for i in {1..50}; do alive redis && break; sleep .1; done
   alive redis || { echo 'Own Redis failed; see control-bench/logs/redis.log'; return 1; }
+}
+refresh() {
+  # Migrate before reloading: old workers keep serving until the schema is ready.
+  cli --site control.localhost migrate
+  if alive control; then
+    kill -HUP "$(cat "$BENCH/control.pid")"
+    # HUP replaces workers asynchronously; do not announce readiness early.
+    sleep 2
+  fi
+  python3 "$ROOT/scripts/control-readiness.py" record
 }
 case "${1:-status}" in
 init)
@@ -87,11 +100,15 @@ PY
 start)
   [[ -f "$BENCH/sites/control.localhost/.installed" ]] || "$0" init
   services
+  cli --site control.localhost migrate
   if ! alive control; then
     (cd "$BENCH"; exec setsid nohup env JETBRIDGE_DATA_DIR="$JETBRIDGE_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers 2 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" jetbridge_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
   fi
   for i in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
+  kill -HUP "$(cat "$BENCH/control.pid")"
+  sleep 2
+  python3 "$ROOT/scripts/control-readiness.py" record
   ;;
 stop)
   for name in control redis mariadb; do
@@ -104,6 +121,8 @@ stop)
     systemctl --user stop "$control_unit"
   fi
   ;;
+refresh) refresh ;;
+check) python3 "$ROOT/scripts/control-readiness.py" check ;;
 status) for name in mariadb redis control; do if alive "$name"; then echo "$name running"; else echo "$name stopped"; fi; done ;;
 migrate) services; cli --site control.localhost migrate ;;
 provision) shift; (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m jetbridge_control.provisioning "$@") ;;

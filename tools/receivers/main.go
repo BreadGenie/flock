@@ -198,6 +198,7 @@ type health struct {
 	Width               int     `json:"width"`
 	Height              int     `json:"height"`
 	FirstMs             float64 `json:"firstMs"`
+	FirstAt             int64   `json:"firstAt"`
 	SSRC                uint32  `json:"ssrc"`
 	Expected            bool    `json:"expected"`
 	Dynamic             bool    `json:"dynamic"`
@@ -286,6 +287,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			h.Lock()
 			if h.Packets == 0 {
 				h.FirstMs = float64(time.Since(start).Microseconds()) / 1000
+				h.FirstAt = time.Now().UnixMilli()
 				h.SSRC = p.SSRC
 			} else {
 				if p.Timestamp != h.lastTS {
@@ -477,6 +479,43 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			s.durations["firstConsumerReadyMs"] = float64(time.Since(start).Microseconds()) / 1000
 		}
 	}
+	// Lost keyframes or reference packets require receiver feedback, as on a
+	// browser receive path. Request a keyframe while an expected video path has
+	// not assembled a frame for one second; keep observing after startup.
+	go func() {
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		type progress struct {
+			frames uint64
+			at     time.Time
+		}
+		last := map[uint32]progress{}
+		for range ticker.C {
+			if pc.ConnectionState() == webrtc.PeerConnectionStateClosed || pc.ConnectionState() == webrtc.PeerConnectionStateFailed {
+				return
+			}
+			var requests []rtcp.Packet
+			sourceMutex.RLock()
+			for ssrc, h := range bySSRC {
+				h.Lock()
+				now := time.Now()
+				previous, known := last[ssrc]
+				if !known || previous.frames != h.Frames {
+					previous = progress{h.Frames, now}
+					last[ssrc] = previous
+				}
+				missing := h.Kind == "video" && h.Expected && !h.Closed && (h.Keyframes == 0 || now.Sub(previous.at) >= time.Second)
+				h.Unlock()
+				if missing {
+					requests = append(requests, &rtcp.PictureLossIndication{MediaSSRC: ssrc})
+				}
+			}
+			sourceMutex.RUnlock()
+			if len(requests) > 0 {
+				_ = pc.WriteRTCP(requests)
+			}
+		}
+	}()
 
 	// Adding a selected microphone reuses this authenticated receive transport and
 	// renegotiates the real endpoint PC; it never consumes an unselected source.

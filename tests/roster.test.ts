@@ -52,8 +52,12 @@ test('concurrent admissions reserve room capacity and leave other rooms usable',
  }
  try {
   const room='storm-'+randomUUID();const results=await Promise.all(Array.from({length:8},(_,i)=>join(room,String(i))));
-  assert.equal(results.filter(r=>r.result).length,2);
+  for(let i=8;i<25;i++)results.push(await join(room,String(i)));
+  assert.equal(results.filter(r=>r.result).length,25);
   assert.ok(results.filter(r=>r.error).every(r=>['room_full','room_busy'].includes(r.error.code)));
+  const full=await join(room,'overflow');
+  assert.equal(full.error.code,'room_full');
+  assert.match(full.error.message,/25.*participants/);
   assert.ok((await join('independent-'+randomUUID(),'other')).result);
  }finally{for(const s of sockets)s.terminate();await app.close();}
 });

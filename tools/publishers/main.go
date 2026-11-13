@@ -236,7 +236,7 @@ func makeSource(pc *webrtc.PeerConnection, kind, name string, i int, streams [][
 	}
 	return s
 }
-func publisher(api *webrtc.API, base, room string, i int, camera [][][]byte, audio, screen [][]byte, stop <-chan struct{}) ([]*source, *rpc, *webrtc.PeerConnection) {
+func publisher(api *webrtc.API, base, room string, i, screenPublishers int, camera [][][]byte, audio, screen [][]byte, stop <-chan struct{}) ([]*source, *rpc, *webrtc.PeerConnection) {
 	subject := "replay-" + strconv.Itoa(i)
 	r := dial("ws" + strings.TrimPrefix(base, "http") + "/signal")
 	g := grant(base, room, subject)
@@ -250,7 +250,7 @@ func publisher(api *webrtc.API, base, room string, i int, camera [][][]byte, aud
 		sources = append(sources, makeSource(pc, "audio", "mic", i, [][][]byte{audio}, 50))
 	}
 	sources = append(sources, makeSource(pc, "video", "camera", i, camera, 30))
-	if i < 2 {
+	if i < screenPublishers {
 		sources = append(sources, makeSource(pc, "video", "screen", i, [][][]byte{screen}, 15))
 	}
 	offer, e := pc.CreateOffer(nil)
@@ -430,6 +430,7 @@ func main() {
 	base := flag.String("url", "http://103.48.90.155:7898", "grant/signaling endpoint")
 	room := flag.String("room", "", "room")
 	n := flag.Int("n", 49, "publishers")
+	screenPublishers := flag.Int("screen-publishers", 2, "number of publishers sharing a screen (up to n)")
 	q := flag.String("q", "", "320x180 frame file")
 	h := flag.String("h", "", "640x360 frame file")
 	f := flag.String("f", "", "1280x720 frame file")
@@ -437,6 +438,9 @@ func main() {
 	audioFile := flag.String("audio", "", "Opus frame file")
 	hold := flag.Duration("hold", 10*time.Minute, "maximum publisher lifetime")
 	flag.Parse()
+	if *screenPublishers < 0 {
+		panic("screen-publishers must be nonnegative")
+	}
 	if *n < 1 || *n > 49 || *room == "" {
 		panic("require room and 1..49 publishers")
 	}
@@ -466,7 +470,7 @@ func main() {
 		}
 	}()
 	for i := 0; i < *n; i++ {
-		sources, r, p := publisher(api, *base, *room, i, camera, audio, screen, stop)
+		sources, r, p := publisher(api, *base, *room, i, *screenPublishers, camera, audio, screen, stop)
 		all = append(all, sources...)
 		clients = append(clients, r)
 		pcs = append(pcs, p)

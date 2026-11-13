@@ -35,12 +35,12 @@ def test_ban_join_renewal_replay_and_delivery():
     for renewal in [None,c['connection']]:
         with pytest.raises(ControlError,match='subject_banned'):
             consume(dict(token=fresh['token'],project=p,room='room',protocol=1,renew_connection=renewal))
-    rows=[r for r in pending({}) if r['payload']['project']==p]
-    assert rows==[r for r in pending({}) if r['payload']['project']==p] # crash before ACK redelivers
+    rows=[r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p]
+    assert rows==[r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p] # crash before ACK redelivers
     with pytest.raises(ControlError,match='project/room'): receipt(dict(id=rows[0]['id'],generation='other'))
     receipt(dict(id=rows[0]['id'],generation='owner')); receipt(dict(id=rows[0]['id'],generation='owner'))
     assert frappe.db.get_value('Outbox',rows[0]['id'],'enforcement_receipt')
-    assert not [r for r in pending({}) if r['payload']['project']==p]
+    assert not [r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p]
 
 def test_end_and_remove():
     p,c=setup()
@@ -132,15 +132,15 @@ def test_moderation_waits_for_every_assignment_barrier():
     lease(dict(project=p,session=c['session'],generation='next',node_id='node',worker_id='next-worker'))
     activate(dict(project=p,connection=second['connection'],generation='next'))
     moderate(p,dict(kind='end_room',room='room',operation_id='end'))
-    row=next(r for r in pending({}) if r['payload']['project']==p)
+    row=next(r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p)
     first=receipt(dict(id=row['id'],generation='owner'))
     assert first['delivered'] is False
     assert first['assignments']==['owner']
     assert first['enforcement_receipt'] is None
-    assert any(r['id']==row['id'] for r in pending({}))
+    assert any(r['id']==row['id'] for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])))
     assert receipt(dict(id=row['id'],generation='owner'))['delivered'] is False
     assert receipt(dict(id=row['id'],generation='next'))['delivered'] is True
-    assert not any(r['id']==row['id'] for r in pending({}))
+    assert not any(r['id']==row['id'] for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])))
 
 def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
     from concurrent.futures import ThreadPoolExecutor
@@ -152,7 +152,7 @@ def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
     lease(dict(project=p,session=c['session'],generation='next',node_id='node',worker_id='next-worker'))
     activate(dict(project=p,connection=second['connection'],generation='next'))
     moderate(p,dict(kind='end_room',room='room',operation_id='end'))
-    row=next(r for r in pending({}) if r['payload']['project']==p)
+    row=next(r for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])) if r['payload']['project']==p)
     frappe.db.commit()
     # Hold the real transaction seam until both receipt callers are waiting.
     # Receipts serialize on the Outbox row lock (no project-wide wait).
@@ -182,7 +182,7 @@ def test_concurrent_assignment_receipts_do_not_overwrite_another_barrier():
                 frappe.db.commit()
             results=[f.result(timeout=5) for f in futures]
         assert sorted(r['delivered'] for r in results)==[False,True]
-        assert not any(r['id']==row['id'] for r in pending({}))
+        assert not any(r['id']==row['id'] for r in pending(dict(sessions=[dict(project=p,room='room',session=c['session'])])))
     finally:
         frappe.db.rollback()
         # Retire only this synthetic command even when the regression is reproduced.

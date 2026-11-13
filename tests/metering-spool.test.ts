@@ -144,3 +144,39 @@ test('a full spool preserves restart custody until rejected delivery has a durab
   assert.equal(spool.append({...bad,source_id:'new'}).sequence,'1');
  }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('a rejected FIFO head exposes durable age and reviewed quarantine guidance',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-health-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const path=join(dir,'spool.sqlite');let spool=new Spool(path);
+ spool.append({project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'0',window_start:'2026-11-06 00:00:02',window_end:'2026-11-06 00:00:01'});
+ await assert.rejects(spool.flushBatch(async()=>({results:[],error:{code:'reversed_window'}})));
+ spool.close();spool=new Spool(path);
+ try{const health=spool.health();assert.equal(health.pending,1);assert.equal(health.rejected?.code,'reversed_window');assert.equal(health.rejected?.windowEnd,'2026-11-06 00:00:01');assert.ok(health.rejected!.windowAgeSeconds!>=0);assert.ok(health.rejected!.ageSeconds>=0);assert.match(health.rejected!.quarantineCommand,/quarantine-checkpoint.py/);}
+ finally{spool.close();}
+});
+
+test('a sampling batch commits every checkpoint or retains all prior cursors on capacity failure',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-atomic-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let spool=new Spool(join(dir,'spool.sqlite'),2);t.after(()=>spool.close());
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ assert.throws(()=>spool.appendMany([sample,sample,sample]),/metering_spool_full/);
+ assert.equal(spool.health().pending,0);
+ const rows=spool.appendMany([sample,{...sample,cumulative:'200'}]);
+ assert.deepEqual(rows.map(r=>r.sequence),['1','2']);
+ spool.close();spool=new Spool(join(dir,'spool.sqlite'),2);
+ const delivered:any[]=[];await spool.flushBatch(async rows=>{delivered.push(...rows);return {results:rows.map(()=>({accepted:true}))};});
+ assert.deepEqual(delivered.map(r=>r.cumulative),['100','200']);assert.equal(spool.health().pending,0);
+});
+
+test('acknowledged rejection diagnostics cannot follow a reused local record ID',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-health-reuse-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'));t.after(()=>spool.close());
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'0'};
+ spool.append(sample);
+ await assert.rejects(spool.flushBatch(async()=>({results:[],error:{code:'ambiguous_window'}})));
+ assert.equal(spool.health().rejected?.code,'ambiguous_window');
+ await spool.flushBatch(async()=>({results:[{accepted:true}]}));
+ spool.append({...sample,source_id:'fresh'});
+ assert.equal(spool.health().pending,1);
+ assert.equal(spool.health().rejected,null,'a fresh checkpoint has never been rejected');
+});

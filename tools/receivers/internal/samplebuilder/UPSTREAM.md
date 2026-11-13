@@ -12,3 +12,9 @@ Push/Pop test preserves exact frame bytes through reordering and sequence wrap.
 This is load-generator tooling, not a gateway/native-Worker modification. It
 still assembles encoded frames and does not attest decoded pixels. Independent
 input decoding and sampled real-browser decode remain required.
+
+The constructor also defaults to a 500 ms RTP timestamp assembly deadline.
+A single missing packet must release later complete frames at low packet rates;
+`WithMaxTimeDelay` can override this tooling default. Sequence-count and wrap
+handling remain unchanged. This is media time, so a stopped stream requires new
+packets before it advances.

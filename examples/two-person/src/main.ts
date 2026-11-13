@@ -34,7 +34,13 @@ call.onTrack = (track, id) => {
   if (el instanceof HTMLVideoElement) el.playsInline = true;
   el.srcObject = new MediaStream([track]);
   $("remote").append(el);
-  void el.play().catch(() => status("Click the page to enable remote audio"));
+  void el.play().catch((error: unknown) => {
+    // Replacement can abort an old pending play after the new call is joined.
+    if ((error as {name?: string})?.name === 'AbortError' &&
+        (!el.isConnected || track.readyState === 'ended' ||
+         !(el.srcObject as MediaStream | null)?.getTracks().includes(track))) return;
+    status("Click the page to enable remote audio");
+  });
 };
 call.onTrackClosed = (id) => document.getElementById(id)?.remove();
 const action = (id: string, fn: () => Promise<unknown>) => {
