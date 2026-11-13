@@ -102,13 +102,15 @@ def end(project, b):
         sid = selected['session']
         if selected['status'] == 'active':
             frappe.db.set_value('Session', sid, 'status', 'ending')
+        from .lobby import finish_waiters
+        finish_waiters(project,room,session=sid)
         connections = frappe.get_all('Connection Intent', filters=dict(project=project, session=sid,
-                                      status=['in',['intended','active']]), fields=['name','generation','grant'])
+                                      status=['in',['intended','active']]), fields=['name','generation','grant','status'])
         assignments, unassigned = {}, []
         for c in connections:
             import json
             from .webhooks import participant
-            participant(json.loads(frappe.db.get_value('Grant',c.grant,'claims')),'participant_left')
+            if c.status=='active': participant(json.loads(frappe.db.get_value('Grant',c.grant,'claims')),'participant_left')
             frappe.db.set_value('Connection Intent', c.name, 'status', 'revoked')
             if c.generation: assignments.setdefault(c.generation, []).append(c.name)
             else: unassigned.append(c.name)

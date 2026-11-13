@@ -51,7 +51,7 @@ def emit(project,room,kind,data,event_id=None):
       values (%s,NOW(6),NOW(6),'Administrator','Administrator',0,0,%s,%s,0)
       on duplicate key update name=name""",(stream,project,room))
     row=frappe.db.sql('select sequence from `tabWebhook Stream` where name=%s for update',stream,as_dict=True)[0]
-    if event_id and frappe.db.exists('Webhook Event',event_id): return
+    if event_id and frappe.db.sql('select name from `tabWebhook Event` where name=%s for update',event_id): return
     sequence=row.sequence+1
     frappe.db.set_value('Webhook Stream',stream,'sequence',sequence)
     event_id=event_id or uuid.uuid4().hex
@@ -62,13 +62,23 @@ def emit(project,room,kind,data,event_id=None):
 
 
 def participant(claims,kind):
-    emit(claims['project'],claims['room'],kind,{k:claims.get(k) for k in ('session','subject','connection','role')} | dict(guest=claims.get('role')=='guest'),digest([claims['project'],claims.get('connection'),kind]) if kind.startswith('participant_') else None)
+    # Locking read observes a role committed while this departure waited for Room.
+    row=frappe.db.sql('select admission from `tabRoom` where name=%s for update',digest([claims['project'],claims['room']]),as_dict=True)
+    policy=json.loads((row[0].admission if row else None) or '{}')
+    claims=dict(claims,role=policy.get('roles',{}).get(claims['subject'],claims.get('role','member')))
+    emit(claims['project'],claims['room'],kind,{k:claims.get(k) for k in ('session','subject','connection','role')} | dict(guest=claims.get('role')=='guest'),digest([claims['project'],claims.get('presence',claims.get('connection')) if kind.startswith('lobby_') else claims.get('connection'),kind]) if kind.startswith(('participant_','lobby_')) else None)
 
 
 def claim(b):
     # Observe native retirement without requiring an application GET. Acquire
     # Room before Session, before any event delivery locks.
-    from . import sessions
+    from . import sessions, enforcement
+    enforcement.reconcile({})
+    from .lobby import finish_waiters
+    waiting=frappe.db.sql("select r.project,r.room_id from `tabRoom` r join `tabWebhook Subscription` w on w.project=r.project where w.url!='' and r.admission like %s order by r.name limit 100",'%"waiting"%',as_dict=True)
+    for item in waiting:
+        sessions.room_lock(item.project,item.room_id)
+        finish_waiters(item.project,item.room_id,expired=True)
     ending=frappe.db.sql("select s.project,r.room_id from `tabSession` s join `tabRoom` r on r.name=s.room join `tabWebhook Subscription` w on w.project=s.project where s.status='ending' and w.url!='' order by r.name limit 20",as_dict=True)
     for item in ending:
         sessions.room_lock(item.project,item.room_id)

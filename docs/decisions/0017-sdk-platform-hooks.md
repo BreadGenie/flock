@@ -62,3 +62,17 @@ payloads include session, subject, connection, role and guest. room_started mark
 Media Session creation; room_ended requires durable native retirement or expiry
 proof, rather than last-participant departure or accepted end. The delivery loop
 also observes ending Sessions so application polling is unnecessary.
+
+Follow-up: terminal presence transitions enqueue `participant_left` in their
+transaction, including moderation acceptance and authority expiry. Room locking
+orders policy reads with departures, and a stable event ID per connection and
+kind deduplicates concurrent leave/end/expiry paths. This is one logical event;
+HTTP delivery still has the at-least-once contract above. Joined/left metadata
+uses the current Room policy role. No role-change event is added in this repair:
+that would need a separate contract for changes spanning multiple connections.
+Waiting presences terminate with `lobby_left` on departure, expiry, replacement,
+removal, ban or end; admitted/denied retain their existing matching events.
+Surviving gateway webhook loops reconcile expired presences from lost gateways;
+without any gateway, events wait for the next delivery loop, as other outbox work
+does. Safari remains **unqualified**; MediaStreamTrack portability is an interface
+choice, not a Safari compatibility claim.

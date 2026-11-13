@@ -196,12 +196,16 @@ def release(b):
     cid = b.get('connection')
     if not isinstance(cid, str):
         raise ControlError('scope_mismatch')
+    grant_id=frappe.db.get_value('Connection Intent',cid,'grant')
+    if not grant_id: raise ControlError('scope_mismatch')
+    claims=json.loads(frappe.db.get_value('Grant',grant_id,'claims'))
+    sessions.room_lock(project,claims['room'])
     rows = frappe.db.sql('select project from `tabConnection Intent` where name=%s for update', cid, as_dict=True)
     if not rows or rows[0].project != project:
         raise ControlError('scope_mismatch')
     def apply():
         intent=frappe.db.get_value('Connection Intent',cid,['status','grant'],as_dict=True)
-        if intent.status != 'released':
+        if intent.status == 'active':
             from .webhooks import participant
             participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')
         frappe.db.set_value('Connection Intent', cid, 'status', 'released')
