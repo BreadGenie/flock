@@ -17,6 +17,6 @@ export async function mediaTiming(page:Page) {
  return page.evaluate(async()=>{
   const w=window as any;
   const fields=['id','type','kind','timestamp','ssrc','packetsReceived','packetsSent','bytesReceived','bytesSent','framesDecoded','framesEncoded','framesDropped','keyFramesDecoded','keyFramesEncoded','pliCount','firCount','nackCount','totalDecodeTime','totalEncodeTime','jitter','jitterBufferDelay','totalAudioEnergy','qualityLimitationReason'];
-  return {timing:w.mediaTiming,peers:await Promise.all(w.mediaPeers.map(async(pc:RTCPeerConnection)=>({connection:pc.connectionState,signaling:pc.signalingState,transceivers:pc.getTransceivers().map(t=>({mid:t.mid,direction:t.direction,current:t.currentDirection})),rtp:[...(await pc.getStats()).values()].filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).map(r=>Object.fromEntries(fields.filter(k=>r[k]!==undefined).map(k=>[k,r[k]])))})))};
+  return {timing:w.mediaTiming,peers:await Promise.all(w.mediaPeers.filter((pc:RTCPeerConnection)=>pc.signalingState!=='closed').map(async(pc:RTCPeerConnection)=>({connection:pc.connectionState,signaling:pc.signalingState,transceivers:pc.getTransceivers().map(t=>({mid:t.mid,direction:t.direction,current:t.currentDirection})),rtp:[...(await pc.getStats()).values()].filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).map(r=>Object.fromEntries(fields.filter(k=>r[k]!==undefined).map(k=>[k,r[k]])))})))};
  });
 }
