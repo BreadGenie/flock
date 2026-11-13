@@ -35,7 +35,7 @@ try{
  await pages[0].getByLabel('Message',{exact:true}).fill('<img src=x onerror=alert(1)>');
  await pages[0].getByRole('button',{name:'Send',exact:true}).click();
  for(const p of pages.slice(1))await p.getByRole('button',{name:/^Chat/}).click();
- for(const p of pages){await expect(p.getByRole('region',{name:'Chat',exact:true})).toContainText('<img src=x onerror=alert(1)>');expect(await p.locator('img[src="x"]').count()).toBe(0);}
+ for(const p of pages){await expect(p.getByRole('complementary',{name:'Chat',exact:true})).toContainText('<img src=x onerror=alert(1)>');expect(await p.locator('img[src="x"]').count()).toBe(0);}
  await pages[1].getByRole('button',{name:'Raise hand',exact:true}).click();
  for(const p of pages)await expect(p.getByRole('list',{name:'Raised hands'}).locator('li')).toHaveCount(1);
  await pages[0].getByRole('button',{name:'Lower hand',exact:true}).click();
