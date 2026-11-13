@@ -283,3 +283,8 @@ export const DailyPanel=defineComponent({setup(){
   ...(['👍','👏','❤️','😂','🎉'] as const).map(emoji=>h('button',{key:emoji,'aria-label':`React ${emoji}`,onClick:()=>run(session.react(emoji))},emoji)),
   h('output',{'aria-label':'Reactions'},snapshot.value.daily.reactions.map(r=>`${r.subject} ${r.emoji}`).join(' '))]);
 }});
+
+/** Borrow preview camera capture without owning admission or scheduling UI. */
+export const Preview = defineComponent({
+  setup(){const {snapshot}=useMeeting();return ()=>h(Track,{track:snapshot.value.localTracks.camera,local:true});},
+});
