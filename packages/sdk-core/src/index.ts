@@ -651,7 +651,7 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);this.consumers.delete(id);if(c.kind==='audio'&&[...this.pendingSubscriptions.keys()].some(p=>this.announced.get(p)?.kind==='audio'))this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
         // can reset unrelated Firefox receive reports and delay speaker reuse.
@@ -1061,7 +1061,17 @@ export class Call {
     // immediately, then finish the replacement before another receive SDP.
     consumer.track.enabled=false;
     const deadline=Date.now()+1500;
-    const finish=()=>{if(this.retiredAudio.get(consumer.id)===entry){clearTimeout(entry.timer);consumer.close();this.retiredAudio.delete(consumer.id);}};
+    const finish=()=>{
+      if(this.retiredAudio.get(consumer.id)!==entry)return;
+      clearTimeout(entry.timer);
+      // Eviction can precede the replacement's policy frame. Give it the same
+      // bounded grace as an already pending consume, and do not queue a stop
+      // ahead of its receive SDP while that replacement is still progressing.
+      if(Date.now()<deadline && [...this.pendingSubscriptions.keys()].some(id=>this.announced.get(id)?.kind==='audio')){
+        entry.timer=setTimeout(finish,Math.min(25,deadline-Date.now()));return;
+      }
+      consumer.close();this.retiredAudio.delete(consumer.id);
+    };
     const entry={producerId,consumer,timer:setTimeout(finish,1500)};
     this.retiredAudio.set(consumer.id,entry);
     void this.subscriptions.then(()=>{if(this.retiredAudio.get(consumer.id)===entry){clearTimeout(entry.timer);entry.timer=setTimeout(finish,Math.min(250,Math.max(0,deadline-Date.now())));}},finish);
