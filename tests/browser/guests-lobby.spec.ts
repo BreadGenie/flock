@@ -7,7 +7,7 @@ test('host, three members and two guests: fenced lobby, admission, denial and li
  const snap=(p:Page)=>p.evaluate(()=>(window as any).jetbridge.getSnapshot());
  async function join(subject:string,role:string){
   const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,display_name:subject,...role==='host'?{meeting_type:'restricted'}:{}})});
-  expect(response.ok()).toBe(true);const grant=await response.json();
+  const grant=await response.json();expect(response.ok,grant.code).toBe(true);
   const p=await context.newPage();pages.push(p);await p.goto('http://127.0.0.1:7892');
   await p.evaluate(grant=>{const w=window as any;w.joinError=undefined;w.joining=w.jetbridge.join('ws://127.0.0.1:7880/signal',grant).catch((e:any)=>{w.joinError=e.code});},grant);
   await expect.poll(async()=>(await snap(p)).admission?.status).toBe(role==='host'?'admitted':'waiting');return p;
