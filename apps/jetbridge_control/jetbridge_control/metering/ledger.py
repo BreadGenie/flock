@@ -49,6 +49,10 @@ def accept(b, cache=None, persist=None):
     def cached(key, load):
         if key not in cache: cache[key] = load()
         return cache[key]
+    for field in ('project','connection','source_id','boot_id','execution_generation'):
+        value=b.get(field)
+        if not isinstance(value,str) or not 1<=len(value)<=140:
+            raise ControlError('invalid_request')
     write = persist or _append_checkpoint_document
     project=b['project']
     # Operation identity is source + boot + leg + sequence, scoped to project.

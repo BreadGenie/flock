@@ -116,3 +116,13 @@ def test_batch_duration_unions_staged_rows_and_replays_an_in_request_duplicate()
     assert accept_batch(dict(checkpoints=[a, a, overlap])) == result
     view = revision(dict(project=b['project'], period=start.strftime('%Y-%m'), operation_id='union-batch'))
     assert view['connected_milliseconds'] == '750'
+
+
+@pytest.mark.parametrize('field,value', [('source_id', None), ('boot_id', ''), ('source_id', 123), ('boot_id', 'x'*141)])
+def test_batch_validates_identity_before_internal_append(field, value):
+    from jetbridge_control.metering.ledger import accept_batch
+    b = sample()
+    result = accept_batch(dict(checkpoints=[b, {**b, 'sequence': '2', field: value}]))
+    assert len(result['results']) == 1
+    assert result['results'][0]['quantity'] == '100'
+    assert result['error']['code'] == 'invalid_request'
