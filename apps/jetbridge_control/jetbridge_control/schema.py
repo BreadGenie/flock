@@ -26,5 +26,7 @@ def after_migrate():
         ('Usage Quarantine Receipt', ['project', 'connection']),
         ('Usage Quarantine Receipt', ['project', 'session']),
         ('Outbox', ['delivered_at', 'topic']),
+        ('Webhook Event', ['room', 'delivered', 'sequence']),
+        ('Webhook Event', ['delivered', 'next_at', 'lease_until']),
     ]:
         frappe.db.add_index(doctype, fields)

@@ -76,10 +76,15 @@ def enter(b):
     if selected == 'waiting':
         existing = state['entries'].get(key)
         if not existing or existing['connection'] != claims['connection'] or existing['expires'] <= time.time():
-            state['entries'][key] = dict(id=key, revision=uuid.uuid4().hex, connection=claims['connection'],
+            if existing and existing['status']=='waiting':
+                from .webhooks import participant
+                participant(dict(existing,project=claims['project'],room=claims['room']),'lobby_left')
+            state['entries'][key] = dict(id=key, revision=uuid.uuid4().hex, presence=uuid.uuid4().hex, connection=claims['connection'],
                 session=claims['session'], subject=claims['subject'], endpoint=claims['endpoint'],
                 name=claims.get('display_name', claims['subject']), role=role(claims,state), status='waiting', expires=claims['exp'])
             save(claims['project'], claims['room'], state)
+            from .webhooks import participant
+            participant(dict(claims,presence=state['entries'][key]['presence']),'lobby_waiting')
     return dict(status=selected, role=role(claims,state), expires_at=claims['exp'])
 
 def actor(b):
@@ -113,6 +118,10 @@ def decide(b):
     def fence():
         for target in entries:
             current=state['entries'].get(target.get('id'))
+            # Keep the established ban fence even for a terminal lobby presence.
+            if current:
+                from .grants import allowed
+                allowed(claims['project'],claims['room'],current['subject'])
             if not current or current['revision']!=target.get('revision') or current['status']!='waiting' or current['session']!=claims['session'] or current['expires']<=time.time(): raise ControlError('stale_lobby')
             from .grants import allowed
             allowed(claims['project'],claims['room'],current['subject'])
@@ -123,6 +132,8 @@ def decide(b):
             current=state['entries'][target['id']]
             current['status']='admitted' if b['decision']=='admit' else 'denied'
             current['revision']=uuid.uuid4().hex
+            from .webhooks import participant
+            participant(dict(current,project=claims['project'],room=claims['room']),'lobby_admitted' if b['decision']=='admit' else 'lobby_denied')
             if b['decision']=='admit' and current['role']!='guest' and current['subject'] not in state['approved']: state['approved'].append(current['subject'])
             if b['decision']=='deny' and current['role']!='guest' and current['subject'] not in state['denied']: state['denied'].append(current['subject'])
         save(claims['project'],claims['room'],state)
@@ -148,6 +159,8 @@ def leave(b):
     state=load(claims['project'],claims['room'])
     current=state['entries'].get(entry_key(claims))
     if current and current['connection']==claims['connection'] and current['status']=='waiting':
+        from .webhooks import participant
+        participant(dict(current,project=claims['project'],room=claims['room']),'lobby_left')
         del state['entries'][entry_key(claims)]
         save(claims['project'],claims['room'],state)
     return dict(left=True)
@@ -180,3 +193,20 @@ def manage(project, b):
     handler = {'snapshot':snapshot,'decide':decide,'role':set_role,'moderate':moderate}.get(action)
     if handler: return dict(handler(command), project=project)
     raise ControlError('invalid_request')
+
+
+def finish_waiters(project,room,subject=None,session=None,expired=False,endpoint=None):
+    """Caller holds Room. Remove a waiting presence once, even after lost sockets."""
+    row=frappe.db.sql('select admission from `tabRoom` where name=%s for update',digest([project,room]),as_dict=True)[0]
+    state=json.loads(row.admission or '{}')
+    entries=state.get('entries',{})
+    for key,entry in list(entries.items()):
+        if entry['status']!='waiting': continue
+        if subject is not None and entry['subject']!=subject: continue
+        if session is not None and entry['session']!=session: continue
+        if endpoint is not None and entry['endpoint']!=endpoint: continue
+        if expired and entry['expires']>time.time(): continue
+        from .webhooks import participant
+        participant(dict(entry,project=project,room=room),'lobby_left')
+        entry['status']='left'
+    save(project,room,state)

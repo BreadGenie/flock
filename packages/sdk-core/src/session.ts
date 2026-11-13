@@ -27,6 +27,7 @@ export interface MeetingSnapshot {
   readonly visibleCameraLimit: number;
   /** Server-chosen shared stage (undefined before join). */
   readonly sharedStage?: SharedStageState;
+  readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
 export type SessionCall = Pick<
@@ -41,6 +42,7 @@ export type SessionCall = Pick<
   | "connect"
   | "join"
   | "leave"
+  | "preview" | "releasePreview" | "setProcessor" | "onProcessorError"
   | "publish"
   | "replaceInput"
   | "unpublish"
@@ -92,6 +94,7 @@ export class MeetingSession {
   private readonly call: SessionCall;
   constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
     const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
+    call.onProcessorError=processorError=>this.update({processorError});
     call.onLobbyChanged=()=>this.update({lobbyRevision:(this.snapshot.lobbyRevision??0)+1});
     call.onAdmission=admission=>this.update({admission});
     call.onDaily=daily=>{const previous=this.snapshot.daily.messages;const added=daily.messages.filter(m=>!previous.some(p=>p.id===m.id)).length;this.update({daily,unreadChat:daily.messages.length?(this.chatOpen?0:this.snapshot.unreadChat+added):0});};
@@ -206,6 +209,9 @@ export class MeetingSession {
       this.busy = false;
     }
   }
+  setProcessor(...args:Parameters<Call["setProcessor"]>){return this.action(()=>this.call.setProcessor(...args));}
+  preview(source:"mic"|"camera",deviceId?:string){return this.action(()=>this.call.preview(source,deviceId));}
+  releasePreview(){this.call.releasePreview();}
   async setSource(source: Source, enabled: boolean, deviceId?: string) {
     return this.action(async () => {
       if (!enabled) {
@@ -235,7 +241,7 @@ export class MeetingSession {
     });
   }
   async selectDevice(source: "mic" | "camera", deviceId: string) {
-    await this.action(() => this.call.replaceInput(source, deviceId));
+    await this.action(() => (this.snapshot.state==='idle'||this.snapshot.state==='closed')?this.call.preview(source,deviceId):this.call.replaceInput(source, deviceId));
   }
   async devices() {
     return this.action(() => navigator.mediaDevices.enumerateDevices());

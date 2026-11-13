@@ -186,6 +186,8 @@ def admit(b):
                subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
                grant=gid, status='active', generation=generation,
                expires_at=grant.expires_at)
+        from .webhooks import participant
+        participant(claims,'participant_joined')
         return claims
     return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence)
 
@@ -194,10 +196,18 @@ def release(b):
     cid = b.get('connection')
     if not isinstance(cid, str):
         raise ControlError('scope_mismatch')
+    grant_id=frappe.db.get_value('Connection Intent',cid,'grant')
+    if not grant_id: raise ControlError('scope_mismatch')
+    claims=json.loads(frappe.db.get_value('Grant',grant_id,'claims'))
+    sessions.room_lock(project,claims['room'])
     rows = frappe.db.sql('select project from `tabConnection Intent` where name=%s for update', cid, as_dict=True)
     if not rows or rows[0].project != project:
         raise ControlError('scope_mismatch')
     def apply():
+        intent=frappe.get_doc('Connection Intent',cid,for_update=True)
+        if intent.status == 'active':
+            from .webhooks import participant
+            participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')
         frappe.db.set_value('Connection Intent', cid, 'status', 'released')
         return dict(released=True)
     return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply)

@@ -54,7 +54,13 @@ def moderate(project, b):
         if endpoint: filters['endpoint'] = endpoint
         if subject: filters['subject']=subject
         connections = frappe.get_all('Connection Intent',filters=filters,pluck='name')
-        for cid in connections: frappe.db.set_value('Connection Intent',cid,'status','revoked')
+        from .webhooks import participant
+        from .lobby import finish_waiters
+        for cid in connections:
+            intent=frappe.get_doc('Connection Intent',cid,for_update=True)
+            if intent.status=='active': participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')
+            frappe.db.set_value('Connection Intent',cid,'status','revoked')
+        finish_waiters(project,room,subject=subject,session=session,endpoint=endpoint)
         assignments = {}
         unassigned = []
         for cid in connections:
@@ -126,6 +132,8 @@ def activate(b):
     endpoints.require_open(row.project, row.session, row.subject, row.endpoint)
     allowed(row.project,grant['room'],row.subject)
     frappe.db.set_value('Connection Intent',row.name,dict(status='active',generation=b['generation']))
+    from .webhooks import participant
+    participant(grant,'participant_joined')
     return dict(active=True)
 
 def pending(b):
@@ -185,14 +193,29 @@ def reconcile(b):
     # An expired intent cannot allocate or renew. Keep undelivered moderation rows
     # pending when a crashed worker's actual enforcement was not observed.
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    if 'sessions' in b:
-        rows = b['sessions']
-        if not isinstance(rows, list) or len(rows) > 1024: raise ControlError('invalid_request')
-        for row in rows:
-            project, session = name(row.get('project')), name(row.get('session'))
-            frappe.db.sql("update `tabConnection Intent` set status='expired' where project=%s and session=%s and status in ('intended','active') and expires_at <= %s", (project, session, now))
-    else:
-        frappe.db.sql("update `tabConnection Intent` set status='expired' where status in ('intended','active') and expires_at <= %s", now)
+    selected = b.get('sessions')
+    if selected is not None and (not isinstance(selected,list) or len(selected)>1024): raise ControlError('invalid_request')
+    filters = dict(status=['in',['intended','active']],expires_at=['<=',now])
+    scopes=[dict(project=name(r.get('project')),session=name(r.get('session'))) for r in selected] if selected is not None else [{}]
+    rows=[]
+    if b.get('webhooks'):
+        # Start from configured projects and use the project index, rather than
+        # scanning every historical Intent once per gateway delivery tick.
+        rows=frappe.db.sql("""select i.name,i.project,i.session,i.`grant`
+            from `tabWebhook Subscription` w join `tabConnection Intent` i on i.project=w.project
+            where w.url!='' and i.status in ('intended','active') and i.expires_at<=%s
+            limit 100""",now,as_dict=True)
+        scopes=[]
+    for scope in scopes:
+        rows.extend(frappe.get_all('Connection Intent',filters=dict(filters,**scope),fields=['name','project','session','grant'],limit_page_length=100))
+    for item in rows:
+        claims=json.loads(frappe.db.get_value('Grant',item.grant,'claims'))
+        sessions.room_lock(item.project,claims['room'])
+        intent=frappe.get_doc('Connection Intent',item.name,for_update=True)
+        if intent.status not in ('intended','active') or get_datetime(intent.expires_at)>now: continue
+        from .webhooks import participant
+        if intent.status=='active': participant(claims,'participant_left')
+        frappe.db.set_value('Connection Intent',item.name,'status','expired')
     return dict(reconciled=True)
 
 def retire(b):

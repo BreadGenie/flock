@@ -74,6 +74,15 @@ export type ParticipantRole='host'|'cohost'|'member'|'guest';
 export type LobbyEntry=Readonly<{id:string;revision:string;connection:string;subject:string;name:string;role:ParticipantRole}>;
 export type AdmissionState=Readonly<{status:'waiting'|'admitted'|'denied';role:ParticipantRole;expires_at?:number}>;
 export type LobbyState=Readonly<{role:ParticipantRole;waiting:readonly LobbyEntry[]}>;
+export type LocalInput = "camera" | "mic";
+/** App owns its processing graph; SDK owns the returned track and calls dispose. */
+export interface ProcessorContext {readonly onError:(cause:unknown)=>void;}
+export type MediaProcessor = (raw: MediaStreamTrack, context:ProcessorContext) => {track: MediaStreamTrack; dispose?: () => void} | Promise<{track: MediaStreamTrack; dispose?: () => void}>;
+export interface ProcessorError {readonly code:"processor_failed"; readonly source:LocalInput; readonly cause:unknown;}
+export interface DeviceStorage {
+  get(source: "mic" | "camera"): string | undefined | Promise<string | undefined>;
+  set(source: "mic" | "camera", deviceId: string): void | Promise<void>;
+}
 export class Call {
   onLobbyChanged?:()=>void;
   admission?:AdmissionState;
@@ -102,6 +111,7 @@ export class Call {
     this.reactionTimer=setTimeout(expire,Math.max(1,Math.min(...this.daily.reactions.map(r=>r.expiresAt))-Date.now()));
   }
   constructor(private readonly options: {
+    deviceStorage?: DeviceStorage;
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
     recovery?: {
@@ -118,10 +128,98 @@ export class Call {
   }
   onLocalTracks?: (tracks:Readonly<Partial<Record<Source,MediaStreamTrack>>>)=>void;
   localTracks():Readonly<Partial<Record<Source,MediaStreamTrack>>> {
-    return Object.freeze(Object.fromEntries([...this.publications].filter(([,p])=>p.track?.readyState==='live').map(([source,p])=>[source,p.track!])));
+    return Object.freeze({...Object.fromEntries(this.previews),...Object.fromEntries([...this.publications].filter(([,p])=>p.track?.readyState==='live').map(([source,p])=>[source,p.track!]))});
+  }
+  onProcessorError?: (event:ProcessorError)=>void;
+  private processors=new Map<LocalInput,MediaProcessor>();
+  private processing=new Map<LocalInput,{raw:MediaStreamTrack;track:MediaStreamTrack;dispose?:()=>void}>();
+  private disposeProcessor(source:LocalInput,graph:{dispose?:()=>void}) {
+    try{graph.dispose?.();}catch(cause){this.onProcessorError?.({code:'processor_failed',source,cause});}
+  }
+  private releaseProcessing(source:LocalInput, stopRaw=true) {
+    const old=this.processing.get(source);this.processing.delete(source);
+    if(!old)return;
+    this.disposeProcessor(source,old);
+    if(old.track!==old.raw)old.track.stop();if(stopRaw)old.raw.stop();
+  }
+  private async processInput(source:LocalInput,raw:MediaStreamTrack,current:()=>boolean=()=>true) {
+    const existing=this.processing.get(source);
+    if(existing && (existing.track===raw || existing.raw===raw))return existing.track;
+    const processor=this.processors.get(source),generation=this.generation;
+    if(!processor)return raw;
+    try{
+      let committed=false,failed=false,failure:unknown;
+      let output:{track:MediaStreamTrack;dispose?:()=>void};
+      const onError=(cause:unknown)=>{
+        if(!committed){failed=true;failure=cause;return;}
+        if(this.processing.get(source)?.track!==output.track || raw.readyState!=='live')return;
+        this.onProcessorError?.({code:'processor_failed',source,cause});
+        void this.setProcessor(source,undefined).catch(error=>this.onError?.(error));
+      };
+      output=await processor(raw,{onError});
+      if(failed){if(output.track!==raw)output.track.stop();this.disposeProcessor(source,output);throw failure;}
+      if(output.track.kind!==raw.kind || output.track.readyState!=='live'){
+        if(output.track!==raw)output.track.stop();this.disposeProcessor(source,output);throw new Error('Processor must return a live track of the same kind');
+      }
+      if(generation!==this.generation || !current() || raw.readyState!=='live'){if(output.track!==raw)output.track.stop();this.disposeProcessor(source,output);raw.stop();throw new JetbridgeError('obsolete_capture','Processing cancelled');}
+      this.processing.set(source,{raw,...output});
+      committed=true;
+      output.track.addEventListener('ended',()=>onError(new Error('Processor output ended')),{once:true});
+      return output.track;
+    }catch(cause){if(cause instanceof JetbridgeError && cause.code==='obsolete_capture')throw cause;this.onProcessorError?.({code:'processor_failed',source,cause});this.processing.set(source,{raw,track:raw});return raw;}
+  }
+  /** Replace the sender track in place. The raw capture remains live for detach. */
+  setProcessor(source:LocalInput,processor:MediaProcessor|undefined):Promise<void> {
+    const previous=this.sourceTails.get(source)??Promise.resolve();
+    const work=previous.catch(()=>{}).then(async()=>{
+      const generation=this.generation;
+      const producer=this.publications.get(source),preview=this.previews.get(source);
+      const old=this.processing.get(source),raw=old?.raw??producer?.track??preview;
+      if(processor)this.processors.set(source,processor);else this.processors.delete(source);
+      if(!raw)return;
+      // Keep the previous graph until sender replacement has succeeded.
+      this.processing.delete(source);
+      const track=processor?await this.processInput(source,raw,()=>generation===this.generation && (producer?this.publications.get(source)===producer:this.previews.get(source)===preview)):raw;
+      const candidate=this.processing.get(source);
+      if(generation!==this.generation || (producer && this.publications.get(source)!==producer) || (!producer && this.previews.get(source)!==preview)){
+        this.releaseProcessing(source,false);if(old && generation===this.generation)this.processing.set(source,old);throw new JetbridgeError('obsolete_capture','Processor activation cancelled');
+      }
+      try{if(producer)await producer.replaceTrack({track});else this.previews.set(source,track);}
+      catch(error){this.releaseProcessing(source,false);if(old)this.processing.set(source,old);throw error;}
+      if(old){this.disposeProcessor(source,old);if(old.track!==raw && old.track!==track)old.track.stop();}
+      if(!candidate)this.processing.delete(source);
+      this.emitLocalTracks();
+    });
+    this.sourceTails.set(source,work);
+    return work.finally(()=>{if(this.sourceTails.get(source)===work)this.sourceTails.delete(source);});
+  }
+  private previews = new Map<"mic" | "camera", MediaStreamTrack>();
+  private previewIntents = new Map<"mic" | "camera", symbol>();
+  devices() { return navigator.mediaDevices.enumerateDevices(); }
+  /** Own capture outside a call. Publishing transfers this exact track. */
+  async preview(source: "mic" | "camera", deviceId?: string): Promise<MediaStreamTrack> {
+    if (this.state !== 'idle' && this.state !== 'closed') throw new JetbridgeError('invalid_state','Preview requires an idle call');
+    const intent=Symbol(source);this.previewIntents.set(source,intent);
+    const remembered=deviceId ?? await this.options.deviceStorage?.get(source);
+    const devices=await this.devices();
+    const selected=remembered && devices.some(d=>d.deviceId===remembered && d.kind===(source==='mic'?'audioinput':'videoinput')) ? remembered : '';
+    const stream=await navigator.mediaDevices.getUserMedia({audio:source==='mic'?(selected?{deviceId:{exact:selected}}:true):false,video:source==='camera'?(selected?{deviceId:{exact:selected}}:true):false});
+    const track=stream.getTracks()[0];
+    if(this.previewIntents.get(source)!==intent || (this.state!=='idle'&&this.state!=='closed')){
+      stream.getTracks().forEach(t=>t.stop());throw new JetbridgeError('obsolete_capture','Preview cancelled');
+    }
+    const old=this.previews.get(source),oldProcessing=this.processing.get(source);const output=await this.processInput(source,track,()=>this.previewIntents.get(source)===intent);
+    if(this.previewIntents.get(source)!==intent){this.releaseProcessing(source);track.stop();throw new JetbridgeError('obsolete_capture','Preview cancelled');}
+    this.previews.set(source,output);if(oldProcessing){this.disposeProcessor(source,oldProcessing);if(oldProcessing.raw!==track)oldProcessing.raw.stop();}old?.stop();
+    this.emitLocalTracks();
+    await this.options.deviceStorage?.set(source,track.getSettings().deviceId ?? '');
+    return this.previews.get(source)!;
+  }
+  releasePreview() {
+    this.previewIntents.clear();for(const [source,track] of this.previews){this.releaseProcessing(source);track.stop();}this.previews.clear();this.emitLocalTracks();
   }
   private stopUnownedTrack(track?: MediaStreamTrack | null) {
-    if(track?.readyState==='live' && ![...this.retained.values()].includes(track) &&
+    if(track?.readyState==='live' && ![...this.retained.values()].includes(track) && ![...this.previews.values()].includes(track) &&
       ![...this.publications.values()].some(p=>p.track===track))track.stop();
   }
   private emitLocalTracks(){this.onLocalTracks?.(this.localTracks());}
@@ -1161,7 +1259,7 @@ export class Call {
     const generation = this.generation, send = this.send;
     const current = () => generation === this.generation && this.state === "joined" &&
       this.sourceIntents.get(source) === intent && this.send === send;
-    const retained = this.retained.get(source);
+    const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
     // Keep the transfer owner until produce commits, including while waiting
     // for an obsolete replacement to release the source tail.
     const stream = retained ? new MediaStream([retained]) :
@@ -1171,8 +1269,10 @@ export class Call {
             video: source === "camera" ? ({width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30},...(deviceId?{deviceId:{exact:deviceId}}:{})}) : false,
             audio: source === "mic" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
           });
-    const track = stream.getTracks()[0];
+    const raw = stream.getTracks()[0];
+    const track = source==='screen'?raw:await this.processInput(source,raw,current);
     if (!current()) {
+      if(source!=='screen' && this.processing.get(source)?.track===track)this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
       throw new JetbridgeError("invalid_state", "Call left during capture");
     }
@@ -1191,7 +1291,7 @@ export class Call {
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
         throw new JetbridgeError("obsolete_capture", "Publication superseded");
       }
-      this.publications.set(source, producer);if(this.retained.get(source)===track)this.retained.delete(source);this.applySenderDemand(producer.id);this.emitLocalTracks();
+      this.publications.set(source, producer);if(source!=='screen')this.previews.delete(source);if(this.retained.get(source)===track)this.retained.delete(source);this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
         void (source==='screen'?this.unpublish(source):this.replaceInput(source,'')).catch((e) => this.onError?.(e));
@@ -1199,6 +1299,7 @@ export class Call {
       return track;
     } catch (e) {
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
+      if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
       throw e;
     } finally {
@@ -1219,13 +1320,17 @@ export class Call {
       audio:source==='mic'?(deviceId?{deviceId:{exact:deviceId}}:true):false,
       video:source==='camera'?{...(deviceId?{deviceId:{exact:deviceId}}:{}),width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}:false,
     });
-    const track=stream.getTracks().find(t=>t.kind===(source==='mic'?'audio':'video'));
+    const raw=stream.getTracks().find(t=>t.kind===(source==='mic'?'audio':'video'));
+    let track=raw;
     const previous=this.sourceTails.get(source)??Promise.resolve();
     let release!:()=>void;
     const tail=new Promise<void>(r=>{release=r;});this.sourceTails.set(source,tail);
     await previous;
-    const old=producer.track;
+    const old=producer.track,oldProcessing=this.processing.get(source);
+    let candidate:typeof oldProcessing;
     try{
+      if(!current())throw new JetbridgeError('obsolete_capture','Input replacement superseded');
+      if(raw)track=await this.processInput(source,raw,current);candidate=this.processing.get(source);
       if(!current())throw new JetbridgeError('obsolete_capture','Input replacement superseded');
       if(!track||track.readyState!=='live')throw new JetbridgeError('invalid_capture','Replacement input is unavailable');
       await producer.replaceTrack({track});
@@ -1253,11 +1358,13 @@ export class Call {
       const meter=this.videoMeters.get(producer.id);if(meter){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(producer.id);}
       const audio=this.meters.get(producer.id);if(audio){void audio.context.close();this.meters.delete(producer.id);}
       this.healthPaths.delete(producer.id);
+      if(oldProcessing && oldProcessing!==candidate){this.disposeProcessor(source,oldProcessing);oldProcessing.raw.stop();if(oldProcessing.track!==old)oldProcessing.track.stop();}
       old?.stop();
       for(const extra of stream.getTracks())if(extra!==track)extra.stop();
       this.emitLocalTracks();
       return track;
     }catch(error){
+      if(candidate && candidate!==oldProcessing){this.releaseProcessing(source);if(oldProcessing && generation===this.generation)this.processing.set(source,oldProcessing);}
       for(const captured of stream.getTracks())this.stopUnownedTrack(captured);
       this.stopUnownedTrack(old);
       throw error;
@@ -1274,6 +1381,7 @@ export class Call {
   }
   async unpublish(source: Source) {
     this.desired.delete(source);
+    if(source!=='screen'){const preview=this.previews.get(source);this.previewIntents.delete(source);this.previews.delete(source);this.releaseProcessing(source);preview?.stop();if(preview)this.emitLocalTracks();}
     this.sourceIntents.delete(source);
     this.publishing.delete(source);
     const retained=this.retained.get(source);this.retained.delete(source);
@@ -1407,6 +1515,8 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
+    this.releasePreview();
+    this.releaseProcessing('camera');this.releaseProcessing('mic');
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[]});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
