@@ -11,6 +11,7 @@ test('preview owns capture before joining and publishes the exact tracks',async(
   expect(await a.evaluate(async()=>{const c=(window as any).jetbridge;return [await c.publishCamera(),await c.publishMic()].map(t=>t.id);})).toEqual(ids);
   await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length)).toBe(2);
   await a.locator('#leave').click();
+  await expect(a.locator('#status')).toHaveText('closed');
   expect(await a.evaluate(()=> (window as any).previewTracks.every((t:MediaStreamTrack)=>t.readyState==='ended'))).toBe(true);
   expect(await a.evaluate(async()=>{const c=(window as any).jetbridge,t=await c.preview('camera');await c.releasePreview();return t.readyState;})).toBe('ended');
  }finally{await context.close();}
@@ -20,7 +21,10 @@ test('processor output is decoded remotely and detach restores the live raw came
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  try{
   const a=await context.newPage(),b=await context.newPage(),room='processor-'+Date.now();
-  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+  let disconnect=()=>{},grants=0;
+  await a.route('**/join-token',route=>{grants++;return route.continue();});
+  await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{server.close();socket.close({code:1001,reason:'Owned processor recovery test'});};});
+  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881?recovery=1');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
   await a.bringToFront();
   await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;w.raw=await c.preview('camera');await c.setProcessor('camera',async(raw:MediaStreamTrack)=>{
    w.raw=raw;w.processorCalls=(w.processorCalls??0)+1;const video=document.createElement('video');video.muted=true;video.srcObject=new MediaStream([raw]);await video.play();
@@ -36,6 +40,9 @@ test('processor output is decoded remotely and detach restores the live raw came
   expect(await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;const old=w.raw;await c.replaceInput('camera','');await c.restartIce();return {calls:w.processorCalls,old:old.readyState,processed:c.localTracks().camera.id===w.processed.id};})).toEqual({calls:2,old:'ended',processed:true});
   await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).some((s:any)=>s.kind==='video'&&s.framesDecoded>10))).toBe(true);
   expect(await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;await c.unpublish('camera');await c.publishCamera();return w.processorCalls;})).toBe(3);
+  disconnect();await expect.poll(()=>grants).toBeGreaterThan(1);
+  await expect.poll(()=>a.evaluate(()=>{const w=window as any,c=w.jetbridge;return c.state==='joined' && c.localTracks().camera?.id===w.processed.id && w.raw.readyState==='live';})).toBe(true);
+  await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).some((s:any)=>s.kind==='video'&&s.framesDecoded>10))).toBe(true);
   expect(await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;await c.setProcessor('camera',undefined);return c.localTracks().camera.id===w.raw.id && w.raw.readyState==='live'&&w.processed.readyState==='ended';})).toBe(true);
   expect(await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;let code='';c.onProcessorError=(e:any)=>code=e.code;await c.setProcessor('camera',()=>{throw Error('failed');});return {code,raw:c.localTracks().camera.id===w.raw.id};})).toEqual({code:'processor_failed',raw:true});
  }finally{await context.close();}
@@ -57,5 +64,56 @@ test('preview device replacement remembers app choices, falls back from missing 
    try{const result=call.preview('mic').then(()=>false,()=>true);await capturing;call.releasePreview();release();return remembered && first.readyState==='ended' && second.readyState==='ended' && third.readyState==='ended' && await result && late.every(t=>t.readyState==='ended');}
    finally{media.getUserMedia=original;await call.leave();}
   })).toBe(true);
+ }finally{await context.close();}
+});
+
+test('microphone processor gain reaches the receiver and runtime errors restore raw capture',async({browser})=>{
+ const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
+ try{
+  const a=await context.newPage(),b=await context.newPage(),room='mic-processor-'+Date.now();
+  for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
+  await a.bringToFront();
+  await a.evaluate(async()=>{
+   const w=window as any,c=w.jetbridge;w.raw=await c.preview('mic');
+   c.onProcessorError=(event:any)=>{w.processorError=event.code;};
+   await c.setProcessor('mic',async(raw:MediaStreamTrack,context:any)=>{
+    const audio=new AudioContext(),input=audio.createMediaStreamSource(new MediaStream([raw])),gain=audio.createGain(),tone=audio.createOscillator(),destination=audio.createMediaStreamDestination();
+    // Deterministic test tone supplements the fake microphone so both browser
+    // engines have an independently measurable processor output.
+    gain.gain.value=.02;tone.frequency.value=440;input.connect(gain);tone.connect(gain);gain.connect(destination);tone.start();await audio.resume();
+    w.gain=gain;w.failProcessor=context.onError;w.output=destination.stream.getAudioTracks()[0];
+    return {track:w.output,dispose(){w.disposed=true;tone.stop();input.disconnect();gain.disconnect();void audio.close();}};
+   });
+  });
+  for(const page of [a,b]){await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');}
+  expect(await a.evaluate(async()=>{const w=window as any;return (await w.jetbridge.publishMic()).id===w.output.id;})).toBe(true);
+  const energy=()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).find((s:any)=>s.kind==='audio')?.totalAudioEnergy??0);
+  await expect.poll(energy).toBeGreaterThan(0);
+  const lowStart=await energy();await b.waitForTimeout(600);const low=(await energy())-lowStart;
+  await a.evaluate(()=>{(window as any).gain.gain.value=.6;});await b.waitForTimeout(300);
+  const highStart=await energy();await b.waitForTimeout(600);const high=(await energy())-highStart;
+  expect(high).toBeGreaterThan(low*30);console.log('MIC_PROCESSOR_LEVELS',JSON.stringify({low,high}));
+  await a.evaluate(()=>{(window as any).failProcessor(new Error('App graph failure'));});
+  await expect.poll(()=>a.evaluate(()=>{const w=window as any;return w.processorError==='processor_failed'&&w.disposed&&w.raw.readyState==='live'&&w.output.readyState==='ended'&&w.jetbridge.localTracks().mic.id===w.raw.id;})).toBe(true);
+ }finally{await context.close();}
+});
+
+test('failed publication keeps the preview graph live for an exact-track retry',async({browser})=>{
+ const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
+ try{
+  const page=await context.newPage();let rejected=false;
+  await page.routeWebSocket('**/signal',socket=>{
+   const server=socket.connectToServer();
+   socket.onMessage(raw=>{const message=JSON.parse(String(raw));if(message.method==='produce'&&!rejected){rejected=true;socket.send(JSON.stringify({id:message.id,error:{code:'test_publication_rejected',message:'Owned publication failure'}}));}else server.send(raw);});
+   server.onMessage(raw=>socket.send(raw));
+  });
+  await page.goto('http://127.0.0.1:7881');await page.locator('#room').fill('preview-retry-'+Date.now());
+  await page.evaluate(async()=>{const w=window as any,c=w.jetbridge;w.raw=await c.preview('camera');w.disposed=0;await c.setProcessor('camera',(raw:MediaStreamTrack)=>{w.output=raw.clone();return {track:w.output,dispose(){w.disposed++;}};});});
+  await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
+  expect(await page.evaluate(async()=>{const w=window as any;try{await w.jetbridge.publishCamera();return 'accepted';}catch(e:any){return e.code;}})).toBe('test_publication_rejected');
+  expect(await page.evaluate(()=>{const w=window as any;return w.raw.readyState==='live'&&w.output.readyState==='live'&&w.disposed===0;})).toBe(true);
+  expect(await page.evaluate(async()=>{const w=window as any;return (await w.jetbridge.publishCamera()).id===w.output.id;})).toBe(true);
+  await page.evaluate(async()=>{await (window as any).jetbridge.leave();});
+  expect(await page.evaluate(()=>{const w=window as any;return w.raw.readyState==='ended'&&w.output.readyState==='ended'&&w.disposed===1;})).toBe(true);
  }finally{await context.close();}
 });

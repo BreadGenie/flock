@@ -76,7 +76,8 @@ export type AdmissionState=Readonly<{status:'waiting'|'admitted'|'denied';role:P
 export type LobbyState=Readonly<{role:ParticipantRole;waiting:readonly LobbyEntry[]}>;
 export type LocalInput = "camera" | "mic";
 /** App owns its processing graph; SDK owns the returned track and calls dispose. */
-export type MediaProcessor = (raw: MediaStreamTrack) => {track: MediaStreamTrack; dispose?: () => void} | Promise<{track: MediaStreamTrack; dispose?: () => void}>;
+export interface ProcessorContext {readonly onError:(cause:unknown)=>void;}
+export type MediaProcessor = (raw: MediaStreamTrack, context:ProcessorContext) => {track: MediaStreamTrack; dispose?: () => void} | Promise<{track: MediaStreamTrack; dispose?: () => void}>;
 export interface ProcessorError {readonly code:"processor_failed"; readonly source:LocalInput; readonly cause:unknown;}
 export interface DeviceStorage {
   get(source: "mic" | "camera"): string | undefined | Promise<string | undefined>;
@@ -132,10 +133,13 @@ export class Call {
   onProcessorError?: (event:ProcessorError)=>void;
   private processors=new Map<LocalInput,MediaProcessor>();
   private processing=new Map<LocalInput,{raw:MediaStreamTrack;track:MediaStreamTrack;dispose?:()=>void}>();
+  private disposeProcessor(source:LocalInput,graph:{dispose?:()=>void}) {
+    try{graph.dispose?.();}catch(cause){this.onProcessorError?.({code:'processor_failed',source,cause});}
+  }
   private releaseProcessing(source:LocalInput, stopRaw=true) {
     const old=this.processing.get(source);this.processing.delete(source);
     if(!old)return;
-    try{old.dispose?.();}catch(cause){this.onProcessorError?.({code:'processor_failed',source,cause});}
+    this.disposeProcessor(source,old);
     if(old.track!==old.raw)old.track.stop();if(stopRaw)old.raw.stop();
   }
   private async processInput(source:LocalInput,raw:MediaStreamTrack,current:()=>boolean=()=>true) {
@@ -144,18 +148,23 @@ export class Call {
     const processor=this.processors.get(source),generation=this.generation;
     if(!processor)return raw;
     try{
-      const output=await processor(raw);
+      let committed=false,failed=false,failure:unknown;
+      let output:{track:MediaStreamTrack;dispose?:()=>void};
+      const onError=(cause:unknown)=>{
+        if(!committed){failed=true;failure=cause;return;}
+        if(this.processing.get(source)?.track!==output.track || raw.readyState!=='live')return;
+        this.onProcessorError?.({code:'processor_failed',source,cause});
+        void this.setProcessor(source,undefined).catch(error=>this.onError?.(error));
+      };
+      output=await processor(raw,{onError});
+      if(failed){if(output.track!==raw)output.track.stop();this.disposeProcessor(source,output);throw failure;}
       if(output.track.kind!==raw.kind || output.track.readyState!=='live'){
-        if(output.track!==raw)output.track.stop();output.dispose?.();throw new Error('Processor must return a live track of the same kind');
+        if(output.track!==raw)output.track.stop();this.disposeProcessor(source,output);throw new Error('Processor must return a live track of the same kind');
       }
-      if(generation!==this.generation || !current() || raw.readyState!=='live'){if(output.track!==raw)output.track.stop();output.dispose?.();raw.stop();throw new JetbridgeError('obsolete_capture','Processing cancelled');}
+      if(generation!==this.generation || !current() || raw.readyState!=='live'){if(output.track!==raw)output.track.stop();this.disposeProcessor(source,output);raw.stop();throw new JetbridgeError('obsolete_capture','Processing cancelled');}
       this.processing.set(source,{raw,...output});
-      output.track.addEventListener('ended',()=>{
-        if(this.processing.get(source)?.track===output.track && raw.readyState==='live'){
-          this.onProcessorError?.({code:'processor_failed',source,cause:new Error('Processor output ended')});
-          void this.setProcessor(source,undefined).catch(error=>this.onError?.(error));
-        }
-      },{once:true});
+      committed=true;
+      output.track.addEventListener('ended',()=>onError(new Error('Processor output ended')),{once:true});
       return output.track;
     }catch(cause){if(cause instanceof JetbridgeError && cause.code==='obsolete_capture')throw cause;this.onProcessorError?.({code:'processor_failed',source,cause});this.processing.set(source,{raw,track:raw});return raw;}
   }
@@ -177,7 +186,7 @@ export class Call {
       }
       try{if(producer)await producer.replaceTrack({track});else this.previews.set(source,track);}
       catch(error){this.releaseProcessing(source,false);if(old)this.processing.set(source,old);throw error;}
-      if(old){try{old.dispose?.();}finally{if(old.track!==raw && old.track!==track)old.track.stop();}}
+      if(old){this.disposeProcessor(source,old);if(old.track!==raw && old.track!==track)old.track.stop();}
       if(!candidate)this.processing.delete(source);
       this.emitLocalTracks();
     });
@@ -201,7 +210,7 @@ export class Call {
     }
     const old=this.previews.get(source),oldProcessing=this.processing.get(source);const output=await this.processInput(source,track,()=>this.previewIntents.get(source)===intent);
     if(this.previewIntents.get(source)!==intent){this.releaseProcessing(source);track.stop();throw new JetbridgeError('obsolete_capture','Preview cancelled');}
-    this.previews.set(source,output);if(oldProcessing){oldProcessing.dispose?.();if(oldProcessing.raw!==track)oldProcessing.raw.stop();}old?.stop();
+    this.previews.set(source,output);if(oldProcessing){this.disposeProcessor(source,oldProcessing);if(oldProcessing.raw!==track)oldProcessing.raw.stop();}old?.stop();
     this.emitLocalTracks();
     await this.options.deviceStorage?.set(source,track.getSettings().deviceId ?? '');
     return this.previews.get(source)!;
@@ -210,7 +219,7 @@ export class Call {
     this.previewIntents.clear();for(const [source,track] of this.previews){this.releaseProcessing(source);track.stop();}this.previews.clear();this.emitLocalTracks();
   }
   private stopUnownedTrack(track?: MediaStreamTrack | null) {
-    if(track?.readyState==='live' && ![...this.retained.values()].includes(track) &&
+    if(track?.readyState==='live' && ![...this.retained.values()].includes(track) && ![...this.previews.values()].includes(track) &&
       ![...this.publications.values()].some(p=>p.track===track))track.stop();
   }
   private emitLocalTracks(){this.onLocalTracks?.(this.localTracks());}
@@ -1290,6 +1299,7 @@ export class Call {
       return track;
     } catch (e) {
       if(current() && this.retained.get(source)===track)this.retained.delete(source);
+      if(source!=='screen' && this.processing.get(source)?.track===track && this.previews.get(source)!==track && this.retained.get(source)!==track && !this.publications.has(source))this.releaseProcessing(source);
       stream.getTracks().forEach((t) => this.stopUnownedTrack(t));
       throw e;
     } finally {
@@ -1348,7 +1358,7 @@ export class Call {
       const meter=this.videoMeters.get(producer.id);if(meter){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(producer.id);}
       const audio=this.meters.get(producer.id);if(audio){void audio.context.close();this.meters.delete(producer.id);}
       this.healthPaths.delete(producer.id);
-      if(oldProcessing && oldProcessing!==candidate){oldProcessing.dispose?.();oldProcessing.raw.stop();if(oldProcessing.track!==old)oldProcessing.track.stop();}
+      if(oldProcessing && oldProcessing!==candidate){this.disposeProcessor(source,oldProcessing);oldProcessing.raw.stop();if(oldProcessing.track!==old)oldProcessing.track.stop();}
       old?.stop();
       for(const extra of stream.getTracks())if(extra!==track)extra.stop();
       this.emitLocalTracks();
@@ -1371,7 +1381,7 @@ export class Call {
   }
   async unpublish(source: Source) {
     this.desired.delete(source);
-    if(source!=='screen')this.releaseProcessing(source);
+    if(source!=='screen'){const preview=this.previews.get(source);this.previewIntents.delete(source);this.previews.delete(source);this.releaseProcessing(source);preview?.stop();if(preview)this.emitLocalTracks();}
     this.sourceIntents.delete(source);
     this.publishing.delete(source);
     const retained=this.retained.get(source);this.retained.delete(source);
