@@ -12,6 +12,9 @@ track = 'frontend/src/apps/meet/components/InternalSDKTrack.vue'
 # The additional track renderer was unchanged by the earlier everyday patch.
 if track not in manifest['files']:
     manifest['files'][track] = hashlib.sha256((root/'.dev/suite-adapter/full-source'/track).read_bytes()).hexdigest()
+routes = 'frontend/src/apps/meet/routes.ts'
+if routes not in manifest['files']:
+    manifest['files'][routes] = hashlib.sha256((root/'.dev/suite-adapter/full-source'/routes).read_bytes()).hexdigest()
 patch = ''
 for name, expected in sorted(manifest['files'].items()):
     original = baseline/name
