@@ -232,3 +232,28 @@ test('close during saturation retains its exact tail after the deferred observat
   assert.deepEqual(rows.map(r=>[r.sequence,r.cumulative,r.reason]),[['1','100',undefined],['2','200',undefined],['3','200','unprovable_close_tail']]);
  }finally{spool.close();}
 });
+
+test('a stopped delivery pass promotes only one bounded deferred batch',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-promotion-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'),1000);t.after(()=>spool.close());
+ const sample={project:'p',source_id:'s',boot_id:'b',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ spool.retainMany(Array.from({length:1000},()=>sample));
+ spool.retainMany(Array.from({length:1000},()=>sample));
+ let delivered=0;
+ await spool.flushBatch(async rows=>{delivered+=rows.length;return {results:rows.map(()=>({accepted:true}))};},32,()=>delivered<1000);
+ assert.equal(delivered,1000);
+ assert.ok(spool.health().pending<=32,`${spool.health().pending} observations promoted after delivery stopped`);
+ assert.equal(spool.health().pending+spool.health().deferred,1000);
+});
+
+test('finishing one source retains each boot identity and its latest deferred counter',async(t)=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-finish-identities-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const spool=new Spool(join(dir,'spool.sqlite'),1);t.after(()=>spool.close());
+ const sample={project:'p',source_id:'s',boot_id:'a',execution_generation:'g',leg_type:'direct',cumulative:'100'};
+ spool.retainMany([sample]);
+ spool.retainMany([{...sample,boot_id:'b'},{...sample,cumulative:'200'},{...sample,boot_id:'b',cumulative:'300'}]);
+ spool.finish('s');
+ const rows:any[]=[];await spool.flushBatch(async checkpoints=>{rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
+ assert.deepEqual(rows.filter(r=>r.reason==='unprovable_close_tail').map(r=>[r.boot_id,r.sequence,r.cumulative]),[['a','3','200'],['b','3','300']]);
+ assert.equal(rows.length,6);
+});

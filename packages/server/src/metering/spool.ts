@@ -17,6 +17,8 @@ export class Spool {
    CREATE TABLE IF NOT EXISTS delivery_rejection(id INTEGER PRIMARY KEY, code TEXT NOT NULL, since INTEGER NOT NULL);
    CREATE TABLE IF NOT EXISTS active(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS deferred(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+   CREATE INDEX IF NOT EXISTS deferred_source ON deferred(json_extract(body,'$.source_id'),id);
+   CREATE INDEX IF NOT EXISTS active_source ON active(json_extract(body,'$.source_id'));
    CREATE TABLE IF NOT EXISTS restart_tails(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS cursors(identity TEXT PRIMARY KEY, sequence TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS capacity(id INTEGER PRIMARY KEY CHECK(id=1), pending INTEGER NOT NULL, bytes INTEGER NOT NULL, active INTEGER NOT NULL);
@@ -84,14 +86,20 @@ export class Spool {
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
  private drainDeferred(){
-  for(;;){
-   const row=this.db.prepare('SELECT id,body FROM deferred ORDER BY id LIMIT 1').get() as any;
-   if(!row)return;
-   this.db.exec('BEGIN IMMEDIATE');this.batching=true;
-   try{this.append(JSON.parse(row.body));this.db.prepare('DELETE FROM deferred WHERE id=?').run(row.id);this.db.exec('COMMIT');}
-   catch(error){this.db.exec('ROLLBACK');if((error as Error).message==='metering_spool_full')return;throw error;}
-   finally{this.batching=false;}
-  }
+  const rows=this.db.prepare('SELECT id,body FROM deferred ORDER BY id LIMIT 32').all() as any[];
+  if(!rows.length)return;
+  // Bound synchronous work between network requests; one FULL commit transfers
+  // this ordered prefix, including cursor advancement and deferred deletion.
+  this.db.exec('BEGIN IMMEDIATE');this.batching=true;
+  try{
+   for(const row of rows){
+    try{this.append(JSON.parse(row.body));}
+    catch(error){if((error as Error).message==='metering_spool_full')break;throw error;}
+    this.db.prepare('DELETE FROM deferred WHERE id=?').run(row.id);
+   }
+   this.db.exec('COMMIT');
+  }catch(error){this.db.exec('ROLLBACK');throw error;}
+  finally{this.batching=false;}
  }
  async flush(send:(body:any)=>Promise<any>) {
   for(const row of this.db.prepare('SELECT id,body FROM records WHERE ack=0 ORDER BY id LIMIT 100').all() as any[]) {
@@ -105,7 +113,7 @@ export class Spool {
   while(keepGoing()){
    const pending=this.db.prepare('SELECT id,body FROM records WHERE ack=0 ORDER BY id LIMIT 128').all() as any[];
    if(!pending.length){
-    this.drainDeferred();this.drainRestartTails();
+    this.drainRestartTails();
     if(this.health().pending)continue;
     break;
    }
@@ -146,7 +154,7 @@ export class Spool {
   this.db.exec('BEGIN IMMEDIATE');
   try{
    this.db.exec('INSERT OR IGNORE INTO restart_tails SELECT identity,body FROM active; DELETE FROM active;');
-   for(const row of this.db.prepare('SELECT body FROM deferred ORDER BY id').all() as any[]){
+   for(const row of this.db.prepare('SELECT body FROM deferred ORDER BY id').iterate() as Iterable<any>){
     const b=JSON.parse(row.body),identity=JSON.stringify([b.project,b.source_id,b.boot_id,b.execution_generation,b.leg_type]);
     if(b.waived)this.db.prepare('DELETE FROM restart_tails WHERE identity=?').run(identity);
     else this.db.prepare('INSERT OR REPLACE INTO restart_tails VALUES(?,?)').run(identity,row.body);
@@ -165,7 +173,11 @@ export class Spool {
  }
  finish(source:string){
   const latest=new Map<string,any>();
-  for(const row of [...this.db.prepare('SELECT body FROM active').all(),...this.db.prepare('SELECT body FROM deferred ORDER BY id').all()] as any[]){
+  for(const row of [...this.db.prepare("SELECT body FROM active WHERE json_extract(body,'$.source_id')=?").all(source),
+   ...this.db.prepare(`SELECT body FROM deferred WHERE id IN (
+    SELECT MAX(id) FROM deferred WHERE json_extract(body,'$.source_id')=? GROUP BY
+    json_extract(body,'$.project'),json_extract(body,'$.boot_id'),
+    json_extract(body,'$.execution_generation'),json_extract(body,'$.leg_type')) ORDER BY id`).all(source)] as any[]){
    const b=JSON.parse(row.body);if(b.source_id===source)latest.set(JSON.stringify([b.project,b.source_id,b.boot_id,b.execution_generation,b.leg_type]),b);
   }
   this.retainMany([...latest.values()].filter(b=>!b.waived).map(b=>({...b,waived:true,reason:'unprovable_close_tail'})));
