@@ -136,6 +136,14 @@ export class Call {
   rosterCount=0;
   /** Page the reconciled roster without copying it into UI state on each change. */
   async *participants():AsyncGenerator<import("./session.js").Participant[]> {
+    const generation=this.generation;
+    // A known cursor gap may leave the local set between a delayed departure
+    // and its replacement. An explicit page read must reconcile that gap first.
+    if(this.state==='joined'&&(this.rosterSync||this.rosterSummaryTimer||this.rosterDirty)){
+      clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;
+      await (this.rosterSync??this.syncRoster());
+    }
+    if(generation!==this.generation)return;
     const members=[...this.rosterMembers.values()];
     for(let offset=0;offset<members.length;offset+=64)yield members.slice(offset,offset+64);
   }
