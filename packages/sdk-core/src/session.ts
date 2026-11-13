@@ -1,4 +1,4 @@
-import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type CallOptions, type State, type Source, type RemotePublication, type SharedStageState } from "./index.js";
+import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type CallOptions, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
 export interface Participant {
   readonly connection: string;
   readonly subject: string;
@@ -11,6 +11,8 @@ export interface RemoteTrack {
 }
 export interface MeetingSnapshot {
   readonly state: State;
+  readonly daily:DailyState;
+  readonly unreadChat:number;
   readonly recovery?: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
   readonly mediaHealth: Readonly<ReturnType<Call['mediaHealth']>>;
   readonly publications:readonly RemotePublication[];
@@ -25,6 +27,7 @@ export interface MeetingSnapshot {
 }
 export type SessionCall = Pick<
   Call,
+  | "onDaily" | "sendChat" | "setHand" | "react"
   | "onRecoveryChange"
   | "onLocalTracks"
   | "onMediaHealth"
@@ -53,6 +56,7 @@ export type SessionCall = Pick<
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
+    daily:Object.freeze({messages:[],hands:[],reactions:[]}),unreadChat:0,
     mediaHealth: Object.freeze([]),
     participants: Object.freeze([]),
     publications:Object.freeze([]),
@@ -62,10 +66,27 @@ export class MeetingSession {
   });
   private listeners = new Set<() => void>();
   private busy = false;
+  private chatOpen=false;
+  private speakerId='';
+  get speakerSupported(){return typeof HTMLMediaElement!=='undefined' && 'setSinkId' in HTMLMediaElement.prototype;}
+  async selectSpeaker(deviceId:string){
+    if(!this.speakerSupported)throw new JetbridgeError('unsupported_output','Speaker selection is unavailable');
+    return this.action(async()=>{
+      const tracks=this.snapshot.remoteTracks.map(t=>t.track),elements=tracks.flatMap(t=>[...(trackElements.get(t)??[])]),old=this.speakerId;
+      try{for(const element of elements)await element.setSinkId(deviceId);}
+      catch(error){await Promise.allSettled(elements.map(element=>element.setSinkId(old)));throw error;}
+      this.speakerId=deviceId;for(const track of tracks)trackSinks.set(track,deviceId);
+    });
+  }
+  private deviceChange=()=>{void this.devices().then(async devices=>{
+    for(const source of ['mic','camera'] as const){const track=this.snapshot.localTracks[source],id=track?.getSettings().deviceId;if(track&&id&&!devices.some(d=>d.deviceId===id))await this.selectDevice(source,'');}
+    if(this.speakerId&&!devices.some(d=>d.kind==='audiooutput'&&d.deviceId===this.speakerId))await this.selectSpeaker('');
+  }).catch(this.reportError);};
   private activation = 0;
   private readonly call: SessionCall;
   constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
     const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
+    call.onDaily=daily=>{const previous=this.snapshot.daily.messages;const added=daily.messages.filter(m=>!previous.some(p=>p.id===m.id)).length;this.update({daily,unreadChat:daily.messages.length?(this.chatOpen?0:this.snapshot.unreadChat+added):0});};
     call.onRecoveryChange = recovery => this.update({recovery});
     call.onLocalTracks = localTracks => this.update({localTracks});
     call.onMediaHealth = mediaHealth => this.update({mediaHealth: Object.freeze(mediaHealth.map(row=>Object.freeze({...row})))});
@@ -73,20 +94,22 @@ export class MeetingSession {
       this.update({
         state,
         ...(state === "closed"
-          ? { participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
+          ? { daily:{messages:[],hands:[],reactions:[]},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
           : {}),
       });
     call.onError = (error) => this.reportError(error);
     call.onSharedStage = (sharedStage) => this.update({ sharedStage });
     call.onPublications=(publications)=>this.update({publications});
     call.onParticipants = (participants) => this.update({ participants });
-    call.onTrack = (track, id, connection) =>
+    call.onTrack = (track, id, connection) => {
+      trackSinks.set(track,this.speakerId);
       this.update({
         remoteTracks: [
           ...this.snapshot.remoteTracks.filter((t) => t.id !== id),
           { track, id, connection },
         ],
       });
+    };
     call.onTrackClosed = (id) =>
       this.update({
         remoteTracks: this.snapshot.remoteTracks.filter((t) => t.id !== id),
@@ -134,6 +157,10 @@ export class MeetingSession {
       throw e;
     }
   }
+  sendChat(text:string){return this.action(()=>this.call.sendChat(text));}
+  setHand(raised:boolean,connection?:string){return this.action(()=>this.call.setHand(raised,connection));}
+  react(emoji:ReactionEmoji){return this.action(()=>this.call.react(emoji));}
+  setChatOpen(open:boolean){this.chatOpen=open;if(open)this.update({unreadChat:0});}
   setReceiverDemand(...args:Parameters<Call['setReceiverDemand']>){return this.action(()=>this.call.setReceiverDemand(...args));}
   setPins(...args:Parameters<Call['setPins']>){return this.action(()=>this.call.setPins(...args));}
   /** Visible-camera budget most recently reported by the joined gateway. */
@@ -158,6 +185,7 @@ export class MeetingSession {
           );
         }
         await this.call.join(grant);
+        if(typeof navigator!=="undefined")navigator.mediaDevices?.addEventListener?.("devicechange",this.deviceChange);
         if(activation!==this.activation)throw new JetbridgeError("activation_cancelled","Activation was cancelled");
         this.update({ visibleCameraLimit: this.visibleCameraLimit, sharedStage: this.call.sharedStage });
       });
@@ -200,8 +228,9 @@ export class MeetingSession {
     return this.action(() => navigator.mediaDevices.enumerateDevices());
   }
   leave = () => {
+    if(typeof navigator!=="undefined")navigator.mediaDevices?.removeEventListener?.("devicechange",this.deviceChange);
     this.activation++;
-    this.update({recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
+    this.update({daily:{messages:[],hands:[],reactions:[]},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());
@@ -240,6 +269,8 @@ function ownPlaybackEvents(document: Document, resume: (interaction: boolean) =>
   }
   return owner.add(resume);
 }
+const trackSinks=new WeakMap<MediaStreamTrack,string>();
+const trackElements=new WeakMap<MediaStreamTrack,Set<HTMLMediaElement>>();
 const playbackOwners = new WeakMap<HTMLMediaElement, () => void>();
 /** Borrow a track for playback. Detach never stops capture; playback retries are core-owned. */
 export function attachTrack(
@@ -272,11 +303,14 @@ export function attachTrack(
   const detach = () => {
     if (detached) return;
     detached = true;
+    trackElements.get(track)?.delete(element);
     release();
     track.removeEventListener?.('ended', detach);
     if (playbackOwners.get(element) === detach) playbackOwners.delete(element);
     if (element.srcObject === stream) { element.pause(); element.srcObject = null; }
   };
+  const elements=trackElements.get(track)??new Set();elements.add(element);trackElements.set(track,elements);
+  const sink=trackSinks.get(track);if(sink&&'setSinkId' in element)void element.setSinkId(sink).catch(onError);
   element.srcObject = stream;
   playbackOwners.set(element, detach);
   track.addEventListener?.('ended', detach, {once:true});

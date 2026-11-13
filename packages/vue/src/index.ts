@@ -71,3 +71,6 @@ export function useTrack(
   });
   onUnmounted(() => detach?.());
 }
+
+export { REACTION_EMOJI } from "@jetbridge/sdk-core";
+export type { DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@jetbridge/sdk-core";

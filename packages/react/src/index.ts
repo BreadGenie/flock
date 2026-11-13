@@ -57,3 +57,6 @@ export function useTrack(track: MediaStreamTrack | undefined) {
   }, [track]);
   return ref;
 }
+
+export { REACTION_EMOJI } from "@jetbridge/sdk-core";
+export type { DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@jetbridge/sdk-core";

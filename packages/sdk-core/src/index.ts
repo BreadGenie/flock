@@ -64,7 +64,29 @@ function sourceCounters(rows:any[],type:string){
 /** Immutable authority selected by the trusted backend, independent of placement. */
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
 export type JoinGrant = Readonly<{token:string;project:string;room:string}> & SessionIdentity;
+export type ChatMessage=Readonly<{id:string;connection:string;subject:string;time:number;text:string}>;
+export type RaisedHand=Readonly<{subject:string;endpoint:string;connection:string;time:number;order:number}>;
+export type ReactionEmoji='👍'|'👏'|'❤️'|'😂'|'🎉';
+export type Reaction=Readonly<{connection:string;subject:string;emoji:ReactionEmoji;time:number;expiresAt:number}>;
+export type DailyState=Readonly<{messages:readonly ChatMessage[];hands:readonly RaisedHand[];reactions:readonly Reaction[]}>;
+export const REACTION_EMOJI:readonly ReactionEmoji[]=Object.freeze(['👍','👏','❤️','😂','🎉']);
 export class Call {
+  daily:DailyState=Object.freeze({messages:[],hands:[],reactions:[]});
+  onDaily?: (state:DailyState)=>void;
+  private reactionTimer?:ReturnType<typeof setTimeout>;
+  private updateDaily(patch:Partial<DailyState>){
+    this.daily=Object.freeze({...this.daily,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,Object.freeze(v.map((row:any)=>Object.freeze({...row})))]))});
+    this.onDaily?.(this.daily);
+  }
+  sendChat(text:string):Promise<ChatMessage>{return this.request('sendChat',{text});}
+  setHand(raised:boolean,connection?:string):Promise<readonly RaisedHand[]>{return this.request('setHand',{raised,...connection?{connection}:{}});}
+  react(emoji:ReactionEmoji):Promise<Reaction>{return this.request('react',{emoji});}
+  private receiveReaction(reaction:Reaction){
+    clearTimeout(this.reactionTimer);
+    this.updateDaily({reactions:[...this.daily.reactions.filter(r=>r.connection!==reaction.connection&&r.expiresAt>Date.now()),reaction]});
+    const expire=()=>{const reactions=this.daily.reactions.filter(r=>r.expiresAt>Date.now());this.updateDaily({reactions});if(reactions.length)this.reactionTimer=setTimeout(expire,Math.max(1,Math.min(...reactions.map(r=>r.expiresAt))-Date.now()));};
+    this.reactionTimer=setTimeout(expire,Math.max(1,Math.min(...this.daily.reactions.map(r=>r.expiresAt))-Date.now()));
+  }
   constructor(private readonly options: {
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
@@ -588,6 +610,7 @@ export class Call {
         "invalid_state",
         "Leave before connecting again",
       );
+    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[]});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(!this.recovering)this.authorityRoute=undefined;
     this.signalingUrl = url;
@@ -625,6 +648,10 @@ export class Call {
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
         this.queuePublication(m.data);
+      } else if (m.event === "chat") {
+        if(!this.daily.messages.some(row=>row.id===m.data.id))this.updateDaily({messages:[...this.daily.messages,m.data].slice(-100)});
+      } else if (m.event === "hands") {this.updateDaily({hands:m.data});
+      } else if (m.event === "reaction") {this.receiveReaction(m.data);
       } else if (m.event === "sharedStage") {
         this.applySharedStage(m.data);
       } else if (m.event === "rosterDelta") {
@@ -763,6 +790,7 @@ export class Call {
         }
       }
       check();
+      this.updateDaily({...joined.daily,reactions:[]});
       if(options.session !== undefined && (joined.session!==options.session || joined.incarnation!==options.incarnation))
         throw new AuthorizationError('scope_mismatch','Gateway selected a different session incarnation');
       if(joined.session)this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:joined.session,incarnation:joined.incarnation});
@@ -1123,7 +1151,7 @@ export class Call {
       this.publications.set(source, producer);if(this.retained.get(source)===track)this.retained.delete(source);this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
-        void this.unpublish(source).catch((e) => this.onError?.(e));
+        void (source==='screen'?this.unpublish(source):this.replaceInput(source,'')).catch((e) => this.onError?.(e));
       });
       return track;
     } catch (e) {
@@ -1145,8 +1173,8 @@ export class Call {
     this.sourceIntents.set(source,intent);
     const current=()=>generation===this.generation && this.state==='joined' && this.publications.get(source)===producer && this.sourceIntents.get(source)===intent;
     const stream=await navigator.mediaDevices.getUserMedia({
-      audio:source==='mic'?{deviceId:{exact:deviceId}}:false,
-      video:source==='camera'?{deviceId:{exact:deviceId},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}:false,
+      audio:source==='mic'?(deviceId?{deviceId:{exact:deviceId}}:true):false,
+      video:source==='camera'?{...(deviceId?{deviceId:{exact:deviceId}}:{}),width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}:false,
     });
     const track=stream.getTracks().find(t=>t.kind===(source==='mic'?'audio':'video'));
     const previous=this.sourceTails.get(source)??Promise.resolve();
@@ -1336,6 +1364,7 @@ export class Call {
     }
   }
   private dispose(reason?: Error) {
+    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[]});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();

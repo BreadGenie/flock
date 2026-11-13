@@ -1,3 +1,4 @@
+import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
 import {ExecutionPool,type ExecutionShard} from './execution.js';
 import {AudioSelection} from "./selection.js";
@@ -36,7 +37,7 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type Room = { daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
@@ -108,6 +109,8 @@ export async function start(
     if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
     ws.send(encoded);
   };
+  const dailyEligible=(p:Peer)=>p.ws.readyState===WebSocket.OPEN && p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
+  const dailyBroadcast=(room:Room,event:string,data:unknown)=>{for(const p of room.peers)if(dailyEligible(p))send(p.ws,{event,data});};
   const notifyParticipants = (room:Room, p:Peer, removed=false) => {
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject},removed);
     const sendEncoded=(encoded:string)=>{
@@ -226,8 +229,9 @@ export async function start(
       }
     }
   }
-  function cleanup(peer: Peer, room: Room, preserve = false) {
+  function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false) {
     if (!room.peers.delete(peer)) return;
+    if(!preserve && !preserveHands && room.daily.forget(peer.grant))dailyBroadcast(room,'hands',room.daily.snapshot().hands);
     peer.releaseHome();
     room.audio.forget(peer.grant.connection);room.audioSlots.delete(peer.grant.connection);
     for(const id of peer.producers.keys()){room.audio.remove(id);room.publisherDemand.remove(id);room.videos.delete(id);}
@@ -471,7 +475,7 @@ export async function start(
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
   const createRoom=(project:string,session:string):Room=>{
-    const fresh:Room={pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -622,6 +626,8 @@ export async function start(
                   producers: new Map(),
                   consumers: new Map(),
                 };
+                room.daily.attach(g);
+                dailyBroadcast(room,'hands',room.daily.snapshot().hands);
                 room.peers.add(peer);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                 notifyParticipants(room,peer);
                 readRoster=rosterReader(room.roster,g.connection);
@@ -634,7 +640,7 @@ export async function start(
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
                 result = {
-                  session:g.session,incarnation:g.incarnation,
+                  daily:room.daily.snapshot(),session:g.session,incarnation:g.incarnation,
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
@@ -693,6 +699,18 @@ export async function start(
                 if (!peer!.grant.actions.includes(action)) throw new AuthError("action_denied",action);
               };
               switch (m.method) {
+                case "dailySnapshot":
+                  if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
+                  result=room.daily.snapshot();break;
+                case "setHand":
+                  if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
+                  result=room.daily.hand(peer.grant,b);dailyBroadcast(room,'hands',result);break;
+                case "react":
+                  if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
+                  result=room.daily.reaction(peer.grant,b);dailyBroadcast(room,'reaction',result);break;
+                case "sendChat":
+                  if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
+                  result=room.daily.chat(peer.grant,b);dailyBroadcast(room,'chat',result);break;
                 case "rosterSnapshot": result=readRoster!(b);break;
                 case "rosterDeltas": result=room.roster.deltas(b.cursor,Math.max(1,Math.min(64,Number.isSafeInteger(b.limit)?b.limit:64)));break;
                 case "renew": {
@@ -990,7 +1008,7 @@ export async function start(
     ws.on("close", () => {
       clearTimeout(authDeadline);
       ownCleanup(queue.finally(() => {
-        if (peer && room) cleanup(peer, room);
+        if (peer && room) cleanup(peer, room, false, true);
       }));
     });
     ws.on("error", () => {});
