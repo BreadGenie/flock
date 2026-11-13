@@ -30,3 +30,5 @@ artifacts/*.tgz
 
 !docs/batch-6b-artifacts/*.log
 !docs/batch-6b-artifacts/**/*.log
+
+!docs/sdk-platform-hooks-artifacts/*.log
