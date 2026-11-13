@@ -37,5 +37,11 @@ try{
   for(const frames of proof.videoFrames)expect(frames).toBeGreaterThan(5);for(const rms of proof.audioRms)expect(rms).toBeGreaterThan(.005);
   console.log('PILOT_LOBBY_MEDIA',index,JSON.stringify(proof));
  }
+ const denied=await (await browser.newContext({permissions:['microphone','camera']})).newPage();pages.push(denied);
+ await denied.goto(accounts.url);await denied.getByLabel('Guest display name').fill('Denied visitor');await denied.getByRole('button',{name:'Join',exact:true}).click();
+ await expect(pages[0].getByRole('region',{name:'Waiting room'})).toContainText('Denied visitor',{timeout:15000});
+ await pages[0].getByRole('region',{name:'Waiting room'}).getByRole('button',{name:'Deny',exact:true}).click();
+ await expect(denied.getByRole('alert').filter({hasText:'Your request to join was denied.'})).toBeVisible({timeout:10000});
+ console.log('PILOT_DENIAL_MESSAGE_PASS');
  console.log('PILOT_GUEST_LOBBY_PASS');
 }catch(error){for(const p of pages)console.log('PILOT_VISIBLE_ERROR',await p.locator('[role=alert]').allTextContents());throw error;}finally{for(const p of pages)await p.getByRole('button',{name:'Leave',exact:true}).click({timeout:1000}).catch(()=>{});await browser.close();}
