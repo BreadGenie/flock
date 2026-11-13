@@ -44,8 +44,8 @@ try{
  for(const p of pages)await expect(p.getByLabel('Reaction',{exact:true})).toContainText('👍');
  await pages[0].getByRole('button',{name:'Devices',exact:true}).click();
  const camera=pages[0].getByLabel('Camera',{exact:true});
- const id=await camera.locator('option').last().getAttribute('value');
- await camera.selectOption(id!);
+ await camera.click();
+ await pages[0].getByRole('option',{name:'Default',exact:true}).click();
  for(let i=0;i<pages.length;i++)console.log('DAILY_PILOT_MEDIA',i,JSON.stringify(await checkMovingVideo(pages[i])));
  console.log('DAILY_PILOT_FEATURES_PASS');
  for(const page of pages){await page.getByRole('button',{name:'Leave',exact:true}).click();await expect(page.getByRole('button',{name:'Join',exact:true})).toBeEnabled({timeout:15000});}
