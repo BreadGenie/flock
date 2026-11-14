@@ -103,13 +103,19 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    // Union the two native transports before checkpointing. This is the same
    // Participant Connection interval union used by control, with no new time.
    const checkpoints=samples.filter(s=>s.leg_type!=='duration');
+   const connectionWindows=new Map<string,number>();
    const intervals=samples.filter(s=>s.leg_type==='duration').sort((a,b)=>Date.parse(String(a.window_start))-Date.parse(String(b.window_start)));
    for(const sample of intervals){
     const source='connection-'+sample.connection+'-duration-'+String(sample.window_end).slice(0,7);
     const prior=durations.get(source)??new ConnectionDuration();durations.set(source,prior);
     const observed=prior.observe(Date.parse(String(sample.window_start)+'Z'),Date.parse(String(sample.window_end)+'Z'));
     if(!observed)continue;
-    checkpoints.push({...sample,source_id:source,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)});
+    const checkpoint={...sample,source_id:source,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)};
+    const index=connectionWindows.get(source),previous=index===undefined?undefined:checkpoints[index];
+    // One connection observation per sampling pass. Only contiguous union
+    // intervals combine; an unobserved gap remains a separate checkpoint.
+    if(previous&&previous.window_end===checkpoint.window_start)checkpoints[index!]={...checkpoint,window_start:previous.window_start};
+    else{connectionWindows.set(source,checkpoints.length);checkpoints.push(checkpoint);}
    }
    for(const [connection,until] of promptUntil)if(until<Date.now())promptUntil.delete(connection);
    spool.observeMany(checkpoints,closing||force,new Set(promptUntil.keys()));
