@@ -73,6 +73,11 @@
       "label": "Periods",
       "fieldtype": "Small Text",
       "reqd": 1
+    },
+    {
+      "fieldname": "recovery_evidence",
+      "label": "Recovery Evidence",
+      "fieldtype": "Long Text"
     }
   ],
   "permissions": [],
