@@ -44,3 +44,11 @@ and qualification limits are recorded in batch-c-evidence.md.
 Connection duration accumulators survive temporary zero-transport periods. A
 replacement transport must continue the same cumulative high water when it uses
 the same connection/month/boot source identity. Full restart uses a fresh boot.
+
+
+Dense overlapping native transports may contribute two distinct interval-union
+endpoints per 500-ms tick. A duration window therefore also flushes upon reaching
+32 observation points, before the ordinary nine-second target if necessary. This
+preserves every endpoint and exact millisecond totals without relaxing control's
+32-point, one-second-gap or ten-second-window bounds. The benchmark includes both
+endpoints and conservatively models duration generation every 7.5 seconds.

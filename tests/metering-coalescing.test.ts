@@ -54,3 +54,26 @@ test('media activation keeps billable byte progression visible promptly after id
   assert.equal(rows.at(-1).cumulative,'50000','startup setup must not spend the fast-checkpoint budget before any billable bytes');
  }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('overlapping native transport observations stay within control liveness bounds without losing duration',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/dense-duration-')),spool=new Spool(join(dir,'spool.sqlite'));
+ const union=new ConnectionDuration(),rows:any[]=[];
+ const utc=(ms:number)=>new Date(Date.UTC(2026,10,14)+ms).toISOString().replace('T',' ').slice(0,-1);
+ try{
+  for(let tick=1;tick<=40;tick++)for(const offset of [0,1]){
+   const interval=union.observe((tick-1)*500+offset,tick*500+offset);
+   if(interval)spool.observeMany([{project:'p',connection:'c',source_id:'duration',boot_id:'b',execution_generation:'g',leg_type:'duration',cumulative:interval.cumulative,window_start:utc(interval.start),window_end:utc(interval.end)}]);
+  }
+  spool.finish('duration');
+  await spool.flushBatch(async checkpoints=>{rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
+  const measured=rows.filter(r=>r.leg_type==='duration'&&!r.waived);
+  for(const row of measured){
+   const points=row.observations??[row.window_start,row.window_end];
+   assert.ok(points.length<=32,`${points.length} observation points exceed control's bound`);
+   for(let i=1;i<points.length;i++)assert.ok(Date.parse(points[i])-Date.parse(points[i-1])>0&&Date.parse(points[i])-Date.parse(points[i-1])<=1000);
+  }
+  assert.equal(measured.reduce((sum,r)=>sum+Date.parse(r.window_end)-Date.parse(r.window_start),0),20001);
+  assert.equal(measured.at(-1).cumulative,'20001');
+  assert.equal(spool.health().pending,0);
+ }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
+});

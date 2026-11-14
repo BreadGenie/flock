@@ -47,7 +47,11 @@ try{
    if(leg==='duration'&&t===1)continue;
    const source=b.connection+'-t'+t+'-'+leg;sources.add(source);
    const utc=ms=>new Date(ms).toISOString().replace('T',' ').slice(0,-1);
-   rows.push({...b,source_id:source,boot_id:boot,leg_type:leg,cumulative:String(leg==='duration'?observed:leg==='direct'&&relay?0:tick*100),window_start:utc(leg==='duration'?previous:start),window_end:utc(now)});
+   if(leg==='duration'){
+    // Two overlapping native transports contribute separate union endpoints.
+    rows.push({...b,source_id:source,boot_id:boot,leg_type:leg,cumulative:String(observed-1),window_start:utc(previous),window_end:utc(now-1)});
+    rows.push({...b,source_id:source,boot_id:boot,leg_type:leg,cumulative:String(observed),window_start:utc(now-1),window_end:utc(now)});
+   }else rows.push({...b,source_id:source,boot_id:boot,leg_type:leg,cumulative:String(leg==='direct'&&relay?0:tick*100),window_start:utc(start),window_end:utc(now)});
   }
   spool.observeMany(rows,false,new Set(tick<=10?fixture.connections.map(b=>b.connection):[]));previous=now;
  }
@@ -56,7 +60,7 @@ try{
  const records=spool.health().pending;let calls=0;const timings=[];
  const send=checkpoints=>{calls++;return store.call('usage-checkpoints',{checkpoints},t=>timings.push(t));};
  const began=performance.now();await spool.flushBatch(send,Number(process.env.METER_BENCH_BATCH??128));const seconds=(performance.now()-began)/1000;
- const deliveryCalls=calls,participants=rooms*perRoom,generationRate=participants*((relay?4:2)/4+1/9),deliveryRate=records/seconds;
+ const deliveryCalls=calls,participants=rooms*perRoom,generationRate=participants*((relay?4:2)/4+1/7.5),deliveryRate=records/seconds;
  await spool.flushBatch(send,Number(process.env.METER_BENCH_BATCH??128));
  let direct=0n,turn=0n,duration=0n;
  for(const session of fixture.sessions){const view=await store.call('usage-evidence',{project:fixture.project,session});direct+=BigInt(view.direct);turn+=BigInt(view.turn);duration+=BigInt(view.connected_milliseconds);}
