@@ -868,17 +868,16 @@ export class Call {
     }
   }
   private request(method: string, data: unknown = {},timeoutMs=10000): Promise<any> {
-    if (this.socket?.readyState !== WebSocket.OPEN)
-      return Promise.reject(
-        new JetbridgeError("not_connected", "Connect first"),
-      );
+    if (this.socket?.readyState !== WebSocket.OPEN){
+      const error=new JetbridgeError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
+    }
     const id = ++this.sequence;
     return this.measureHealthPhase(String(id),`signal:${method}`,()=>new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new JetbridgeError("request_timeout", `${method} timed out`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject:(error:Error)=>{this.rememberReportError(error);reject(error);}, timer });
       this.socket!.send(JSON.stringify({ id, method, data }));
     }));
   }
@@ -1418,11 +1417,12 @@ export class Call {
   private reportMedia:{at:number;kind:string;values:Record<string,number>}[]=[];
   private reportStates:{at:number;state:State}[]=[];
   private reportErrors:{at:number;code:string}[]=[];
-  private reportError(error:Error){
+  private rememberReportError(error:Error){
     const candidate=(error as Error & {code?:string}).code;
-    const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','processor_failed','media_recovery_exhausted'].includes(candidate))?candidate:'other';
-    this.reportErrors.push({at:Date.now(),code});this.reportErrors=this.reportErrors.slice(-32);this.onError?.(error);
+    const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','processor_failed','media_recovery_exhausted','not_connected','request_timeout','invalid_poll','invalid_option','poll_closed','rate_limited'].includes(candidate))?candidate:'other';
+    this.reportErrors.push({at:Date.now(),code});this.reportErrors=this.reportErrors.slice(-32);
   }
+  private reportError(error:Error){this.rememberReportError(error);this.onError?.(error);}
   /** Explicit local export. Only enumerated states and numeric stats leave the SDK.
    * Never uploads, and never includes raw diagnostics, identities or device IDs. */
   async createProblemReport():Promise<string>{
