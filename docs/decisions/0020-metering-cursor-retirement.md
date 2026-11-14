@@ -58,6 +58,22 @@ sweep so terminal acknowledged sources can free capacity. Restart markers for
 those deferred sources remain in custody. Direct new-source append still refuses
 the full budget, and readiness remains false until capacity is freed.
 
+TURN allocation sources also need a producer terminal event: a quiet source must
+not stay active for the gateway lifetime. The expiry is captured from the native
+log's authenticated username and never extended by connection grant renewal.
+Patch 0001 clamps both allocation and cached-key refresh lifetimes to that fixed
+username timestamp, and refuses client output after it. Patch 0002 assigns its
+random generation once per native session and logs the same session username.
+The gateway clips observations to the earlier native/connection deadline, flushes
+a final known same-period counter, then calls ordinary finish after expiry even
+without another log. Month-ambiguous deltas remain waived. Only after durable
+staging/tail custody does it remove the live relay registry entry; acknowledgement
+and all ordinary retirement guards still apply. Expired initial log records cannot
+rebind, and an unexpected reused identity still fails the durable fence.
+
+Duration expiry retains its credential handle for direct lookup; sampler work
+must not scan the lifetime binding history for every live duration source.
+
 A lost response leaves the cursor intact. A changed sequence or newly staged
 observation while control responds prevents deletion. A crash before the FULL
 commit leaves the cursor; a crash after it leaves the identity fence. SQLite

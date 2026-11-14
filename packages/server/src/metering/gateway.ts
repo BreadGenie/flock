@@ -12,21 +12,21 @@ type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;epoch:number;start
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
 // Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
-export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
+export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string,options:{turnLog?:string}={}) {
  const dir=process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data');
  const maxCursors=Number(process.env.JETBRIDGE_METERING_MAX_CURSORS??100000);
  if(!Number.isSafeInteger(maxCursors)||maxCursors<1||maxCursors>10000000)throw Error('Invalid JETBRIDGE_METERING_MAX_CURSORS');
  const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`),100000,{maxCursors});
  try{spool.recover();}catch(error){spool.close();throw error;}
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
- const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
- const durations=new Map<string,ConnectionDuration>();
+ const relay=new Map<string,{b:Binding;generation:string;expires:number;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
+ const durations=new Map<string,{counter:ConnectionDuration;jti:string}>();
  const promptUntil=new Map<string,number>();
  let closing=false;
  let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
  const send=(checkpoints:any[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined; let offset=0,inode=0,partial='';
- const log=resolve(repoRoot,'.dev/turn.log');
+ const log=options.turnLog??resolve(repoRoot,'.dev/turn.log');
  const config=readFileSync(resolve(repoRoot,'.dev/turnserver.conf'),'utf8');
  const minPort=Number(config.match(/^min-port=(\d+)/m)?.[1]??50200);
  const maxPort=Number(config.match(/^max-port=(\d+)/m)?.[1]??50400);
@@ -45,11 +45,14 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     if(!b)continue; // credential labels never select project/session scope
     const key=m[1]+':'+m[2];
     const old=relay.get(key);
+    const expires=Number(m[3].match(/^([0-9]+):/)?.[1]);
+    if(!Number.isSafeInteger(expires)||expires<=0)continue;
+    if(old&&(old.expires!==expires||old.b.jti!==b.jti||old.b.connection!==b.connection||old.b.project!==b.project||old.b.execution_generation!==b.execution_generation))continue;
     const ownsTuple=[...tracked.values()].some(r=>r.b.connection===b.connection && r.t.dtlsState==='connected' && r.t.iceSelectedTuple && `${r.t.iceSelectedTuple.remoteIp}:${r.t.iceSelectedTuple.remotePort}`===m[4]);
-    if(!old && !ownsTuple)continue; // pre-establishment and speculative allocations excluded
+    if(!old && (!ownsTuple || Math.min(expires,b.exp)*1000<=Date.now()))continue; // pre-establishment and speculative allocations excluded
     const raw=BigInt(m[5]);
     if(old && raw<old.raw)continue; // conflicting/reset native observation is never charged
-    relay.set(key,{b,generation:m[1],raw,total:old?old.total+raw-old.raw:0n,start:old?.start??utc(),period:old?.period??utc().slice(0,7),dirty:true});
+    relay.set(key,{b,generation:m[1],expires,raw,total:old?old.total+raw-old.raw:0n,start:old?.start??utc(),period:old?.period??utc().slice(0,7),dirty:true});
    }
   } catch(e:any) {if(e.code!=='ENOENT')throw e;}
  }
@@ -62,9 +65,22 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
   try {
    if(force)spool.checkpoint();
    logs();
-   const samples:Record<string,unknown>[]=[],sampledRelays=new Set<string>();
+   const samples:Record<string,unknown>[]=[],sampledRelays=new Set<string>(),finishingRelays=new Set<string>();
    const end=utc();
    for(const [id,r] of relay) {
+    // The native allocation's authenticated username deadline is immutable;
+    // extending the connection grant does not extend this old allocation.
+    const relayEnd=new Date(Math.min(Date.now(),r.expires*1000,r.b.exp*1000)).toISOString().replace('T',' ').slice(0,-1);
+    if(r.expires*1000<=Date.now()){
+     finishingRelays.add(id);
+     // A delayed final log can still prove a same-period prefix. An ambiguous
+     // month-crossing delta remains waived, as on ordinary month rotation.
+     if(r.dirty && relayEnd>=r.start && relayEnd.slice(0,7)===r.period){
+      samples.push({...r.b,source_id:'allocation-'+id+'-'+r.period,boot_id:r.generation,leg_type:'turn',cumulative:r.total.toString(),window_start:r.start,window_end:relayEnd});
+      sampledRelays.add(id);
+     }
+     continue;
+    }
     if(!r.dirty)continue;
     // No authorized interval exists when an attachment first appears after expiry.
     // Do not invent an earlier start or move expiry to manufacture billable time.
@@ -72,7 +88,8 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     if(r.period!==end.slice(0,7)){
      spool.finish('allocation-'+id+'-'+r.period);r.total=0n;r.start=end;r.period=end.slice(0,7);
     }
-    samples.push({...r.b,source_id:'allocation-'+id+'-'+r.period,boot_id:r.generation,leg_type:'turn',cumulative:r.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
+    if(relayEnd<r.start)continue;
+    samples.push({...r.b,source_id:'allocation-'+id+'-'+r.period,boot_id:r.generation,leg_type:'turn',cumulative:r.total.toString(),window_start:r.start,window_end:relayEnd});
     sampledRelays.add(id);
    }
    for(const [id,r] of tracked) {
@@ -80,7 +97,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
      spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);
      const source='connection-'+r.b.connection+'-duration-'+r.period;
      if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){
-      spool.finish(source);durations.get(source)?.rotateGeneration();
+      spool.finish(source);durations.get(source)?.counter.rotateGeneration();
      }
      continue;
     }
@@ -116,7 +133,8 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    const intervals=samples.filter(s=>s.leg_type==='duration').sort((a,b)=>Date.parse(String(a.window_start))-Date.parse(String(b.window_start)));
    for(const sample of intervals){
     const source='connection-'+sample.connection+'-duration-'+String(sample.window_end).slice(0,7);
-    const prior=durations.get(source)??new ConnectionDuration();durations.set(source,prior);
+    const entry=durations.get(source)??{counter:new ConnectionDuration(),jti:String(sample.jti)};durations.set(source,entry);
+    const prior=entry.counter;
     const observed=prior.observe(Date.parse(String(sample.window_start)+'Z'),Date.parse(String(sample.window_end)+'Z'));
     if(!observed)continue;
     const checkpoint={...sample,source_id:source,boot_id:prior.boot,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)};
@@ -126,13 +144,18 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     if(previous&&previous.window_end===checkpoint.window_start)checkpoints[index!]={...checkpoint,window_start:previous.window_start};
     else{connectionWindows.set(source,checkpoints.length);checkpoints.push(checkpoint);}
    }
-   for(const source of durations.keys()){
-    const binding=[...bindings.values()].find(b=>source==='connection-'+b.connection+'-duration-'+end.slice(0,7));
-    if(!binding || (binding.exp*1000<Date.now() && ![...tracked.values()].some(r=>r.b.connection===binding.connection))){spool.finish(source);durations.delete(source);}
+   for(const [source,entry] of durations){
+    const binding=bindings.get(entry.jti);
+    if(!source.endsWith('-duration-'+end.slice(0,7)) || !binding || (binding.exp*1000<Date.now() && ![...tracked.values()].some(r=>r.b.connection===binding.connection))){spool.finish(source);durations.delete(source);}
    }
    for(const [connection,until] of promptUntil)if(until<Date.now())promptUntil.delete(connection);
    spool.observeMany(checkpoints,closing||force,new Set(promptUntil.keys()));
    for(const id of sampledRelays)relay.get(id)!.dirty=false;
+   for(const id of finishingRelays){
+    const r=relay.get(id)!;
+    spool.finish('allocation-'+id+'-'+r.period);
+    relay.delete(id);
+   }
 
   } catch(e) {console.error('Metering pending:',(e as Error).message);}
 
