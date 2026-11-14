@@ -91,3 +91,21 @@ for(const boundary of ['receipt','commit'])test(`SIGKILL at retirement ${boundar
  if(boundary==='receipt'){assert.equal(spool.health().cursors.used,1);await spool.retire(approve);}
  assert.equal(spool.health().cursors.used,0);assert.throws(()=>spool.append(sample),/metering_source_retired/);
 });
+
+import {ConnectionDuration} from '../packages/server/src/metering/duration.js';
+test('resumed duration keeps its cumulative counter but uses a fresh identity after a terminal tail',async t=>{
+ const {spool}=fixture(t);const counter=new ConnectionDuration();
+ const boot=()=>counter.boot;
+ const first=counter.observe(0,500)!;const oldBoot=boot();
+ spool.append({...sample,leg_type:'duration',boot_id:oldBoot,cumulative:first.cumulative});spool.finish('s');await spool.flushBatch(accepted);await spool.retire(approve);
+ counter.rotateGeneration();
+ assert.notEqual(boot(),oldBoot,'resumption must not reuse the closed identity');
+ const next=counter.observe(5000,5500)!;assert.equal(next.cumulative,'1000');
+ assert.equal(spool.append({...sample,leg_type:'duration',boot_id:boot(),cumulative:next.cumulative}).sequence,'1');
+ assert.throws(()=>spool.append({...sample,leg_type:'duration',boot_id:oldBoot}),/metering_source_retired/);
+});
+test('an acknowledged terminal with only a null staging entry cannot retire until finish removes that entry',async t=>{
+ const {spool}=fixture(t);spool.observeMany([{...sample,waived:true,reason:'unprovable_close_tail'}]);await spool.flushBatch(accepted);
+ await spool.retire(async()=>{assert.fail('null staging entry still owns this identity');});assert.equal(spool.health().cursors.used,1);
+ spool.finish('s');await spool.retire(approve);assert.equal(spool.health().cursors.used,0);
+});

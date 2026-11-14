@@ -33,11 +33,17 @@ the proof that an old identity cannot emit again from sequence 1 locally. It is
 never reclaimed merely because a process restarted. No assumption about random
 collision probability substitutes for that fence.
 
-Connection duration uses connection/month/boot and explicitly *can* recur after
-the last transport closes. Its accumulator was already retained by 0018. The
-gateway now also retains its active spool identity through that gap, finishing it
-only at month rotation, expiry with no remaining tracked transport, or gateway
-shutdown/recovery. Reconnection therefore continues cumulative and sequence state.
+Connection duration's connection/month source can recur after the last transport
+closes. Its accumulator remains retained by 0018, but its boot identity now belongs
+to one contiguous transport-presence span. On the last transport close the gateway
+finishes that source and rotates the accumulator's boot UUID. Resumption retains
+the cumulative counter and chronological union but emits under the fresh boot;
+control's connection-wide union still excludes overlaps and the unobserved gap.
+Month rotation removes the old accumulator. Expiry without a tracked transport
+also releases it. This permits prompt close-tail delivery, retirement and fixture
+cleanup without reopening a terminal identity. Keeping the source active until
+expiry was rejected after the Central cleanup gate failed 10/10 versus main's
+10/10 passes at its unchanged 30-second deadline.
 
 Control retains its independent immutable Operation/Usage Sequence/ledger high
 water. Exact retries return their saved response without new usage; changed

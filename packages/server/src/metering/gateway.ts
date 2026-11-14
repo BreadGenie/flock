@@ -76,8 +76,14 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     sampledRelays.add(id);
    }
    for(const [id,r] of tracked) {
-    // A connection duration can resume under the same identity until expiry.
-    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
+    if(r.t.closed){
+     spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);
+     const source='connection-'+r.b.connection+'-duration-'+r.period;
+     if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){
+      spool.finish(source);durations.get(source)?.rotateGeneration();
+     }
+     continue;
+    }
     if(r.period!==end.slice(0,7)){
      const source='connection-'+r.b.connection+'-duration-'+r.period;spool.finish(source);durations.delete(source);
      spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);r.connectedAt=undefined;r.milliseconds=0n;r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
@@ -113,7 +119,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     const prior=durations.get(source)??new ConnectionDuration();durations.set(source,prior);
     const observed=prior.observe(Date.parse(String(sample.window_start)+'Z'),Date.parse(String(sample.window_end)+'Z'));
     if(!observed)continue;
-    const checkpoint={...sample,source_id:source,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)};
+    const checkpoint={...sample,source_id:source,boot_id:prior.boot,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)};
     const index=connectionWindows.get(source),previous=index===undefined?undefined:checkpoints[index];
     // One connection observation per sampling pass. Only contiguous union
     // intervals combine; an unobserved gap remains a separate checkpoint.

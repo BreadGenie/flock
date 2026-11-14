@@ -132,3 +132,15 @@ def test_batch_terminal_guard_preserves_the_committed_prefix():
     assert len(result['results'])==2
     assert result['error']==dict(code='source_closed')
     assert ledger.retirement(dict(sources=[dict(identity=__import__('json').dumps([b[k] for k in ('project','source_id','boot_id','execution_generation','leg_type')],separators=(',',':')),sequence='2')]))['retired']
+
+def test_resumed_duration_with_fresh_boot_keeps_exact_union_without_charging_the_gap():
+    from datetime import timedelta
+    b=sample();base=datetime.now().replace(microsecond=0)-timedelta(seconds=10)
+    b.update(leg_type='duration',cumulative='500',window_start=str(base),window_end=str(base+timedelta(milliseconds=500)))
+    assert ledger.accept(b)['quantity']=='500'
+    ledger.accept({**b,'sequence':'2','waived':True,'reason':'unprovable_close_tail'})
+    resumed={**b,'boot_id':'resumed-span','cumulative':'1000','window_start':str(base+timedelta(seconds=5)),'window_end':str(base+timedelta(milliseconds=5500))}
+    assert ledger.accept(resumed)['quantity']=='500'
+    with pytest.raises(ControlError,match='source_closed'):ledger.accept({**resumed,'boot_id':b['boot_id'],'sequence':'3'})
+    session=frappe.db.get_value('Connection Intent',b['connection'],'session')
+    assert ledger.evidence(dict(project=b['project'],session=session))['connected_milliseconds']=='1000'

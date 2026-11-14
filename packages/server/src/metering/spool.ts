@@ -42,10 +42,10 @@ export class Spool {
  }
  append(sample:Record<string,unknown>) {
   const identity=JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);
-  this.assertUnretired(identity);
   const ownTransaction=!this.batching;
   if(ownTransaction)this.db.exec('BEGIN IMMEDIATE');
   try {
+   this.assertUnretired(identity);
    const prior=this.db.prepare('SELECT sequence FROM cursors WHERE identity=?').get(identity) as any;
    // Only control-confirmed terminal sources can leave this finite budget.
    if(!prior && (this.db.prepare('SELECT COUNT(*) AS n FROM cursors').get() as any).n >= (this.limits.maxCursors??100000)) throw Error('metering_cursor_full');
