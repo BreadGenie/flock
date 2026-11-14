@@ -52,7 +52,14 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
    expect(await p.evaluate(async()=>{
     const s=(window as any).jetbridge,old=s.getSnapshot().localTracks.mic;
     const gum=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices),releases:(()=>void)[]=[];
-    navigator.mediaDevices.getUserMedia=async c=>{const stream=await gum(c);await new Promise<void>(r=>releases.push(r));return stream;};
+    let requested=0,secondReady!:()=>void;const secondCaptured=new Promise<void>(r=>secondReady=r);
+    navigator.mediaDevices.getUserMedia=async c=>{
+     // Index gates by request, since native captures may complete out of order.
+     const request=requested++,held=new Promise<void>(r=>releases[request]=r),stream=await gum(c);
+     // Exercise second-capture-first completion deterministically in both browsers.
+     if(request===0)await secondCaptured;else secondReady();
+     await held;return stream;
+    };
     const first=s.selectDevice('mic',old.getSettings().deviceId).then(()=>false,()=>true);
     const second=s.selectDevice('mic',old.getSettings().deviceId);
     while(releases.length<2)await new Promise(r=>setTimeout(r,10));
