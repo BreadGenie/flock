@@ -77,14 +77,20 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   for(const [receiver,p] of pages.entries()){
    const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
    const stats=()=>sampleInbound(p);
-   await expect.poll(async()=>{const s=await stats();return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:15000}).toBe(videoCount);
-   let before=await stats(),after=before;
+   // Unsettled observation is unknown, not a failed progression window. Keep
+   // the existing setup/stability deadlines; never retry a stable flat window.
+   const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
+   let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
+   await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:15000}).toBe(videoCount);
+   let before=initial!,after=before,hasBefore=true;
    const deadline=Date.now()+10000;
    for(;;){
-    await p.waitForTimeout(1000);after=await stats();
-    if(after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch)))break;
+    await p.waitForTimeout(1000);const candidate=await observed();
     if(Date.now()>deadline)throw Error('No stable receive epoch for measurement');
-    before=after;
+    if(!candidate){hasBefore=false;continue;}
+    after=candidate;
+    if(hasBefore&&after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch)))break;
+    before=after;hasBefore=true;
    }
    const video=after.filter((r:any)=>r.kind==='video'&&before.some((b:any)=>b.producerId===r.producerId&&r.framesDecoded>b.framesDecoded));
    const audio=after.filter((r:any)=>r.kind==='audio'&&before.some((b:any)=>b.producerId===r.producerId&&r.totalAudioEnergy>b.totalAudioEnergy));
