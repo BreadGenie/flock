@@ -33,6 +33,10 @@ def test_node_cleanup_proves_credential_and_preserves_pending_and_live(tmp_path)
         assert cleanup(directory,tmp_path,set())=='removed'
         assert not directory.exists()
         assert all(not frappe.db.exists('Project',p['id']) for p in projects)
+        # A bootstrap crash can leave files before either Project exists.
+        directory.mkdir();(directory/'credentials.json').write_text(json.dumps(dict(projects=projects)))
+        (directory/'owner.pid').write_text('2147483647')
+        assert cleanup(directory,tmp_path,set())=='removed'
         with pytest.raises(ValueError):cleanup(tmp_path/'alpha',tmp_path,set())
     finally:
         frappe.db.rollback();frappe.destroy()

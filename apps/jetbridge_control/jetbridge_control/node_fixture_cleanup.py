@@ -29,12 +29,22 @@ def cleanup(directory, root, live_paths, parent=False):
     if len(projects)!=2 or any(not re.fullmatch(r'nt-[a-zA-Z0-9_-]+-'+directory.name+r'-[ab]',p['id']) for p in projects):
         raise ValueError('not_a_node_fixture')
     if pending_projects(directory):return 'pending'
+    tables=[r[0] for r in frappe.db.sql("select table_name from information_schema.columns where table_schema=database() and column_name='project'")]
+    existing=[]
     for p in projects:
-        project=p['id'];lock(project)
+        project=p['id']
+        if not frappe.db.exists('Project',project):
+            # Bootstrap may have died before Project creation. Only remove its
+            # files if there are no orphaned project rows in any owned table.
+            for table in tables:
+                quoted='`'+table.replace('`','``')+'`'
+                if frappe.db.sql(f'SELECT 1 FROM {quoted} WHERE project=%s LIMIT 1',project):return 'orphan_rows'
+            continue
+        lock(project);existing.append(project)
         if frappe.db.exists('Site Project',dict(project=project)):return 'bound'
         credentials=frappe.get_all('Backend Credential',filters=dict(project=project),pluck='name')
         if credentials and credentials!=[hashlib.sha256(p['secret'].encode()).hexdigest()]:return 'credential_mismatch'
-    for p in projects:delete_project_rows(p['id'])
+    for project in existing:delete_project_rows(project,tables)
     frappe.db.commit()
     shutil.rmtree(directory)
     return 'removed'
