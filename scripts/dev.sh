@@ -17,8 +17,8 @@ if [[ "${1:-status}" == start && "${JETBRIDGE_SERVICE:-0}" != 1 ]]; then
   exec "$ROOT/scripts/dev.sh" status
 fi
 mkdir -p .dev
-# Local long-lived qualification keeps source high-water marks across runs.
-# Size this custody budget explicitly; never evict cursor identities.
+# Size the live/unretired source budget explicitly. Retirement requires a
+# committed terminal receipt and leaves a durable identity fence.
 export JETBRIDGE_METERING_MAX_CURSORS="${JETBRIDGE_METERING_MAX_CURSORS:-1000000}"
 export JETBRIDGE_PROFILE="${JETBRIDGE_PROFILE:-loopback}"
 if [[ "${2:-}" == --public ]]; then export JETBRIDGE_PROFILE=public; fi

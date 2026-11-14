@@ -136,8 +136,8 @@ def _prefetch(checkpoints, cache):
         cache[('generation',row.name)]=True; cache[('generation_doc',row.name)]=row
     if gids:
         marks=','.join(['%s']*len(gids))
-        previous=frappe.db.sql(f"""SELECT usage_generation,sequence,cumulative,window_end FROM (
-            SELECT usage_generation,sequence,cumulative,window_end,
+        previous=frappe.db.sql(f"""SELECT usage_generation,sequence,cumulative,window_end,disposition,reason FROM (
+            SELECT usage_generation,sequence,cumulative,window_end,disposition,reason,
              ROW_NUMBER() OVER (PARTITION BY usage_generation ORDER BY CAST(sequence AS UNSIGNED) DESC) AS position
             FROM `tabUsage Ledger Entry` WHERE usage_generation IN ({marks})
            ) AS ranked WHERE position=1""",tuple(gids),as_dict=True)
@@ -196,11 +196,13 @@ def accept(b, cache=None, persist=None, versions=None):
             cache[('generation',gid)]=True
             cache[('generation_doc',gid)]=generation
             cache[('previous',gid)]=[]
-        rows=cached(('previous',gid),lambda:frappe.db.sql("""SELECT sequence,cumulative,window_end FROM `tabUsage Ledger Entry`
+        rows=cached(('previous',gid),lambda:frappe.db.sql("""SELECT sequence,cumulative,window_end,disposition,reason FROM `tabUsage Ledger Entry`
             WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1""", (gid,), as_dict=True))
         previous=rows[0] if rows else None
         quantity=total
         if previous:
+            if previous.disposition=='waived' and previous.reason in ('gateway_restart','unprovable_close_tail'):
+                raise ControlError('source_closed')
             if seq<int(previous.sequence): quantity=0
             elif total<int(previous.cumulative): raise ControlError('counter_reset_requires_generation')
             else:
@@ -237,7 +239,7 @@ def accept(b, cache=None, persist=None, versions=None):
         write('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
         write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='connected_milliseconds' if duration else 'inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
         if not previous or seq>int(previous.sequence):
-            cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end)]
+            cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end,disposition='waived' if waived else 'measured',reason=reason)]
         return dict(accepted=True,entry=identity,quantity=str(quantity),disposition='waived' if waived else 'measured')
     return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply,persist=write,versions=versions)
 
@@ -268,6 +270,7 @@ def revision(b, seal=False):
 
 
 def dispatch(method,b):
+    if method=='usage-retirement': return retirement(b)
     if method=='usage-evidence': return evidence(b)
     if method=='usage-checkpoint': return accept(b)
     if method=='usage-checkpoints': return accept_batch(b)
@@ -338,3 +341,30 @@ def evidence(b):
     watermarks=[dict(generation=k,leg_type=r.leg_type,sequence=r.sequence,cumulative=r.cumulative,window_end=str(r.window_end)) for k,r in latest.items()]
     from jetbridge_control.metering.quarantine import visible
     return dict(quarantine_receipts=visible(b["project"],session=b["session"]),watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
+
+
+def retirement(b):
+    """Read-only fleet confirmation; quarantine retains local sequence custody.
+
+    A terminal ledger row proves committed acceptance even when the gateway has
+    already reclaimed its acknowledged payload. Never infer it from age alone.
+    """
+    sources=b.get('sources')
+    if not isinstance(sources,list) or not 1<=len(sources)<=128:
+        raise ControlError('invalid_request')
+    retired=[]
+    for row in sources:
+        try:
+            identity=json.loads(row['identity'])
+            if not isinstance(identity,list) or len(identity)!=5 or any(not isinstance(v,str) or not 1<=len(v)<=140 for v in identity): raise ValueError()
+            uint(row['sequence'])
+        except (KeyError,TypeError,ValueError):
+            raise ControlError('invalid_request')
+        gid=digest(identity)
+        latest=frappe.db.sql("SELECT sequence,disposition,reason FROM `tabUsage Ledger Entry` WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1",(gid,),as_dict=True)
+        if not latest or latest[0].sequence!=row['sequence'] or latest[0].disposition!='waived' or latest[0].reason not in ('gateway_restart','unprovable_close_tail'): continue
+        # Query immutable receipts by project, then compare the full identity.
+        quarantines=frappe.get_all('Usage Quarantine Receipt',filters=dict(project=identity[0]),fields=['payload'])
+        if any([q.get(k) for k in ('project','source_id','boot_id','execution_generation','leg_type')]==identity for q in (json.loads(r.payload) for r in quarantines)): continue
+        retired.append(row)
+    return dict(retired=retired)

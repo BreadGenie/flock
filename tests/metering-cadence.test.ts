@@ -82,3 +82,54 @@ test('one sampler pass stages one contiguous connection interval across overlapp
   assert.equal(duration[0].source_id.startsWith('connection-c-duration-'),true);
  }finally{await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
+
+import {writeFileSync,appendFileSync,readFileSync} from 'node:fs';
+function relayFixture(t:any,hold=false){
+ t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,10,14)});
+ const dir=mkdtempSync(join(process.cwd(),'.dev/relay-expiry-')),log=join(dir,'turn.log');
+ const saved=process.env.JETBRIDGE_DATA_DIR,savedLimit=process.env.JETBRIDGE_METERING_MAX_CURSORS;
+ process.env.JETBRIDGE_DATA_DIR=dir;process.env.JETBRIDGE_METERING_MAX_CURSORS='3';
+ const expires=Math.floor(Date.now()/1000)+2,port=Number(readFileSync('.dev/turnserver.conf','utf8').match(/^min-port=(\d+)/m)![1]);
+ const line=(n:number)=>`JETBRIDGE_METER generation=0123456789abcdef0123456789abcdef allocation=9001 username=${expires}:p:s:j relay=127.0.0.1:${port} cumulative=${n}\n`;
+ writeFileSync(log,line(100));
+ let release!:()=>void;const held=new Promise<void>(r=>release=r);let first=true;
+ const transport=Object.assign(new EventEmitter(),{id:'relay-expiry',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remoteIp:'127.0.0.1',remotePort:port},getStats:async()=>{if(first){first=false;if(hold)await held;}return [{bytesSent:1000}];}});
+ const rows:any[]=[],high=new Map<string,any>();
+ const identity=(r:any)=>JSON.stringify([r.project,r.source_id,r.boot_id,r.execution_generation,r.leg_type]);
+ const meter=metering({call:async(method,body)=>{
+  if(method==='usage-checkpoints'){for(const r of body.checkpoints){rows.push(r);high.set(identity(r),r);}return {results:body.checkpoints.map(()=>({accepted:true}))};}
+  assert.equal(method,'usage-retirement');return {retired:body.sources.filter((s:any)=>{const r=high.get(s.identity);return r?.sequence===s.sequence&&r.waived&&['unprovable_close_tail','gateway_restart'].includes(r.reason);})};
+ }},'relay-expiry',{turnLog:log});
+ meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:expires});
+ const settle=()=>new Promise<void>(r=>setImmediate(r));
+ const advance=async(ms=500)=>{t.mock.timers.tick(ms);await settle();};
+ const until=async(check:()=>boolean)=>{for(let i=0;i<8&&!check();i++)await advance();assert.ok(check(),'relay terminal custody did not drain');};
+ return {meter,rows,expires,release,advance,until,settle,write:(n:number)=>appendFileSync(log,line(n)),turn:()=>rows.filter(r=>r.leg_type==='turn'),close:async()=>{
+  release();try{await meter.close();}finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;if(savedLimit===undefined)delete process.env.JETBRIDGE_METERING_MAX_CURSORS;else process.env.JETBRIDGE_METERING_MAX_CURSORS=savedLimit;rmSync(dir,{recursive:true,force:true});t.mock.timers.reset();}
+ }};
+}
+test('native relay expiry flushes the last counter at the allocation deadline despite grant renewal',async t=>{
+ const f=relayFixture(t,true);
+ try{
+  await f.advance();f.write(200);f.meter.renew('c',f.expires+60);
+  await f.advance(2500);f.release();await f.settle();
+  await f.until(()=>f.turn().some(r=>r.cumulative==='100'&&!r.waived));
+  assert.ok(f.turn().every(r=>Date.parse(r.window_end.replace(' ','T')+'Z')<=f.expires*1000),'relay window crossed its authenticated allocation deadline');
+  await f.until(()=>f.turn().some(r=>r.reason==='unprovable_close_tail')&&f.meter.health().cursors.used===2);
+  assert.equal(f.turn().at(-1).cumulative,'100');assert.equal(f.meter.health().pending,0);
+ }finally{await f.close();}
+});
+test('native relay expiry closes a quiet allocation and ignores expired log replay without starving other observations',async t=>{
+ const f=relayFixture(t);
+ try{
+  await f.advance();f.write(200);f.meter.renew('c',f.expires+60);await f.advance();await f.advance();
+  assert.equal(f.meter.health().cursors.full,true);
+  await f.until(()=>f.turn().some(r=>r.reason==='unprovable_close_tail')&&f.meter.health().cursors.used===2);
+  const count=f.turn().length;f.meter.checkpoint();await f.settle();
+  const before=BigInt(f.rows.filter(r=>r.leg_type==='duration').at(-1).cumulative);
+  f.write(9999);await f.advance();await f.advance();f.meter.checkpoint();await f.settle();
+  assert.equal(f.turn().length,count,'expired allocation reappeared');
+  assert.ok(BigInt(f.rows.filter(r=>r.leg_type==='duration').at(-1).cumulative)>before,'expired log replay blocked live observations');
+  assert.equal(f.meter.health().cursors.used,2);
+ }finally{await f.close();}
+});

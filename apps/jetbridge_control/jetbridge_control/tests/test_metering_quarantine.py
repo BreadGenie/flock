@@ -212,3 +212,12 @@ def test_reset_recovery_refuses_missing_or_unproven_evidence(mutation):
     if mutation is not None:request['recovery']={**recovery,**mutation}
     with pytest.raises(ControlError,match='invalid_reset_recovery_evidence'):quarantine(request,'operator')
     with pytest.raises(ControlError,match='counter_reset_requires_generation'):ledger.accept(json.loads(raw))
+
+def test_quarantined_source_cursor_is_never_eligible_for_retirement():
+    from jetbridge_control.metering.quarantine import quarantine
+    b=invalid()
+    quarantine(dict(checkpoint=json.dumps(b),reason='Invalid historic clock'),'operator')
+    tail={**b,'sequence':'2','window_start':b['window_end'],'waived':True,'reason':'gateway_restart'}
+    ledger.accept(tail)
+    identity=json.dumps([b[k] for k in ('project','source_id','boot_id','execution_generation','leg_type')],separators=(',',':'))
+    assert ledger.dispatch('usage-retirement',dict(sources=[dict(identity=identity,sequence='2')]))==dict(retired=[])

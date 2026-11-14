@@ -27,7 +27,7 @@ def application(environ, start_response):
         if environ.get('REQUEST_METHOD') != 'POST':
             raise ControlError('invalid_request')
         length = int(environ.get('CONTENT_LENGTH') or 0)
-        if length > (131072 if path=='/internal/v1/usage-checkpoints' else 16384):
+        if length > (131072 if path in ('/internal/v1/usage-checkpoints','/internal/v1/usage-retirement') else 16384):
             raise ControlError('invalid_request')
         b = json.loads(environ['wsgi.input'].read(length) or '{}')
         frappe.init(site='control.localhost', sites_path=os.getcwd())
@@ -75,7 +75,7 @@ def application(environ, start_response):
             result = enforcement.moderate(grants.backend(b.get('backend_authorization')), b['request'])
         elif path.removeprefix('/internal/v1/') in ('lease','activate','pending','receipt','reconcile','retire'):
             result = getattr(enforcement,path.removeprefix('/internal/v1/'))(b)
-        elif path.removeprefix('/internal/v1/') in ('usage-checkpoint','usage-checkpoints','usage-revision','usage-seal','usage-evidence'):
+        elif path.removeprefix('/internal/v1/') in ('usage-checkpoint','usage-checkpoints','usage-revision','usage-seal','usage-evidence','usage-retirement'):
             from jetbridge_control.metering.ledger import dispatch
             result = dispatch(path.removeprefix('/internal/v1/'), b)
         elif path == '/internal/v1/room':
