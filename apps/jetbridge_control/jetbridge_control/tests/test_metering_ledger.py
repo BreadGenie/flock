@@ -105,3 +105,30 @@ def test_coalesced_duration_requires_every_bounded_native_observation():
         ledger.accept({**row,'observations':[points[0],points[-1]]})
     assert ledger.accept({**row,'observations':points})['quantity']=='5000'
     assert ledger.accept({**row,'source_id':'overlapping-transport','observations':points})['quantity']=='0'
+
+def test_retirement_confirms_only_terminal_high_water_and_refuses_reappearance():
+    import json
+    b=sample()
+    identity=json.dumps([b[k] for k in ('project','source_id','boot_id','execution_generation','leg_type')],separators=(',',':'))
+    def receipt(sequence): return ledger.dispatch('usage-retirement',dict(sources=[dict(identity=identity,sequence=sequence)]))['retired']
+    assert receipt('1')==[]
+    ledger.accept(b)
+    assert receipt('1')==[]
+    tail={**b,'sequence':'2','waived':True,'reason':'unprovable_close_tail'}
+    ledger.accept(tail)
+    assert receipt('1')==[]
+    assert receipt('2')==[dict(identity=identity,sequence='2')]
+    assert ledger.accept(b)['quantity']=='100' # exact original retry, no new write
+    with pytest.raises(ControlError,match='operation_conflict'):
+        ledger.accept({**b,'cumulative':'1'})
+    with pytest.raises(ControlError,match='source_closed'):
+        ledger.accept({**b,'sequence':'3','cumulative':'200'})
+    assert ledger.evidence(dict(project=b['project'],session=frappe.db.get_value('Connection Intent',b['connection'],'session')))['direct']=='100'
+
+def test_batch_terminal_guard_preserves_the_committed_prefix():
+    b=sample()
+    tail={**b,'sequence':'2','waived':True,'reason':'gateway_restart'}
+    result=ledger.accept_batch(dict(checkpoints=[b,tail,{**b,'sequence':'3','cumulative':'200'}]))
+    assert len(result['results'])==2
+    assert result['error']==dict(code='source_closed')
+    assert ledger.retirement(dict(sources=[dict(identity=__import__('json').dumps([b[k] for k in ('project','source_id','boot_id','execution_generation','leg_type')],separators=(',',':')),sequence='2')]))['retired']

@@ -76,7 +76,8 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     sampledRelays.add(id);
    }
    for(const [id,r] of tracked) {
-    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);const source='connection-'+r.b.connection+'-duration-'+r.period;if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){spool.finish(source);}continue;}
+    // A connection duration can resume under the same identity until expiry.
+    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
     if(r.period!==end.slice(0,7)){
      const source='connection-'+r.b.connection+'-duration-'+r.period;spool.finish(source);durations.delete(source);
      spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);r.connectedAt=undefined;r.milliseconds=0n;r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
@@ -119,6 +120,10 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     if(previous&&previous.window_end===checkpoint.window_start)checkpoints[index!]={...checkpoint,window_start:previous.window_start};
     else{connectionWindows.set(source,checkpoints.length);checkpoints.push(checkpoint);}
    }
+   for(const source of durations.keys()){
+    const binding=[...bindings.values()].find(b=>source==='connection-'+b.connection+'-duration-'+end.slice(0,7));
+    if(!binding || (binding.exp*1000<Date.now() && ![...tracked.values()].some(r=>r.b.connection===binding.connection))){spool.finish(source);durations.delete(source);}
+   }
    for(const [connection,until] of promptUntil)if(until<Date.now())promptUntil.delete(connection);
    spool.observeMany(checkpoints,closing||force,new Set(promptUntil.keys()));
    for(const id of sampledRelays)relay.get(id)!.dirty=false;
@@ -129,6 +134,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  function deliver() {
   if(delivery)return delivery;
   delivery=spool.flushBatch(send,128,()=>!closing)
+   .then(()=>spool.retire(sources=>store.call('usage-retirement',{sources})))
    .catch(e=>{console.error('Metering delivery pending:',(e as Error).message);})
    .finally(()=>{delivery=undefined;});
   return delivery;

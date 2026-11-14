@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 export class Spool {
  private db: DatabaseSync;
  private batching=false;
+ private retirementAfter='';
  private delivered=0;
  private lastBatch:{records:number;requestMs:number;ackMs:number}|undefined;
  private deliveryStarted=Date.now();
@@ -21,6 +22,7 @@ export class Spool {
    CREATE INDEX IF NOT EXISTS deferred_source ON deferred(json_extract(body,'$.source_id'),id);
    CREATE INDEX IF NOT EXISTS active_source ON active(json_extract(body,'$.source_id'));
    CREATE TABLE IF NOT EXISTS restart_tails(identity TEXT PRIMARY KEY, body TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS retired_sources(identity TEXT PRIMARY KEY);
    CREATE TABLE IF NOT EXISTS cursors(identity TEXT PRIMARY KEY, sequence TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS capacity(id INTEGER PRIMARY KEY CHECK(id=1), pending INTEGER NOT NULL, bytes INTEGER NOT NULL, active INTEGER NOT NULL);
    INSERT OR IGNORE INTO capacity SELECT 1, COUNT(*), COALESCE(SUM(length(CAST(body AS BLOB))),0), (SELECT COUNT(*) FROM active) FROM records WHERE ack=0;
@@ -36,15 +38,16 @@ export class Spool {
     UPDATE capacity SET pending=pending-1, bytes=bytes-length(CAST(OLD.body AS BLOB)) WHERE id=1; END;
    CREATE TRIGGER IF NOT EXISTS active_insert AFTER INSERT ON active BEGIN UPDATE capacity SET active=active+1 WHERE id=1; END;
    CREATE TRIGGER IF NOT EXISTS active_delete AFTER DELETE ON active BEGIN UPDATE capacity SET active=active-1 WHERE id=1; END;`);
+  for(const table of ['records','deferred'])this.db.exec(`CREATE INDEX IF NOT EXISTS ${table}_identity ON ${table}(json_array(json_extract(body,'$.project'),json_extract(body,'$.source_id'),json_extract(body,'$.boot_id'),json_extract(body,'$.execution_generation'),json_extract(body,'$.leg_type'))${table==='records'?',ack':''});`);
  }
  append(sample:Record<string,unknown>) {
   const identity=JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);
+  this.assertUnretired(identity);
   const ownTransaction=!this.batching;
   if(ownTransaction)this.db.exec('BEGIN IMMEDIATE');
   try {
    const prior=this.db.prepare('SELECT sequence FROM cursors WHERE identity=?').get(identity) as any;
-   // Retain source cursors for the spool lifetime: eviction would reopen an old
-   // cumulative counter. At the finite cap, fail closed for new sources.
+   // Only control-confirmed terminal sources can leave this finite budget.
    if(!prior && (this.db.prepare('SELECT COUNT(*) AS n FROM cursors').get() as any).n >= (this.limits.maxCursors??100000)) throw Error('metering_cursor_full');
    const sequence=(BigInt(prior?.sequence??'0')+1n).toString();
    const body={...sample,sequence};
@@ -82,7 +85,7 @@ export class Spool {
   }
   this.db.exec('BEGIN IMMEDIATE');
   try{
-   for(const sample of samples)this.db.prepare('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(sample));
+   for(const sample of samples){this.assertUnretired(this.identity(sample));this.db.prepare('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(sample));}
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
@@ -93,6 +96,7 @@ export class Spool {
   try{
    for(const sample of samples){
     const identity=JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);
+    this.assertUnretired(identity);
     const prior=this.db.prepare('SELECT body,emitted FROM observations WHERE identity=?').get(identity) as any;
     let body:any={...sample},emitted=prior?.emitted??0;
     const old=prior?.body?JSON.parse(prior.body):undefined;
@@ -211,6 +215,36 @@ export class Spool {
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
   this.drainRestartTails();
+ }
+ private identity(sample:Record<string,unknown>){return JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);}
+ private assertUnretired(identity:string){
+  if(this.db.prepare('SELECT 1 FROM retired_sources WHERE identity=?').get(identity))throw Error('metering_source_retired');
+ }
+ private referenced(identity:string){
+  for(const table of ['active','restart_tails','observations'])if(this.db.prepare(`SELECT 1 FROM ${table} WHERE identity=?`).get(identity))return true;
+  for(const table of ['records','deferred'])if(this.db.prepare(`SELECT 1 FROM ${table} WHERE json_array(json_extract(body,'$.project'),json_extract(body,'$.source_id'),json_extract(body,'$.boot_id'),json_extract(body,'$.execution_generation'),json_extract(body,'$.leg_type'))=? ${table==='records'?'AND ack=0':''} LIMIT 1`).get(identity))return true;
+  return false;
+ }
+ // No network I/O inside a SQLite transaction. The control receipt and every
+ // local reference are revalidated after the asynchronous boundary.
+ async retire(confirm:(sources:{identity:string;sequence:string}[])=>Promise<{retired:{identity:string;sequence:string}[]}>){
+  const rows=this.db.prepare('SELECT identity,sequence FROM cursors WHERE identity>? ORDER BY identity LIMIT 128').all(this.retirementAfter) as {identity:string;sequence:string}[];
+  this.retirementAfter=rows.length===128?rows[127].identity:'';
+  const candidates=rows.filter(row=>!this.referenced(row.identity));
+  if(!candidates.length)return;
+  const result=await confirm(candidates);
+  if(!Array.isArray(result.retired))throw Error('invalid_retirement_receipt');
+  this.db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const row of result.retired){
+    if(!candidates.some(c=>c.identity===row.identity&&c.sequence===row.sequence))throw Error('invalid_retirement_receipt');
+    const current=this.db.prepare('SELECT sequence FROM cursors WHERE identity=?').get(row.identity) as any;
+    if(current?.sequence!==row.sequence || this.referenced(row.identity))continue;
+    this.db.prepare('INSERT OR IGNORE INTO retired_sources VALUES(?)').run(row.identity);
+    this.db.prepare('DELETE FROM cursors WHERE identity=? AND sequence=?').run(row.identity,row.sequence);
+   }
+   this.db.exec('COMMIT');
+  }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
  private drainRestartTails(){
   this.drainDeferred();
