@@ -56,3 +56,40 @@ for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands,
   console.log('DAILY_RESULT',JSON.stringify({browser:browser.browserType().name(),size,p95,latencies,devices,continuity}));
  }finally{for(const p of pages)await p.evaluate(()=>(window as any).jetbridge?.leave()).catch(()=>{});await context.close();}
 });
+
+for(const size of [3,10])test(`polls and pinned chat ${size}: roles, changing votes, close and late join`,async({browser})=>{
+ test.setTimeout(120000);
+ const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
+ const room='polls-'+crypto.randomUUID(),context=await browser.newContext(),pages:Page[]=[];
+ async function join(index:number){
+  const role=index===0?'host':index===1?'cohost':'guest';
+  const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject:'poll-'+index,role,...index===0?{meeting_type:'open'}:{}})});
+  const grant=await response.json();expect(response.ok).toBe(true);
+  const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7892');
+  await page.evaluate(grant=>(window as any).jetbridge.join('ws://127.0.0.1:7880/signal',grant),grant);return page;
+ }
+ try{
+  for(let i=0;i<size-1;i++)await join(i);
+  const host=pages[0],cohost=pages[1];
+  const poll=await host.evaluate(()=>(window as any).jetbridge.createPoll('Choose?', ['First','Second']));
+  const message=await host.evaluate(()=>(window as any).jetbridge.sendChat('Pinned for everyone'));
+  await cohost.evaluate(id=>(window as any).jetbridge.pinChat(id),message.id);
+  const late=await join(size-1);
+  for(const page of pages){await expect.poll(async()=>(await snapshot(page)).daily.polls?.[0]?.id).toBe(poll.id);await expect(page.getByRole('region',{name:'Pinned message'})).toContainText('Pinned for everyone');}
+  const guest=late;
+  expect(await guest.evaluate(async()=>{try{await (window as any).jetbridge.createPoll('forged',['A','B']);return 'accepted'}catch(e:any){return e.code}})).toBe('action_denied');
+  for(const page of pages)await page.evaluate(id=>(window as any).jetbridge.votePoll(id,0),poll.id);
+  await guest.evaluate(id=>(window as any).jetbridge.votePoll(id,0),poll.id);
+  expect((await snapshot(host)).daily.polls[0].tallies).toEqual([size,0]);
+  expect(await guest.evaluate(async id=>{try{await (window as any).jetbridge.votePoll(id,99);return 'accepted'}catch(e:any){return e.code}},poll.id)).toBe('invalid_option');
+  await guest.evaluate(id=>(window as any).jetbridge.votePoll(id,1),poll.id);
+  for(const page of pages)await expect.poll(async()=>(await snapshot(page)).daily.polls[0].tallies).toEqual([size-1,1]);
+  await cohost.evaluate(id=>(window as any).jetbridge.closePoll(id),poll.id);
+  expect(await guest.evaluate(async id=>{try{await (window as any).jetbridge.votePoll(id,0);return 'accepted'}catch(e:any){return e.code}},poll.id)).toBe('poll_closed');
+  await host.evaluate(()=>(window as any).jetbridge.pinChat(null));
+  for(const page of pages)await expect.poll(async()=>(await snapshot(page)).daily.pinned).toBe(null);
+  const report=await guest.evaluate(()=>(window as any).jetbridge.createProblemReport());
+  expect(Buffer.byteLength(report)).toBeLessThanOrEqual(32768);expect(report).not.toContain('Pinned for everyone');expect(report).not.toContain('poll-'+(size-1));
+  console.log('POLLS_RESULT',JSON.stringify({browser:browser.browserType().name(),size,tallies:[size-1,1],reportBytes:Buffer.byteLength(report)}));
+ }finally{for(const page of pages)await page.evaluate(()=>(window as any).jetbridge.leave()).catch(()=>{});await context.close();}
+});

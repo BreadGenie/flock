@@ -269,14 +269,19 @@ export const Meeting = defineComponent({
 });
 
 export { REACTION_EMOJI } from '@jetbridge/vue';
-export type {DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from '@jetbridge/vue';
+export type {Poll,DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from '@jetbridge/vue';
 export const DailyPanel=defineComponent({setup(){
- const {session,snapshot}=useMeeting(),text=ref(''),open=ref(false);
+ const {session,snapshot}=useMeeting(),text=ref(''),open=ref(false),question=ref(''),options=ref('');
+ const host=()=>['host','cohost'].includes(snapshot.value.admission?.role??'');
  const run=(work:Promise<unknown>)=>void work.catch(session.reportError);
  return ()=>h('aside',{'aria-label':'In-call activity'},[
+  snapshot.value.daily.pinned?h('section',{'aria-label':'Pinned message'},[snapshot.value.daily.pinned.text,host()?h('button',{onClick:()=>run(session.pinChat(null))},'Unpin'):null]):null,
+  ...(snapshot.value.daily.polls??[]).map(p=>h('section',{key:p.id,'aria-label':'Poll'},[h('p',null,p.question),...p.options.map((option,i)=>h('button',{key:i,disabled:p.closed,onClick:()=>run(session.votePoll(p.id,i))},`${option}: ${p.tallies[i]}`)),host()&&!p.closed?h('button',{onClick:()=>run(session.closePoll(p.id))},'Close poll'):null])),
+  host()?h('form',{onSubmit:(e:Event)=>{e.preventDefault();run(session.createPoll(question.value,options.value.split('\n')).then(()=>{question.value='';options.value='';}));}},[h('input',{'aria-label':'Poll question',value:question.value,onInput:(e:Event)=>question.value=(e.target as HTMLInputElement).value}),h('textarea',{'aria-label':'Poll options, one per line',value:options.value,onInput:(e:Event)=>options.value=(e.target as HTMLTextAreaElement).value}),h('button',{type:'submit'},'Create poll')]):null,
+
   h('button',{onClick:()=>{open.value=!open.value;session.setChatOpen(open.value);}},`Chat (${snapshot.value.unreadChat})`),
   open.value?h('section',{'aria-label':'Chat'},[
-   ...snapshot.value.daily.messages.map(m=>h('p',{key:m.id},`${m.subject}: ${m.text}`)),
+   ...snapshot.value.daily.messages.map(m=>h('p',{key:m.id},[`${m.subject}: ${m.text}`,host()?h('button',{onClick:()=>run(session.pinChat(m.id))},'Pin message'):null])),
    h('form',{onSubmit:(e:Event)=>{e.preventDefault();run(session.sendChat(text.value).then(()=>text.value=''));}},[h('input',{'aria-label':'Message',value:text.value,maxLength:4096,onInput:(e:Event)=>text.value=(e.target as HTMLInputElement).value}),h('button',{type:'submit'},'Send')])]):null,
   h('button',{onClick:()=>run(session.setHand(!snapshot.value.daily.hands.some(x=>snapshot.value.participants.some(p=>p.local&&p.connection===x.connection))))},'Raise or lower hand'),
   h('ol',{'aria-label':'Raised hands'},snapshot.value.daily.hands.map(hand=>h('li',{key:hand.connection},[hand.subject,h('button',{onClick:()=>run(session.setHand(false,hand.connection))},'Lower hand')]))),

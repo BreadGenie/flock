@@ -743,6 +743,12 @@ export async function start(
                   for(const target of room.peers)if(target.grant.subject===b.subject){target.grant.role=b.role;send(target.ws,{event:'roleChanged',data:{role:b.role}});notifyParticipants(room,target);}
                   break;
                 }
+                case 'createPoll': case 'votePoll': case 'closePoll': case 'pinChat': {
+                  if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
+                  if(m.method!=='votePoll' && peer.grant.role_policy)await store.call('lobby-snapshot',{connection:peer.grant.connection});
+                  result=room.daily[m.method as 'createPoll'|'votePoll'|'closePoll'|'pinChat'](peer.grant,b);
+                  dailyBroadcast(room,'dailyActivity',room.daily.snapshot());break;
+                }
                 case "dailySnapshot":
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Messaging authority expired');
                   result=room.daily.snapshot();break;

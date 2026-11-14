@@ -73,7 +73,7 @@ export function useTrack(
 }
 
 export { REACTION_EMOJI } from "@jetbridge/sdk-core";
-export type { DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@jetbridge/sdk-core";
+export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@jetbridge/sdk-core";
 
 export type { ParticipantRole, AdmissionState, LobbyEntry, LobbyState } from "@jetbridge/sdk-core";
 

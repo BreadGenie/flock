@@ -68,7 +68,8 @@ export type ChatMessage=Readonly<{id:string;connection:string;subject:string;tim
 export type RaisedHand=Readonly<{subject:string;endpoint:string;connection:string;time:number;order:number}>;
 export type ReactionEmoji='👍'|'👏'|'❤️'|'😂'|'🎉';
 export type Reaction=Readonly<{connection:string;subject:string;emoji:ReactionEmoji;time:number;expiresAt:number}>;
-export type DailyState=Readonly<{messages:readonly ChatMessage[];hands:readonly RaisedHand[];reactions:readonly Reaction[]}>;
+export type Poll=Readonly<{id:string;question:string;options:readonly string[];tallies:readonly number[];subject:string;connection:string;time:number;closed:boolean}>;
+export type DailyState=Readonly<{polls?:readonly Poll[];pinned?:ChatMessage|null;messages:readonly ChatMessage[];hands:readonly RaisedHand[];reactions:readonly Reaction[]}>;
 export const REACTION_EMOJI:readonly ReactionEmoji[]=Object.freeze(['👍','👏','❤️','😂','🎉']);
 export type ParticipantRole='host'|'cohost'|'member'|'guest';
 export type LobbyEntry=Readonly<{id:string;revision:string;connection:string;subject:string;name:string;role:ParticipantRole}>;
@@ -94,13 +95,17 @@ export class Call {
   async admitAll(){return this.decideLobby('admit',(await this.lobbySnapshot()).waiting);}
   setRole(subject:string,role:'member'|'cohost'){return this.request('setRole',{subject,role,operation_id:crypto.randomUUID()});}
 
-  daily:DailyState=Object.freeze({messages:[],hands:[],reactions:[]});
+  daily:DailyState=Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null});
   onDaily?: (state:DailyState)=>void;
   private reactionTimer?:ReturnType<typeof setTimeout>;
   private updateDaily(patch:Partial<DailyState>){
-    this.daily=Object.freeze({...this.daily,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,Object.freeze(v.map((row:any)=>Object.freeze({...row})))]))});
+    this.daily=Object.freeze({...this.daily,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,Array.isArray(v)?Object.freeze(v.map((row:any)=>Object.freeze({...row,...row.options?{options:Object.freeze([...row.options]),tallies:Object.freeze([...row.tallies])}:{}}))):v?Object.freeze({...v}):v]))});
     this.onDaily?.(this.daily);
   }
+  createPoll(question:string,options:readonly string[]):Promise<Poll>{return this.request('createPoll',{question,options});}
+  votePoll(poll:string,option:number):Promise<Poll>{return this.request('votePoll',{poll,option});}
+  closePoll(poll:string):Promise<Poll>{return this.request('closePoll',{poll});}
+  pinChat(message:string|null):Promise<ChatMessage|null>{return this.request('pinChat',{message});}
   sendChat(text:string):Promise<ChatMessage>{return this.request('sendChat',{text});}
   setHand(raised:boolean,connection?:string):Promise<readonly RaisedHand[]>{return this.request('setHand',{raised,...connection?{connection}:{}});}
   react(emoji:ReactionEmoji):Promise<Reaction>{return this.request('react',{emoji});}
@@ -730,7 +735,7 @@ export class Call {
         "invalid_state",
         "Leave before connecting again",
       );
-    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[]});
+    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(!this.recovering)this.authorityRoute=undefined;
     this.signalingUrl = url;
@@ -774,6 +779,7 @@ export class Call {
         if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {
         if(!this.daily.messages.some(row=>row.id===m.data.id))this.updateDaily({messages:[...this.daily.messages,m.data].slice(-100)});
+      } else if (m.event === "dailyActivity") {this.updateDaily(m.data);
       } else if (m.event === "hands") {this.updateDaily({hands:m.data});
       } else if (m.event === "reaction") {this.receiveReaction(m.data);
       } else if (m.event === "sharedStage") {
@@ -1517,7 +1523,7 @@ export class Call {
   private dispose(reason?: Error) {
     this.releasePreview();
     this.releaseProcessing('camera');this.releaseProcessing('mic');
-    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[]});
+    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();
