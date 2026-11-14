@@ -28,6 +28,7 @@ def after_migrate():
         ('Outbox', ['delivered_at', 'topic']),
         ('Outbox', ['project']),
         ('Grant', ['project']),
+        ('Backend Credential', ['project']),
         ('Webhook Event', ['room', 'delivered', 'sequence']),
         ('Webhook Event', ['delivered', 'next_at', 'lease_until']),
     ]:

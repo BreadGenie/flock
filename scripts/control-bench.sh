@@ -135,7 +135,8 @@ check) python3 "$ROOT/scripts/control-readiness.py" check ;;
 status) for name in mariadb redis control; do if alive "$name"; then echo "$name running"; else echo "$name stopped"; fi; done ;;
 migrate) services; cli --site control.localhost migrate ;;
 provision) shift; (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m jetbridge_control.provisioning "$@") ;;
+cleanup-node) shift; "$BENCH/env/bin/python" -m jetbridge_control.node_fixture_cleanup "$@" ;;
 cleanup-bench) shift; mkdir -p "$ROOT/.dev"; flock "$ROOT/.dev/throughput-bench.lock" "$BENCH/env/bin/python" -m jetbridge_control.benchmark_cleanup "$@" ;;
 test) services; (cd "$BENCH/sites"; env JETBRIDGE_DATA_DIR="$JETBRIDGE_DATA_DIR" "$BENCH/env/bin/python" -m pytest "$ROOT/apps/jetbridge_control/jetbridge_control/tests" -v) ;;
-*) echo 'Usage: control-bench.sh init|start|stop|status|migrate|test|provision|cleanup-bench'; exit 2 ;;
+*) echo 'Usage: control-bench.sh init|start|stop|status|migrate|test|provision|cleanup-bench|cleanup-node'; exit 2 ;;
 esac
