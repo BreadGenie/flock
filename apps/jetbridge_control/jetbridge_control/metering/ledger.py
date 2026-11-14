@@ -60,12 +60,33 @@ class _BatchVersions:
     All other execute callers retain their ordinary lock/write implementation.
     """
     def __init__(self, project):
-        self.project=project; self.version=None; self.advances=0
+        self.project=project; self.version=None; self.advances=0; self.operations=None
 
     def lock(self, project):
         if project!=self.project: raise ValueError('mixed_project_transaction')
         if self.version is None: self.version=lock_project(project)
         return self.version
+
+    def prepare_operations(self, checkpoints):
+        # The held Project lock serializes all operation writers. Locking reads
+        # still matter if authentication established an older DB read view.
+        names=[]
+        for checkpoint in checkpoints:
+            try: gid,_,_=_checkpoint_values(checkpoint)
+            except (ControlError,KeyError,TypeError,ValueError): continue
+            names.append(digest([self.project,'usage-'+digest([gid,checkpoint['sequence']])]))
+        names=list(dict.fromkeys(names)); self.operations={}
+        if names:
+            marks=','.join(['%s']*len(names))
+            for row in frappe.db.sql(f"SELECT name,request_digest,result FROM `tabOperation` WHERE name IN ({marks}) FOR UPDATE",tuple(names),as_dict=True):
+                self.operations[row.name]=[row]
+
+    def operation(self, identity):
+        if self.operations is None: raise ValueError('unprepared_operation_projection')
+        return self.operations.get(identity,[])
+
+    def remember_operation(self, identity, fields):
+        self.operations[identity]=[frappe._dict(request_digest=fields['request_digest'],result=fields['result'])]
 
     def advance(self, project):
         if project!=self.project or self.version is None: raise ValueError('unlocked_project_transaction')
@@ -255,16 +276,19 @@ def accept_batch(b):
         versions.lock(checkpoints[0]['project'])
     except ControlError as error:
         return dict(results=[],error=dict(code=error.code))
+    versions.prepare_operations(checkpoints)
     _prefetch(checkpoints,cache)
     def write(kind, name, **fields):
-        # Operations must be visible immediately for a duplicate inside this
-        # request. Generations must exist before validating a later source row.
-        if kind in ('Operation','Usage Generation'):
+        # Generations exist before validating later rows. Operations are visible
+        # immediately through the locked request-local projection, including
+        # changed-payload duplicates; their storage is grouped at finish().
+        if kind=='Usage Generation':
             return _append_checkpoint_document(kind,name,**fields)
         doc=frappe.get_doc(dict(doctype=kind,name=name,**fields))
         doc.creation=doc.modified=frappe.utils.now()
         doc.owner=doc.modified_by=frappe.session.user
         pending.setdefault(kind,[]).append(doc.get_valid_dict(convert_dates_to_str=True,ignore_virtual=True))
+        if kind=='Operation': versions.remember_operation(name,fields)
         if kind=='Usage Ledger Entry' and fields['leg_type']=='duration' and fields['disposition']=='measured':
             cache.setdefault(('pending_intervals',fields['connection']),[]).append(frappe._dict(window_start=fields['window_start'],window_end=fields['window_end']))
         return doc
