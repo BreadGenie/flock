@@ -15,6 +15,10 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
  const capture=browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,...launch,args:[...(launch.args??[]),'--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']}):browser;
  if(capture!==browser)isolated.push(capture);
  const context=await capture.newContext();await observeReceiveEpochs(context);await observeGroupTiming(context);const pages=[];const joins:number[]=[];
+ // Related Firefox popups share serialized JSEP work. Keep the same ten-client
+ // media workload while bounding synthetic clients per browser process.
+ const families=[context],batch=Number(process.env.GROUP_BROWSER_BATCH??(browser.browserType().name()==='firefox'?5:0));
+ console.log('GROUP_FIXTURE_LAYOUT',JSON.stringify({browser:browser.browserType().name(),count,maxParticipantsPerBrowser:batch||count,browsers:batch>0?Math.ceil(count/batch):1}));
  const room='group-'+randomUUID();let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
  const serverPid=readFileSync('.dev/server.pid','utf8').trim();
  const cpu=()=>[serverPid,...readFileSync(`/proc/${serverPid}/task/${serverPid}/children`,'utf8').trim().split(/\s+/)].filter(Boolean).map(pid=>{
@@ -23,8 +27,13 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
  const cpuStart=cpu(),cpuAt=Date.now();
  try {
   for(let i=0;i<count;i++){
-   let participantContext=context;
-   let p;if(i>0&&participantContext===context){const opened=context.waitForEvent('page');await pages[0].evaluate(()=>{let button=document.getElementById('open-group-window');if(!button){button=document.createElement('button');button.id='open-group-window';button.textContent='Open participant';button.onclick=()=>{window.open('about:blank');};document.body.append(button);}});await pages[0].locator('#open-group-window').click();p=await opened;}else p=await participantContext.newPage();pages.push(p);
+   const family=batch>0?Math.floor(i/batch):0;
+   if(!families[family]){
+    const person=await browser.browserType().launch({headless:true,...launch});isolated.push(person);
+    const own=await person.newContext();await observeReceiveEpochs(own);await observeGroupTiming(own);families[family]=own;
+   }
+   const participantContext=families[family],opener=pages.find(p=>p.context()===participantContext);
+   let p;if(opener){const opened=participantContext.waitForEvent('page');await opener.evaluate(()=>{let button=document.getElementById('open-group-window');if(!button){button=document.createElement('button');button.id='open-group-window';button.textContent='Open participant';button.onclick=()=>{window.open('about:blank');};document.body.append(button);}});await opener.locator('#open-group-window').click();p=await opened;}else p=await participantContext.newPage();pages.push(p);
    if(i===count-1)network=await groupNetwork(p);
    await p.addInitScript((index) => {
     const Native=WebSocket;(window as any).groupSignal=[];
