@@ -98,13 +98,13 @@ export class Spool {
     const old=prior?.body?JSON.parse(prior.body):undefined;
     const duration=sample.leg_type==='duration';
     const publish=(value:any)=>this.db.prepare('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(value));
-    if(old && duration && (old.window_end!==sample.window_start || Date.parse(String(sample.window_end))-Date.parse(old.window_start)>5000)){publish(old);emitted++;}
+    if(old && duration && (old.window_end!==sample.window_start || Date.parse(String(sample.window_end))-Date.parse(old.window_start)>10000)){publish(old);emitted++;}
     else if(old){
      if(duration)body={...body,window_start:old.window_start,observations:[...(old.observations??[old.window_start,old.window_end]),sample.window_end]};
     }
     const start=duration?body.window_start:(old?.checkpoint_start??sample.window_end);
     if(!duration)body.checkpoint_start=start;
-    if(force || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=4000){
+    if(force || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
      const {checkpoint_start,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
     }
     if(!prior && (this.db.prepare('SELECT COUNT(*) AS n FROM observations').get() as any).n>=(this.limits.maxActive??10000))throw Error('metering_active_full');
@@ -114,15 +114,16 @@ export class Spool {
   }catch(error){this.db.exec('ROLLBACK');throw error;}
   this.drainDeferred();
  }
- checkpoint(){this.flushObservations();}
- private flushObservations(source?:string){
+ checkpoint(){this.flushObservations(undefined,false);}
+ private flushObservations(source?:string,retire=true){
   this.db.exec('BEGIN IMMEDIATE');
   try{
    const rows=this.db.prepare('SELECT identity,body FROM observations').all() as any[];
    for(const row of rows){
     const body=JSON.parse(row.body);if(source && body?.source_id!==source && JSON.parse(row.identity)[1]!==source)continue;
     if(body){const {checkpoint_start,...checkpoint}=body;this.db.prepare('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(checkpoint));}
-    this.db.prepare('DELETE FROM observations WHERE identity=?').run(row.identity);
+    if(retire)this.db.prepare('DELETE FROM observations WHERE identity=?').run(row.identity);
+    else this.db.prepare("UPDATE observations SET body='null' WHERE identity=?").run(row.identity);
    }
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}

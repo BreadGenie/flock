@@ -6,14 +6,14 @@ Native DTLS/ICE connectivity and counter observations remain at 500 ms. The
 spool commits observations with SQLite FULL durability on every tick. It stages
 cumulative byte observations and contiguous duration windows by immutable source
 identity, then transfers them atomically into its normal deferred FIFO. The first
-four checkpoints publish immediately, followed by checkpoints about every four
-seconds. Explicit transport state changes publish staged observations immediately;
+four checkpoints publish immediately, followed by byte checkpoints about every four seconds and duration
+checkpoints about every nine seconds. Explicit transport state changes publish staged observations immediately;
 close, month rotation and restart publish partial windows before their existing
 zero-charge tails. No pending delivery record is rewritten or skipped.
 
 A longer duration checkpoint carries every observation endpoint in `observations`.
 Control requires matching window endpoints, strictly increasing points, each gap
-at most one second, at most 32 points and at most five seconds overall. Legacy
+at most one second, at most 32 points and at most ten seconds overall. Legacy
 checkpoints without observations still have the original one-second bound.
 Noncontiguous intervals are separate checkpoints. Failed setup, authority expiry,
 ICE restart baselines and unobserved gaps keep their existing exclusions.

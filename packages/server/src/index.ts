@@ -841,6 +841,7 @@ export async function start(
                   break;
                 }
                 case "restartIce":
+                  await meter.checkpoint();
                   result = await ownTransport().transport.restartIce();
                   break;
                 case "connectTransport":

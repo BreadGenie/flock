@@ -45,7 +45,7 @@ def _duration_observations(b, start, end):
     if observations is None:
         if end-start>timedelta(seconds=1): raise ControlError('unbounded_liveness')
         return
-    if not isinstance(observations,list) or not 2<=len(observations)<=32 or end-start>timedelta(seconds=5):
+    if not isinstance(observations,list) or not 2<=len(observations)<=32 or end-start>timedelta(seconds=10):
         raise ControlError('unbounded_liveness')
     try: points=[get_datetime(p) for p in observations]
     except (TypeError,ValueError): raise ControlError('unbounded_liveness')

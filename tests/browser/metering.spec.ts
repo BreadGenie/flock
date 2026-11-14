@@ -21,7 +21,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    if(process.env.METER_TRACE==='1')console.log('METER_CONTROL_EVIDENCE',JSON.stringify({path,requestedAt,at:Date.now(),elapsedMs:Date.now()-requestedAt,serverTiming:response.headers.get('server-timing'),watermarks:view.watermarks.filter((m:any)=>m.leg_type==='direct')}));
    return view;
   };
-  const context=await browser.newContext({permissions:['camera','microphone']});
+  const context=await browser.newContext(browser.browserType().name()==='firefox'?{}:{permissions:['camera','microphone']});
   await context.addInitScript(()=>{
    const Native=window.RTCPeerConnection;(window as any).meterPeerConnections=[];
    window.RTCPeerConnection=class extends Native{
@@ -120,7 +120,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
 });
 for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches direct relay direct':'restarts ICE'} in-call and preserves eligible connection duration`,async({browser})=>{
  test.skip(forceSwitch && process.env.RUN_PATH_CHURN!=='1','Open qualification: phase-c-followups/07; RUN_PATH_CHURN=1 reproduces host-pair retention');
- const context=await browser.newContext({permissions:['camera','microphone']});
+ const context=await browser.newContext(browser.browserType().name()==='firefox'?{}:{permissions:['camera','microphone']});
  // Browser fault fixture: use WebRTC's public configuration interface to force
  // a path switch; no SDK handler or gateway metering internals are inspected.
  await context.addInitScript(()=>{

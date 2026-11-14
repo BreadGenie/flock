@@ -10,7 +10,7 @@ import { PathCounter } from './counters.js';
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
 type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
-const utc=()=>new Date().toISOString().replace('T',' ').slice(0,19);
+const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
 // Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
 export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
  const dir=process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data');
@@ -126,6 +126,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  // Upload latency must never hold the native observation cadence hostage.
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
+  checkpoint:()=>tick(true),
   health:()=>({...spool.health(),controlTiming}),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);

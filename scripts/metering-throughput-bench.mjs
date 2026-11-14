@@ -51,7 +51,7 @@ try{
  const records=spool.health().pending;let calls=0;const timings=[];
  const send=checkpoints=>{calls++;return store.call('usage-checkpoints',{checkpoints},t=>timings.push(t));};
  const began=performance.now();await spool.flushBatch(send,Number(process.env.METER_BENCH_BATCH??128));const seconds=(performance.now()-began)/1000;
- const deliveryCalls=calls,participants=rooms*perRoom,generationRate=participants*(relay?5:3)/4,deliveryRate=records/seconds;
+ const deliveryCalls=calls,participants=rooms*perRoom,generationRate=participants*((relay?4:2)/4+1/9),deliveryRate=records/seconds;
  await spool.flushBatch(send,Number(process.env.METER_BENCH_BATCH??128));
  let direct=0n,turn=0n,duration=0n;
  for(const session of fixture.sessions){const view=await store.call('usage-evidence',{project:fixture.project,session});direct+=BigInt(view.direct);turn+=BigInt(view.turn);duration+=BigInt(view.connected_milliseconds);}
