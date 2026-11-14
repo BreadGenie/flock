@@ -1,7 +1,7 @@
 /** Room-wide level history; a receiver excludes itself before choosing three slots. */
 export class AudioSelection {
   constructor(private challengerHoldMs=200,private challengerMarginDb=6,private freshnessMs=800){}
-  private levels=new Map<string,{db:number;at:number;epoch:number;silent?:boolean}>();
+  private levels=new Map<string,{db:number;at:number;epoch:number}>();
   private epoch=0;
   private slots=new Map<string,string[]>();
   private challengers=new Map<string,{id:string;since:number}>();
@@ -11,16 +11,14 @@ export class AudioSelection {
     this.observed=true;this.observedAt=now;++this.epoch;
     for(const r of rows)this.levels.set(r.id,{db:r.db,at:now,epoch:this.epoch});
   }
-  silence(ids:string[]){
-    for(const id of ids){const level=this.levels.get(id);if(level)level.silent=true;}
-  }
   private fresh(id:string,now:number){
     if(!this.observed)return true;
     const level=this.levels.get(id);if(!level)return false;
     // A delayed observer callback is unknown, not evidence that every speaker
-    // stopped. Explicit native silence still ages against wall time. Bound
+    // stopped. Native silence also includes insufficient packet confidence, so
+    // it cannot turn missing telemetry into a negative observation. Bound
     // unknown retention by the existing 800 ms room-level observation horizon.
-    const clock=level.silent?now:this.observedAt;
+    const clock=this.observedAt;
     return clock-level.at<this.freshnessMs && now-level.at<Math.max(800,this.freshnessMs);
   }
   private compare(a:string,b:string){
