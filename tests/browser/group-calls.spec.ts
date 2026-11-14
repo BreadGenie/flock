@@ -15,6 +15,10 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
  const capture=browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,...launch,args:[...(launch.args??[]),'--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']}):browser;
  if(capture!==browser)isolated.push(capture);
  const context=await capture.newContext();await observeReceiveEpochs(context);await observeGroupTiming(context);const pages=[];const joins:number[]=[];
+ // Related Firefox popups share serialized JSEP work. Keep the same ten-client
+ // media workload while bounding synthetic clients per browser process.
+ const families=[context],batch=Number(process.env.GROUP_BROWSER_BATCH??(browser.browserType().name()==='firefox'?5:0));
+ console.log('GROUP_FIXTURE_LAYOUT',JSON.stringify({browser:browser.browserType().name(),count,maxParticipantsPerBrowser:batch||count,browsers:batch>0?Math.ceil(count/batch):1}));
  const room='group-'+randomUUID();let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
  const serverPid=readFileSync('.dev/server.pid','utf8').trim();
  const cpu=()=>[serverPid,...readFileSync(`/proc/${serverPid}/task/${serverPid}/children`,'utf8').trim().split(/\s+/)].filter(Boolean).map(pid=>{
@@ -23,8 +27,13 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
  const cpuStart=cpu(),cpuAt=Date.now();
  try {
   for(let i=0;i<count;i++){
-   let participantContext=context;
-   let p;if(i>0&&participantContext===context){const opened=context.waitForEvent('page');await pages[0].evaluate(()=>{let button=document.getElementById('open-group-window');if(!button){button=document.createElement('button');button.id='open-group-window';button.textContent='Open participant';button.onclick=()=>{window.open('about:blank');};document.body.append(button);}});await pages[0].locator('#open-group-window').click();p=await opened;}else p=await participantContext.newPage();pages.push(p);
+   const family=batch>0?Math.floor(i/batch):0;
+   if(!families[family]){
+    const person=await browser.browserType().launch({headless:true,...launch});isolated.push(person);
+    const own=await person.newContext();await observeReceiveEpochs(own);await observeGroupTiming(own);families[family]=own;
+   }
+   const participantContext=families[family],opener=pages.find(p=>p.context()===participantContext);
+   let p;if(opener){const opened=participantContext.waitForEvent('page');await opener.evaluate(()=>{let button=document.getElementById('open-group-window');if(!button){button=document.createElement('button');button.id='open-group-window';button.textContent='Open participant';button.onclick=()=>{window.open('about:blank');};document.body.append(button);}});await opener.locator('#open-group-window').click();p=await opened;}else p=await participantContext.newPage();pages.push(p);
    if(i===count-1)network=await groupNetwork(p);
    await p.addInitScript((index) => {
     const Native=WebSocket;(window as any).groupSignal=[];
@@ -50,8 +59,10 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    await p.locator('#room').fill(room);await p.locator('#subject').fill('group-'+i);
    const began=Date.now();await p.locator('#join').click();await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinResult?.ok),{timeout:4000}).toBe(true);await expect(p.getByLabel('Connection state')).toHaveText('joined');joins.push((await p.evaluate(()=>(window as any).groupJoinResult.at))-began);expect(joins.at(-1)).toBeLessThan(3000);
    if(i<4||i===count-1){await toggleMicrophone(p);await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.mic)).toBe(true);}
+   const cameraAt=Date.now();
    await p.getByRole('button',{name:'Camera',exact:true}).click({timeout:5000});
-   await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.camera)).toBe(true);
+   try{await expect.poll(()=>p.evaluate(()=>!!(window as any).jetbridge.getSnapshot().localTracks.camera)).toBe(true);}
+   finally{console.log('GROUP_CAMERA_TIMING',JSON.stringify({count,participant:i,ms:Date.now()-cameraAt,details:await p.evaluate(()=>({trace:(window as any).groupTrace,draws:(window as any).groupCamera?.draws,errors:(window as any).groupErrors,hostVisibility:document.visibilityState})),host:{cpuPressure:readFileSync('/proc/pressure/cpu','utf8'),memoryPressure:readFileSync('/proc/pressure/memory','utf8')}}));}
    console.log('GROUP_JOIN',JSON.stringify({count,participant:i,ms:joins.at(-1)}));
   }
   for(const p of pages)await expect.poll(()=>p.evaluate(()=>(window as any).jetbridge.getSnapshot().participants.length)).toBe(count);
@@ -66,14 +77,20 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   for(const [receiver,p] of pages.entries()){
    const videoCount=Math.min(16,count-1),audioCount=Math.min(3,count-1);
    const stats=()=>sampleInbound(p);
-   await expect.poll(async()=>{const s=await stats();return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:15000}).toBe(videoCount);
-   let before=await stats(),after=before;
+   // Unsettled observation is unknown, not a failed progression window. Keep
+   // the existing setup/stability deadlines; never retry a stable flat window.
+   const observed=async()=>{try{return await stats();}catch(error){if(error instanceof Error&&error.message.includes('Native receive stats did not settle within 1500ms')){console.log('GROUP_STATS_PENDING',JSON.stringify({count,receiver,at:Date.now()}));return undefined;}throw error;}};
+   let initial:Awaited<ReturnType<typeof sampleInbound>>|undefined;
+   await expect.poll(async()=>{const s=await observed();if(!s)return -1;initial=s;return s.filter((r:any)=>r.kind==='video'&&r.framesDecoded>0).length;},{timeout:15000}).toBe(videoCount);
+   let before=initial!,after=before,hasBefore=true;
    const deadline=Date.now()+10000;
    for(;;){
-    await p.waitForTimeout(1000);after=await stats();
-    if(after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch)))break;
+    await p.waitForTimeout(1000);const candidate=await observed();
     if(Date.now()>deadline)throw Error('No stable receive epoch for measurement');
-    before=after;
+    if(!candidate){hasBefore=false;continue;}
+    after=candidate;
+    if(hasBefore&&after.length===before.length&&after.every((a:any)=>before.some((b:any)=>a.producerId===b.producerId&&a.consumerId===b.consumerId&&a.receiveEpoch===b.receiveEpoch)))break;
+    before=after;hasBefore=true;
    }
    const video=after.filter((r:any)=>r.kind==='video'&&before.some((b:any)=>b.producerId===r.producerId&&r.framesDecoded>b.framesDecoded));
    const audio=after.filter((r:any)=>r.kind==='audio'&&before.some((b:any)=>b.producerId===r.producerId&&r.totalAudioEnergy>b.totalAudioEnergy));
@@ -118,6 +135,11 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    console.log('GROUP_SWITCH_DIAGNOSTIC',JSON.stringify({count,run,switchAt,switches,traces:await Promise.all(pages.map(p=>p.evaluate(()=>({trace:(window as any).groupTrace,probe:(window as any).groupSpeakerProbe}))))}));
   }
   if(process.env.GROUP_SPEAKER_RUNS){
+   const values=measured.flat().map(r=>r.ms).filter((n):n is number=>n!==null).sort((a,b)=>a-b);
+   const percentile=(q:number)=>values[Math.ceil(values.length*q)-1];
+   const summary={browser:browser.browserType().name(),count,runs:measured.length,samples:values.length,p50:percentile(.5),p95:percentile(.95),max:values.at(-1)};
+   console.log('GROUP_SWITCH_SUMMARY',JSON.stringify(summary));
+   if(measured.length>=30)expect(summary.p95).toBeLessThan(800);
    for(const sample of measured)for(const row of sample){expect(row.ms).not.toBeNull();expect(row.ms!).toBeLessThan(1000);}
    return;
   }
@@ -155,5 +177,5 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
   console.log('GROUP_FAULT_RESULT',JSON.stringify({count,browser:browser.browserType().name(),switches,rejoinMs,recoveryMs,screenRows,network:network!.state}));
   for(const row of switches){expect(row.ms).not.toBeNull();expect(row.ms!).toBeLessThan(1000);}
 
- }catch(error){for(const [receiver,p] of pages.entries())console.error('GROUP_FAILURE',JSON.stringify({count,receiver,snapshot:await p.evaluate(()=>({snapshot:(window as any).jetbridge?.getSnapshot(),errors:(window as any).groupErrors,waveError:(window as any).groupWaveError,probe:(window as any).groupSpeakerProbe,trace:(window as any).groupTrace,signal:(window as any).groupSignal,audioContext:(window as any).groupAudio?.context.state,sourceEndedAt:(window as any).groupSourceEndedAt,sourceActive:(window as any).groupAudio?.stream.active,sourceTime:(window as any).groupAudio?.context.currentTime,audioElements:[...document.querySelectorAll('video,audio')].filter((e:any)=>e.srcObject?.getAudioTracks().length).map((e:any)=>({paused:e.paused,muted:e.muted,ready:e.readyState,enabled:e.srcObject.getAudioTracks()[0].enabled}))})).catch(()=>null)}));throw error;}finally{for(const p of pages)await p.getByRole('button',{name:'Leave',exact:true}).click({timeout:1000}).catch(()=>{});await context.close();for(const own of isolated)await own.close();network?.close();}
+ }catch(error){for(const [receiver,p] of pages.entries())console.error('GROUP_FAILURE',JSON.stringify({count,receiver,snapshot:await p.evaluate(async()=>({snapshot:(window as any).jetbridge?.getSnapshot(),errors:(window as any).groupErrors,waveError:(window as any).groupWaveError,probe:(window as any).groupSpeakerProbe,trace:(window as any).groupTrace,signal:(window as any).groupSignal,audioContext:(window as any).groupAudio?.context.state,sourceEndedAt:(window as any).groupSourceEndedAt,sourceActive:(window as any).groupAudio?.stream.active,sourceTime:(window as any).groupAudio?.context.currentTime,peers:((window as any).groupPeers??[]).map((pc:RTCPeerConnection)=>({connection:pc.connectionState,ice:pc.iceConnectionState,signaling:pc.signalingState,senders:pc.getSenders().map(s=>({kind:s.track?.kind,live:s.track?.readyState,muted:s.track?.muted,enabled:s.track?.enabled,encodings:s.getParameters().encodings}))})),rtc:await Promise.race([Promise.all(((window as any).groupPeers??[]).map(async(pc:RTCPeerConnection)=>[...(await pc.getStats()).values()].filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp','transport'].includes(r.type))).map((p:Promise<any>)=>p.catch(()=>[]))),new Promise(r=>setTimeout(()=>r('stats_timeout'),1500))]),capture:{draws:(window as any).groupCamera?.draws,track:(window as any).groupCamera?.stream.getVideoTracks()[0]?.readyState,visibility:document.visibilityState},native:[...((window as any).nativeProgressReports?.entries()??[])],outbound:[...((window as any).nativeOutboundReports?.entries()??[])],audioElements:[...document.querySelectorAll('video,audio')].filter((e:any)=>e.srcObject?.getAudioTracks().length).map((e:any)=>({paused:e.paused,muted:e.muted,ready:e.readyState,enabled:e.srcObject.getAudioTracks()[0].enabled}))})).catch(()=>null)}));throw error;}finally{for(const p of pages)await p.getByRole('button',{name:'Leave',exact:true}).click({timeout:1000}).catch(()=>{});await context.close();for(const own of isolated)await own.close();network?.close();}
 });

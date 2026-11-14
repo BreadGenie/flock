@@ -6,17 +6,28 @@ export class AudioSelection {
   private slots=new Map<string,string[]>();
   private challengers=new Map<string,{id:string;since:number}>();
   private observed=false;
+  private observedAt=0;
   observe(rows:{id:string;db:number}[],now:number){
-    this.observed=true;++this.epoch;
+    this.observed=true;this.observedAt=now;++this.epoch;
     for(const r of rows)this.levels.set(r.id,{db:r.db,at:now,epoch:this.epoch});
+  }
+  private fresh(id:string,now:number){
+    if(!this.observed)return true;
+    const level=this.levels.get(id);if(!level)return false;
+    // A delayed observer callback is unknown, not evidence that every speaker
+    // stopped. Native silence also includes insufficient packet confidence, so
+    // it cannot turn missing telemetry into a negative observation. Bound
+    // unknown retention by the existing 800 ms room-level observation horizon.
+    const clock=this.observedAt;
+    return clock-level.at<this.freshnessMs && now-level.at<Math.max(800,this.freshnessMs);
   }
   private compare(a:string,b:string){
     const x=this.levels.get(a),y=this.levels.get(b);
     return (y?.db??-127)-(x?.db??-127);
   }
-  rank(candidates:string[],now:number){return candidates.filter(id=>!this.observed||now-(this.levels.get(id)?.at??0)<this.freshnessMs).sort((a,b)=>this.compare(a,b));}
+  rank(candidates:string[],now:number){return candidates.filter(id=>this.fresh(id,now)).sort((a,b)=>this.compare(a,b));}
   select(receiver:string,candidates:string[],now:number){
-    const ranked=candidates.filter(id=>!this.observed || now-(this.levels.get(id)?.at??0)<this.freshnessMs).sort((a,b)=>this.compare(a,b));
+    const ranked=candidates.filter(id=>this.fresh(id,now)).sort((a,b)=>this.compare(a,b));
     const selected=(this.slots.get(receiver)??[]).filter(id=>ranked.includes(id));
     for(const id of ranked)if(selected.length<3&&!selected.includes(id))selected.push(id);
     const challenger=ranked.find(id=>!selected.includes(id));

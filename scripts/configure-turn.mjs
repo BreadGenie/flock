@@ -20,7 +20,9 @@ const lines = [
  ...(publicProfile ? [`external-ip=${external}/${local}`] : []),
  'realm=jetbridge.local','fingerprint','use-auth-secret',`static-auth-secret=${readFileSync(secret,'utf8').trim()}`,
  `cert=${cert}`,`pkey=${key}`,'no-multicast-peers','no-tcp-relay', 
- 'user-quota=8','total-quota=64','max-allocate-lifetime=300','relay-threads=2','no-software-attribute',
+ // Two ten-person calls may gather three TURN URLs on two transports each.
+ // Reserve overlapping teardown/recovery allocations within the 201-port pool.
+ 'user-quota=8','total-quota=192','max-allocate-lifetime=300','relay-threads=2','no-software-attribute',
  'log-file=stdout','simple-log','verbose',`pidfile=${resolve('.dev/turnserver.internal.pid')}`,
  // Allow only the SFU address in development. Public profile needs no private exception.
  `allowed-peer-ip=${publicProfile ? external : '127.0.0.1'}`,

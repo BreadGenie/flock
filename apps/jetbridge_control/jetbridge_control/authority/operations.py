@@ -104,7 +104,7 @@ def execute(project, operation_id, request, expected_resource_version, apply, *,
     version = versions.lock(project) if versions else lock(project)
     identity = digest([project, operation_id])
     request_digest = digest([request, expected_resource_version])
-    rows = frappe.db.sql('select request_digest, result from `tabOperation` where name=%s for update', identity, as_dict=True)
+    rows = versions.operation(identity) if versions else frappe.db.sql('select request_digest, result from `tabOperation` where name=%s for update', identity, as_dict=True)
     existing = rows[0] if rows else None
     if existing:
         if existing.request_digest != request_digest:
