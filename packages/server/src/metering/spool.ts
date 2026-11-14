@@ -88,7 +88,7 @@ export class Spool {
  }
  // Native observations remain FULL-durable every 500 ms. Only contiguous
  // duration windows coalesce; gaps and source changes retain separate evidence.
- observeMany(samples:Record<string,unknown>[],force=false){
+ observeMany(samples:Record<string,unknown>[],force=false,promptConnections:ReadonlySet<string>=new Set()){
   this.db.exec('BEGIN IMMEDIATE');
   try{
    for(const sample of samples){
@@ -104,7 +104,7 @@ export class Spool {
     }
     const start=duration?body.window_start:(old?.checkpoint_start??sample.window_end);
     if(!duration)body.checkpoint_start=start;
-    if(force || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
+    if(force || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
      const {checkpoint_start,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
     }
     if(!prior && (this.db.prepare('SELECT COUNT(*) AS n FROM observations').get() as any).n>=(this.limits.maxActive??10000))throw Error('metering_active_full');

@@ -862,6 +862,7 @@ export async function start(
                     rtpParameters: b.rtpParameters,
                     appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
                   });
+                  meter.mediaActive(peer.grant.connection);
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
                   p.observer.on('close',()=>{publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
@@ -1019,6 +1020,7 @@ export async function start(
                   if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed before readiness');
                   const blackhole=testBlackholes.get(peer.grant.connection+":"+c.producerId);
                   if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
+                  meter.mediaActive(peer.grant.connection);
                   c.appData.ready=true;
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
                   break;

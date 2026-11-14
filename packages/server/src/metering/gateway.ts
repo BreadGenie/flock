@@ -19,6 +19,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
  const durations=new Map<string,ConnectionDuration>();
+ const promptUntil=new Map<string,number>();
  let closing=false;
  let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
  const send=(checkpoints:any[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
@@ -73,7 +74,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     sampledRelays.add(id);
    }
    for(const [id,r] of tracked) {
-    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);const source='connection-'+r.b.connection+'-duration-'+r.period;if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){spool.finish(source);durations.delete(source);}continue;}
+    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);const source='connection-'+r.b.connection+'-duration-'+r.period;if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){spool.finish(source);}continue;}
     if(r.period!==end.slice(0,7)){
      const source='connection-'+r.b.connection+'-duration-'+r.period;spool.finish(source);durations.delete(source);
      spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);r.connectedAt=undefined;r.milliseconds=0n;r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
@@ -110,7 +111,8 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     if(!observed)continue;
     checkpoints.push({...sample,source_id:source,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)});
    }
-   spool.observeMany(checkpoints,closing||force);
+   for(const [connection,until] of promptUntil)if(until<Date.now())promptUntil.delete(connection);
+   spool.observeMany(checkpoints,closing||force,new Set(promptUntil.keys()));
    for(const id of sampledRelays)relay.get(id)!.dirty=false;
 
   } catch(e) {console.error('Metering pending:',(e as Error).message);}
@@ -123,18 +125,23 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    .finally(()=>{delivery=undefined;});
   return delivery;
  }
+ function checkpoint(){
+  if(closing)return;
+  try{spool.checkpoint();void deliver();}catch(error){console.error('Metering pending:',(error as Error).message);}
+ }
  // Upload latency must never hold the native observation cadence hostage.
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
-  checkpoint:()=>tick(true),
+  checkpoint,
+  mediaActive(connection:string){promptUntil.set(connection,Date.now()+5000);},
   health:()=>({...spool.health(),controlTiming}),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
    const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
-   t.on('iceselectedtuplechange',()=>{row.epoch++;void tick(true);});
-   t.on('icestatechange',()=>{void tick(true);});
-   t.on('dtlsstatechange',()=>{void tick(true);});
-   t.observer?.once('close',()=>{void tick(true);});
+   t.on('iceselectedtuplechange',()=>{row.epoch++;checkpoint();});
+   t.on('icestatechange',checkpoint);
+   t.on('dtlsstatechange',checkpoint);
+   t.observer?.once('close',checkpoint);
   },
   renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
   async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const source of durations.keys())spool.finish(source);for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},

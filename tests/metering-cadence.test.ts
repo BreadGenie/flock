@@ -37,3 +37,33 @@ test('an attachment after authority expiry emits no reversed byte window',async(
   assert.equal(rows.length,0,'no authorized interval exists to checkpoint');
  }finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
+
+test('state changes publish durable evidence without moving the native observation cadence',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/event-cadence-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ let reads=0;
+ const transport=Object.assign(new EventEmitter(),{id:'events',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{reads++;return [{bytesSent:1000}];}});
+ const meter=metering({call:async(_,body)=>({results:body.checkpoints.map(()=>({accepted:true}))})},'events');
+ try{
+  meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60});
+  transport.emit('iceselectedtuplechange');transport.emit('icestatechange');transport.emit('dtlsstatechange');
+  await delay(100);
+  assert.equal(reads,0,'state events must not introduce earlier counter baselines or extra eligible duration');
+ }finally{await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+});
+
+test('transport replacement keeps the connection duration cumulative monotonic',async()=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/replacement-cadence-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const rows:any[]=[];
+ const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
+ const a=transport('old'),b=transport('new');
+ const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'replacement');
+ const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp:Math.ceil(Date.now()/1000)+60};
+ try{
+  meter.track(a as any,binding);await delay(1700);a.closed=true;await delay(700);
+  meter.track(b as any,binding);await delay(1700);await meter.close();
+  const duration=rows.filter(r=>r.leg_type==='duration');assert.ok(duration.length>=4);
+  for(let i=1;i<duration.length;i++)assert.ok(BigInt(duration[i].cumulative)>=BigInt(duration[i-1].cumulative),'replacement reused a source identity with a reset counter');
+ }finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+});

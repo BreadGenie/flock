@@ -7,7 +7,9 @@ spool commits observations with SQLite FULL durability on every tick. It stages
 cumulative byte observations and contiguous duration windows by immutable source
 identity, then transfers them atomically into its normal deferred FIFO. The first
 four checkpoints publish immediately, followed by byte checkpoints about every four seconds and duration
-checkpoints about every nine seconds. Explicit transport state changes publish staged observations immediately;
+checkpoints about every nine seconds. Media activation temporarily publishes byte observations every 500 ms for five
+seconds, without changing steady-state generation. Explicit transport state
+changes publish staged observations immediately, without taking extra native reads;
 close, month rotation and restart publish partial windows before their existing
 zero-charge tails. No pending delivery record is rewritten or skipped.
 
@@ -38,3 +40,7 @@ bounded liveness and lose state-transition evidence. The capacity benchmark mode
 two byte sources plus one duration source per Participant Connection, including
 startup and final partial windows in its timed delivery records. Capacity results
 and qualification limits are recorded in batch-c-evidence.md.
+
+Connection duration accumulators survive temporary zero-transport periods. A
+replacement transport must continue the same cumulative high water when it uses
+the same connection/month/boot source identity. Full restart uses a fresh boot.

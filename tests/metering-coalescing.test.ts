@@ -41,3 +41,16 @@ test('connection duration union preserves native intervals across overlap, ICE g
  assert.deepEqual(union.observe(3000,3500),{start:3000,end:3500,cumulative:'1540'});
  assert.equal(union.total,1540n);
 });
+
+test('media activation keeps billable byte progression visible promptly after idle setup',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'meter-startup-')),spool=new Spool(join(dir,'spool.sqlite'));
+ const rows:any[]=[];const utc=(tick:number)=>new Date(Date.UTC(2026,10,14)+tick*500).toISOString().replace('T',' ').slice(0,-1);
+ const sample={project:'p',connection:'c',source_id:'transport',boot_id:'b',execution_generation:'g',leg_type:'direct',window_start:utc(0)};
+ try{
+  for(let tick=1;tick<=25;tick++){
+   spool.observeMany([{...sample,cumulative:String(Math.max(0,tick-20)*10000),window_end:utc(tick)}],false,new Set(tick>20?['c']:[]));
+   await spool.flushBatch(async checkpoints=>{rows.push(...checkpoints);return {results:checkpoints.map(()=>({accepted:true}))};});
+  }
+  assert.equal(rows.at(-1).cumulative,'50000','startup setup must not spend the fast-checkpoint budget before any billable bytes');
+ }finally{spool.close();rmSync(dir,{recursive:true,force:true});}
+});

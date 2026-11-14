@@ -44,7 +44,7 @@ try{
    const utc=ms=>new Date(ms).toISOString().replace('T',' ').slice(0,-1);
    rows.push({...b,source_id:source,boot_id:boot,leg_type:leg,cumulative:String(leg==='duration'?observed:leg==='direct'&&relay?0:tick*100),window_start:utc(leg==='duration'?previous:start),window_end:utc(now)});
   }
-  spool.observeMany(rows);previous=now;
+  spool.observeMany(rows,false,new Set(tick<=10?fixture.connections.map(b=>b.connection):[]));previous=now;
  }
  // Normal source retirement publishes the durable final partial observations.
  for(const source of sources)spool.finish(source);
