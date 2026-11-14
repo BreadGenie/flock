@@ -121,8 +121,15 @@ test('finished cursor custody is bounded without reopening an old cumulative sou
  try {
   spool.append(sample);spool.finish('one');await spool.flush(async()=>({accepted:true}));
   spool.close();spool=new Spool(join(dir,'spool.sqlite'),100,{maxCursors:1});
+  assert.deepEqual(spool.health().cursors,{used:1,limit:1,full:true});
   assert.throws(()=>spool.append({...sample,source_id:'two'}),/metering_cursor_full/);
   assert.equal(spool.append(sample).sequence,'3');
+  spool.close();spool=new Spool(join(dir,'spool.sqlite'),100,{maxCursors:2});
+  assert.equal(spool.health().cursors.full,false);
+  assert.equal(spool.append({...sample,source_id:'two'}).sequence,'1');
+  assert.equal(spool.append(sample).sequence,'4');
+  await spool.flush(async()=>({accepted:true}));
+  assert.equal(spool.health().pending,0);
  } finally {spool.close();rmSync(dir,{recursive:true,force:true});}
 });
 

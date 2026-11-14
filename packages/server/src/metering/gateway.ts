@@ -14,7 +14,9 @@ const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
 // Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
 export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string) {
  const dir=process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data');
- const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`));
+ const maxCursors=Number(process.env.JETBRIDGE_METERING_MAX_CURSORS??100000);
+ if(!Number.isSafeInteger(maxCursors)||maxCursors<1||maxCursors>10000000)throw Error('Invalid JETBRIDGE_METERING_MAX_CURSORS');
+ const spool=new Spool(resolve(dir,`metering-${instance}.sqlite`),100000,{maxCursors});
  try{spool.recover();}catch(error){spool.close();throw error;}
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
