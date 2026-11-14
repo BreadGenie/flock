@@ -48,3 +48,30 @@ test('replacement during subscription cannot resurrect closed media; both direct
   } finally {await context.close();}
 });
 
+test('join waits for the previous leave reply before starting a new call',async({browser})=>{
+  const context=await browser.newContext();
+  const page=await context.newPage();
+  let leaveId:number|undefined,held=false,release=()=>{};
+  await page.routeWebSocket('**/signal',socket=>{
+    const server=socket.connectToServer();
+    socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='leave')leaveId=m.id;server.send(raw);});
+    server.onMessage(raw=>{
+      const m=JSON.parse(String(raw));
+      if(leaveId!==undefined&&m.id===leaveId){held=true;release=()=>{leaveId=undefined;release=()=>{};socket.send(raw);};}
+      else socket.send(raw);
+    });
+  });
+  try{
+    await join(page,'leave-rejoin-'+Date.now(),'a');
+    await page.locator('#leave').click();
+    await expect.poll(()=>held).toBe(true);
+    await expect(page.locator('#join')).toBeDisabled({timeout:1000});
+    await expect(page.locator('#leave')).toBeDisabled({timeout:1000});
+    release();
+    await expect(page.locator('#status')).toHaveText('closed');
+    await expect(page.locator('#join')).toBeEnabled();
+    await page.locator('#join').click();
+    await expect(page.locator('#status')).toHaveText('joined');
+    await page.evaluate(()=>(window as any).jetbridge.mediaInventory());
+  }finally{release();await context.close();}
+});

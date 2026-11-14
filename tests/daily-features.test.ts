@@ -18,15 +18,30 @@ test('room chat is stamped, ordered, bounded and delivered across Workers',async
  }
  try{
   const a=await join('alice',{actions:['moderate_hands']});let b=await join('bob',{endpoint:'bob-device'});assert.notEqual(a.joined.execution.shard,b.joined.execution.shard);
+  const poll=(await a.rpc('createPoll',{question:'Choose?',options:['One','Two']})).result;
+  assert.ok(poll,'host creates poll');
+  assert.equal((await b.rpc('createPoll',{question:'Forged',options:['A','B']})).error.code,'action_denied');
+  assert.ok((await b.rpc('votePoll',{poll:poll.id,option:0})).result);
+  assert.ok((await b.rpc('votePoll',{poll:poll.id,option:0})).result);
+  assert.equal((await b.rpc('votePoll',{poll:poll.id,option:99})).error.code,'invalid_option');
+  assert.deepEqual((await b.rpc('votePoll',{poll:poll.id,option:1})).result.tallies,[0,1]);
+  assert.equal((await a.rpc('dailySnapshot')).result.polls[0].tallies[1],1);
   const before=Date.now(),text='<img src=x onerror=alert(1)>';
   const sent=await a.rpc('sendChat',{text});assert.ok(sent.result,JSON.stringify(sent.error));
+  assert.ok((await a.rpc('pinChat',{message:sent.result.id})).result);
+  assert.equal((await b.rpc('pinChat',{message:sent.result.id})).error.code,'action_denied');
   assert.equal(sent.result.subject,'alice');assert.equal(sent.result.connection,a.joined.connection);assert.ok(sent.result.time>=before);
   await b.rpc('dailySnapshot');assert.equal(b.events.find(e=>e.event==='chat')?.data.text,text);
   assert.equal((await a.rpc('sendChat',{text:'fake',subject:'bob'})).error.code,'invalid_message');
   assert.equal((await a.rpc('sendChat',{text:'x'.repeat(4097)})).error.code,'message_too_large');
   for(let i=0;i<4;i++)assert.ok((await a.rpc('sendChat',{text:String(i)})).result);
   assert.equal((await a.rpc('sendChat',{text:'flood'})).error.code,'rate_limited');
-  const c=await join('carol');const history=(await c.rpc('dailySnapshot')).result.messages;
+  const c=await join('carol');
+  const replay=(await c.rpc('dailySnapshot')).result;assert.equal(replay.pinned.text,text);assert.equal(replay.polls[0].id,poll.id);
+  assert.ok((await a.rpc('closePoll',{poll:poll.id})).result);
+  assert.equal((await b.rpc('votePoll',{poll:poll.id,option:0})).error.code,'poll_closed');
+  assert.equal((await a.rpc('pinChat',{message:null})).result,null);
+  const history=(await c.rpc('dailySnapshot')).result.messages;
   assert.deepEqual(history.map((m:any)=>m.text),[text,'0','1','2','3']);
   assert.ok((await a.rpc('setHand',{raised:true})).result);
   assert.ok((await b.rpc('setHand',{raised:true})).result);

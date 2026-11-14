@@ -29,6 +29,7 @@ export async function nodeControl(file:string){
  }
  const id=randomBytes(6).toString('hex'),directory=resolve('.dev/node-control',id);
  mkdirSync(directory,{recursive:true,mode:0o700});
+ writeFileSync(resolve(directory,'owner.pid'),String(process.pid),{mode:0o600});
  const projects:Credential[]=['a','b'].map(role=>({id:`nt-${label.slice(0,24)}-${id}-${role}`,secret:randomBytes(32).toString('hex')}));
  writeFileSync(resolve(directory,'credentials.json'),JSON.stringify({projects}),{mode:0o600});
  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
@@ -39,7 +40,12 @@ export async function nodeControl(file:string){
  if(mode==='project'){
   process.env.CONTROL_URL=originalUrl;
   console.log('NODE_CONTROL_FIXTURE',JSON.stringify({label,mode,projects:projects.map(p=>p.id)}));
+  after(async()=>{await cleanup();});
   return {directory,projects,alpha:projects[0],beta:projects[1],url:originalUrl};
+ }
+ async function cleanup(){
+  const {stdout}=await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-m','jetbridge_control.node_fixture_cleanup','--directory',directory],{cwd:resolve('.dev/control-bench/sites')});
+  console.log('NODE_CONTROL_CLEANUP',stdout.trim());
  }
  const socket=resolve(directory,'control.sock');
  if(Buffer.byteLength(socket)>=104)throw Error('Owned control socket path too long');
@@ -64,7 +70,8 @@ export async function nodeControl(file:string){
     child.kill('SIGTERM');const escalation=setTimeout(()=>child.kill('SIGKILL'),7000);
     try{await exited;}finally{clearTimeout(escalation);}
    }
-   output.end();
+   await new Promise<void>(ready=>output.end(ready));
+   await cleanup();
   }
  })();
  after(close);

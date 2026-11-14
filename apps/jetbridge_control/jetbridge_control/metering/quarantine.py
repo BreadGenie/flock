@@ -27,7 +27,7 @@ def authenticate(authorization):
 
 def quarantine(request,operator):
     from jetbridge_control.metering import ledger
-    raw=request.get('checkpoint'); reason=request.get('reason')
+    raw=request.get('checkpoint'); reason=request.get('reason'); recovery=request.get('recovery')
     if not operator or not isinstance(raw,str) or not isinstance(reason,str) or not reason.strip() or len(reason)>1000:
         raise ControlError('invalid_request')
     b=json.loads(raw)
@@ -50,7 +50,18 @@ def quarantine(request,operator):
             frappe.db.rollback(save_point='quarantine_validation')
         # Do not waive spoofed attribution or malformed identity. The operator
         # can reconcile event windows, never assign somebody else's usage.
-        if rejected not in ('ambiguous_window','reversed_window','outside_authority','unbounded_liveness'):
+        if rejected == 'counter_reset_requires_generation':
+            previous=frappe.db.sql("SELECT sequence,cumulative,window_end FROM `tabUsage Ledger Entry` WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1",(gid,),as_dict=True)
+            high=dict(sequence=previous[0].sequence,cumulative=previous[0].cumulative,window_end=str(previous[0].window_end)) if previous else None
+            if (not isinstance(recovery,dict) or set(recovery)!={'rejection_code','fixing_commit','payload_sha256','prior_high_water'}
+                or recovery.get('rejection_code')!=rejected
+                or recovery.get('fixing_commit')!='cd241301a8e3ce30318202480c900de5b1580557'
+                or recovery.get('payload_sha256')!=payload_digest or not high or recovery.get('prior_high_water')!=high
+                or b['leg_type']!='duration' or not b['source_id'].startswith('connection-'+b['connection']+'-duration-')):
+                raise ControlError('invalid_reset_recovery_evidence')
+        elif recovery is not None:
+            raise ControlError('unexpected_recovery_evidence')
+        elif rejected not in ('ambiguous_window','reversed_window','outside_authority','unbounded_liveness'):
             raise ControlError('checkpoint_not_quarantinable')
         connection=frappe.get_doc('Connection Intent',b['connection'])
         if connection.project!=b['project'] or connection.generation!=b['execution_generation']:
@@ -58,13 +69,14 @@ def quarantine(request,operator):
         periods=sorted({get_datetime(b[k]).strftime('%Y-%m') for k in ('window_start','window_end')})
         insert('Usage Quarantine Receipt',identity,project=b['project'],session=connection.session,connection=connection.name,
                checkpoint_identity=identity,payload=raw,payload_digest=payload_digest,request_digest=digest(b),
+               recovery_evidence=json.dumps(recovery,sort_keys=True) if recovery is not None else None,
                rejection_reason=rejected,operator_identity=operator,operator_reason=reason,periods=json.dumps(periods))
         return dict(accepted=True,receipt=identity,quantity='0',disposition='quarantined')
     # Same identity and digest discipline as ordinary checkpoint acceptance.
     result=execute(b['project'],op,dict(kind='usage_checkpoint',payload=b),None,apply)
-    receipt=frappe.db.get_value('Usage Quarantine Receipt',identity,['payload_digest','operator_identity','operator_reason'],as_dict=True)
+    receipt=frappe.db.get_value('Usage Quarantine Receipt',identity,['payload_digest','operator_identity','operator_reason','recovery_evidence'],as_dict=True)
     if not receipt: raise ControlError('checkpoint_already_accepted')
-    if receipt.payload_digest!=payload_digest or receipt.operator_identity!=operator or receipt.operator_reason!=reason:
+    if receipt.payload_digest!=payload_digest or receipt.operator_identity!=operator or receipt.operator_reason!=reason or json.loads(receipt.recovery_evidence or 'null')!=recovery:
         raise ControlError('quarantine_conflict')
     return result
 
@@ -72,7 +84,7 @@ def quarantine(request,operator):
 def visible(project,period=None,session=None):
     filters=dict(project=project)
     if session: filters['session']=session
-    rows=frappe.get_all('Usage Quarantine Receipt',filters=filters,fields=['name','payload','payload_digest','rejection_reason','operator_identity','operator_reason','periods'])
+    rows=frappe.get_all('Usage Quarantine Receipt',filters=filters,fields=['name','payload','payload_digest','rejection_reason','operator_identity','operator_reason','periods','recovery_evidence'])
     result=[]
     for r in sorted(rows,key=lambda r:r.name):
         if period is not None and period not in json.loads(r.periods): continue
@@ -80,5 +92,5 @@ def visible(project,period=None,session=None):
         identity={key:checkpoint[key] for key in ('source_id','boot_id','execution_generation','leg_type','sequence','window_start','window_end')}
         result.append(dict(receipt=r.name,payload_digest=r.payload_digest,rejection_reason=r.rejection_reason,
                            operator_identity=r.operator_identity,operator_reason=r.operator_reason,
-                           quantity='0',disposition='quarantined',waived=True,**identity))
+                           quantity='0',disposition='quarantined',waived=True,**(dict(recovery=json.loads(r.recovery_evidence)) if r.recovery_evidence else {}),**identity))
     return result

@@ -177,3 +177,38 @@ def test_quarantine_review_exposes_exact_window_and_identity():
     assert row['quantity']=='0' and row['waived'] is True
     doc=frappe.get_doc('Usage Quarantine Receipt',receipt['receipt'])
     assert doc.payload==raw and doc.payload_digest==hashlib.sha256(raw.encode()).hexdigest()
+
+
+def test_known_fixed_reset_requires_exact_custody_and_keeps_high_water():
+    import hashlib
+    from jetbridge_control.metering.quarantine import quarantine
+    b=sample();b.update(leg_type='duration',source_id='connection-'+b['connection']+'-duration-2026-11',cumulative='100')
+    ledger.accept(b)
+    bad={**b,'sequence':'2','cumulative':'19'};raw=json.dumps(bad)
+    evidence=dict(rejection_code='counter_reset_requires_generation',fixing_commit='cd241301a8e3ce30318202480c900de5b1580557',payload_sha256=hashlib.sha256(raw.encode()).hexdigest(),prior_high_water=dict(sequence='1',cumulative='100',window_end=b['window_end']))
+    request=dict(checkpoint=raw,reason='Reviewed source accumulator deletion fixed by referenced commit',recovery=evidence)
+    result=quarantine(request,'operator')
+    assert result['quantity']=='0'
+    assert ledger.accept(bad)==result
+    view=ledger.evidence(dict(project=b['project'],session=frappe.db.get_value('Connection Intent',b['connection'],'session')))
+    assert view['watermarks'][0]['cumulative']=='100'
+    assert view['quarantine_receipts'][0]['recovery']==evidence
+    with pytest.raises(ControlError,match='counter_reset_requires_generation'):
+        ledger.accept({**bad,'sequence':'3','cumulative':'28'})
+    assert ledger.accept({**bad,'sequence':'4','cumulative':'120'})['accepted']
+    with pytest.raises(ControlError,match='quarantine_conflict'):
+        quarantine({**request,'recovery':{**evidence,'fixing_commit':'unknown'}},'operator')
+
+
+@pytest.mark.parametrize('mutation',[None,{'rejection_code':'ambiguous_window'},{'fixing_commit':'unknown'},{'payload_sha256':'0'*64},{'prior_high_water':{'sequence':'1','cumulative':'99','window_end':'unknown'}}])
+def test_reset_recovery_refuses_missing_or_unproven_evidence(mutation):
+    import hashlib
+    from jetbridge_control.metering.quarantine import quarantine
+    b=sample();b.update(leg_type='duration',source_id='connection-'+b['connection']+'-duration-2026-11')
+    ledger.accept(b)
+    raw=json.dumps({**b,'sequence':'2','cumulative':'19'})
+    recovery=dict(rejection_code='counter_reset_requires_generation',fixing_commit='cd241301a8e3ce30318202480c900de5b1580557',payload_sha256=hashlib.sha256(raw.encode()).hexdigest(),prior_high_water=dict(sequence='1',cumulative='100',window_end=b['window_end']))
+    request=dict(checkpoint=raw,reason='Reviewed known defect')
+    if mutation is not None:request['recovery']={**recovery,**mutation}
+    with pytest.raises(ControlError,match='invalid_reset_recovery_evidence'):quarantine(request,'operator')
+    with pytest.raises(ControlError,match='counter_reset_requires_generation'):ledger.accept(json.loads(raw))

@@ -33,3 +33,18 @@ and future attached remote tracks. Device removal selects the default input/outp
 Pre-approved test seams: gateway WebSocket, packed SDK, real browsers including
 the authenticated isolated pilot. Evidence and qualification limits belong in
 [the feature evidence](../daily-features-evidence.md).
+
+## Batch C activity additions
+
+`createPoll(question, options)`, `votePoll(poll, option)`, `closePoll(poll)` and
+`pinChat(message | null)` share the same session state and authority fan-out.
+Host/cohost policy is rechecked for create, close and pin; legacy grants require
+`moderate_hands`. Guests may vote. A subject has one changeable vote per poll,
+including across endpoint reconnects, and closing freezes voting. Polls use
+server-generated IDs and timestamps, 2–10 distinct options, a 1,024-byte question
+and 256-byte options. Room history holds at most 20 polls; only a closed poll may
+be evicted. A pinned message retains its original stamped message even when the
+ordinary 100-message history rolls past it. Late joiners receive polls and pin.
+Creation allows three events per ten seconds; votes, closes and pins allow ten
+per ten seconds at the authenticated endpoint rate key. Unknown fields reject.
+React/Vue session interfaces and panels consume the same immutable SDK snapshot.

@@ -70,3 +70,33 @@ The operator API is powerful and must be restricted to the private control plane
 Existing database disaster-recovery and independent-storage qualifications remain
 open; a receipt in control is independent of the gateway spool, not proof against
 loss of both databases. No paid-meter enablement follows from this decision.
+
+## Amendment: known fixed duration accumulator reset (2026-11-14)
+
+The user authorized recovery of the Batch C retained dev head. The operator may
+also quarantine `counter_reset_requires_generation` for the connection duration
+accumulator deletion fixed by `cd241301a8e3ce30318202480c900de5b1580557`.
+This is an explicit per-checkpoint review, never an intake exemption. Admission
+requires authenticated operator identity and a nonempty reason attributing the
+record to that defect, control reproducing the exact rejection under the Project
+lock, the referenced allowlisted fixing commit, a duration source bound to the
+checkpoint's connection, exact UTF-8 bytes and matching SHA-256, and a supplied
+prior accepted high water (sequence, cumulative, window end) matching control.
+The immutable receipt additionally stores that recovery evidence; ledger high
+water and all prior usage remain unchanged. Missing/mismatched evidence refuses.
+Operator retries must match the entire original recovery evidence as well.
+
+The queued suffix remains untouched and delivers in FIFO order through ordinary
+fleet intake. If another head under the defective identity decreases below the
+preserved high water, delivery stops again. Each such row requires its own exact
+export, review and explicit CLI request with the same admission conditions. No
+generation is invented and no suffix is replayed out of order. Rows that meet
+ordinary intake validation deliver normally. Every quarantine remains zero
+charge, and its cumulative remains an exclusion floor. This deliberately waives
+unprovable historical intervals rather than reconstructing or double billing
+usage. No metering enablement or general counter-reset relaxation follows.
+
+For this recovery pass `--recovery-evidence <reviewed.json>` to the quarantine
+CLI; the JSON has `rejection_code`, `fixing_commit`, `payload_sha256`, and
+`prior_high_water` with `sequence`, `cumulative`, `window_end`. Provision the dev
+operator using the mode-0600 token/hash files above, never displaying the token.

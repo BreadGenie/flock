@@ -21,7 +21,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    if(process.env.METER_TRACE==='1')console.log('METER_CONTROL_EVIDENCE',JSON.stringify({path,requestedAt,at:Date.now(),elapsedMs:Date.now()-requestedAt,serverTiming:response.headers.get('server-timing'),watermarks:view.watermarks.filter((m:any)=>m.leg_type==='direct')}));
    return view;
   };
-  const context=await browser.newContext({permissions:['camera','microphone']});
+  const context=await browser.newContext(browser.browserType().name()==='firefox'?{}:{permissions:['camera','microphone']});
   await context.addInitScript(()=>{
    const Native=window.RTCPeerConnection;(window as any).meterPeerConnections=[];
    window.RTCPeerConnection=class extends Native{
@@ -31,7 +31,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
   try{
    const pages=[await context.newPage(),await context.newPage()];
    for(const [index,page] of pages.entries()){
-    await page.goto('http://127.0.0.1:7881'+(path==='relay'?'?ice=relay&turn=udp':''));
+    await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT??7881}`+(path==='relay'?'?ice=relay&turn=udp':''));
     await page.locator('#room').fill(room);await page.locator('#subject').fill('meter-'+index);
     await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
     await page.locator('#camera').click();await page.locator('#mic').click();
@@ -120,7 +120,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
 });
 for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches direct relay direct':'restarts ICE'} in-call and preserves eligible connection duration`,async({browser})=>{
  test.skip(forceSwitch && process.env.RUN_PATH_CHURN!=='1','Open qualification: phase-c-followups/07; RUN_PATH_CHURN=1 reproduces host-pair retention');
- const context=await browser.newContext({permissions:['camera','microphone']});
+ const context=await browser.newContext(browser.browserType().name()==='firefox'?{}:{permissions:['camera','microphone']});
  // Browser fault fixture: use WebRTC's public configuration interface to force
  // a path switch; no SDK handler or gateway metering internals are inspected.
  await context.addInitScript(()=>{
@@ -134,7 +134,7 @@ for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches 
   const pages=[await context.newPage(),await context.newPage()];
   const room='restart-'+randomUUID();
   for(let i=0;i<2;i++){
-   await pages[i].goto('http://127.0.0.1:7881');
+   await pages[i].goto(`http://127.0.0.1:${process.env.DEMO_PORT??7881}`);
    await pages[i].locator('#room').fill(room);await pages[i].locator('#subject').fill('restart-'+i);
    await pages[i].locator('#join').click();await expect(pages[i].locator('#status')).toHaveText('joined');
    await pages[i].locator('#mic').click();

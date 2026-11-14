@@ -32,3 +32,6 @@ artifacts/*.tgz
 !docs/batch-6b-artifacts/**/*.log
 
 !docs/sdk-platform-hooks-artifacts/*.log
+
+# Batch C local qualification evidence.
+!docs/batch-c-artifacts/*.log

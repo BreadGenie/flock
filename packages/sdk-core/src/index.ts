@@ -68,7 +68,8 @@ export type ChatMessage=Readonly<{id:string;connection:string;subject:string;tim
 export type RaisedHand=Readonly<{subject:string;endpoint:string;connection:string;time:number;order:number}>;
 export type ReactionEmoji='👍'|'👏'|'❤️'|'😂'|'🎉';
 export type Reaction=Readonly<{connection:string;subject:string;emoji:ReactionEmoji;time:number;expiresAt:number}>;
-export type DailyState=Readonly<{messages:readonly ChatMessage[];hands:readonly RaisedHand[];reactions:readonly Reaction[]}>;
+export type Poll=Readonly<{id:string;question:string;options:readonly string[];tallies:readonly number[];subject:string;connection:string;time:number;closed:boolean}>;
+export type DailyState=Readonly<{polls?:readonly Poll[];pinned?:ChatMessage|null;messages:readonly ChatMessage[];hands:readonly RaisedHand[];reactions:readonly Reaction[]}>;
 export const REACTION_EMOJI:readonly ReactionEmoji[]=Object.freeze(['👍','👏','❤️','😂','🎉']);
 export type ParticipantRole='host'|'cohost'|'member'|'guest';
 export type LobbyEntry=Readonly<{id:string;revision:string;connection:string;subject:string;name:string;role:ParticipantRole}>;
@@ -94,13 +95,17 @@ export class Call {
   async admitAll(){return this.decideLobby('admit',(await this.lobbySnapshot()).waiting);}
   setRole(subject:string,role:'member'|'cohost'){return this.request('setRole',{subject,role,operation_id:crypto.randomUUID()});}
 
-  daily:DailyState=Object.freeze({messages:[],hands:[],reactions:[]});
+  daily:DailyState=Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null});
   onDaily?: (state:DailyState)=>void;
   private reactionTimer?:ReturnType<typeof setTimeout>;
   private updateDaily(patch:Partial<DailyState>){
-    this.daily=Object.freeze({...this.daily,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,Object.freeze(v.map((row:any)=>Object.freeze({...row})))]))});
+    this.daily=Object.freeze({...this.daily,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,Array.isArray(v)?Object.freeze(v.map((row:any)=>Object.freeze({...row,...row.options?{options:Object.freeze([...row.options]),tallies:Object.freeze([...row.tallies])}:{}}))):v?Object.freeze({...v}):v]))});
     this.onDaily?.(this.daily);
   }
+  createPoll(question:string,options:readonly string[]):Promise<Poll>{return this.request('createPoll',{question,options});}
+  votePoll(poll:string,option:number):Promise<Poll>{return this.request('votePoll',{poll,option});}
+  closePoll(poll:string):Promise<Poll>{return this.request('closePoll',{poll});}
+  pinChat(message:string|null):Promise<ChatMessage|null>{return this.request('pinChat',{message});}
   sendChat(text:string):Promise<ChatMessage>{return this.request('sendChat',{text});}
   setHand(raised:boolean,connection?:string):Promise<readonly RaisedHand[]>{return this.request('setHand',{raised,...connection?{connection}:{}});}
   react(emoji:ReactionEmoji):Promise<Reaction>{return this.request('react',{emoji});}
@@ -154,7 +159,7 @@ export class Call {
         if(!committed){failed=true;failure=cause;return;}
         if(this.processing.get(source)?.track!==output.track || raw.readyState!=='live')return;
         this.onProcessorError?.({code:'processor_failed',source,cause});
-        void this.setProcessor(source,undefined).catch(error=>this.onError?.(error));
+        void this.setProcessor(source,undefined).catch(error=>this.reportError(error));
       };
       output=await processor(raw,{onError});
       if(failed){if(output.track!==raw)output.track.stop();this.disposeProcessor(source,output);throw failure;}
@@ -308,7 +313,7 @@ export class Call {
   private kickRosterSync(){
     if(this.rosterSync){this.rosterDirty=true;return;}
     if(this.rosterSummaryTimer)clearTimeout(this.rosterSummaryTimer);
-    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.onError?.(e));},1000);
+    this.rosterSummaryTimer=setTimeout(()=>{this.rosterSummaryTimer=undefined;this.lastRosterSyncAt=Date.now();void this.syncRoster().catch(e=>this.reportError(e));},1000);
   }
   private syncRoster():Promise<void> {
     this.rosterDirty=true;
@@ -445,7 +450,15 @@ export class Call {
       const read=pending;
       void pending.finally(()=>{if(this.statsReads.get(media)===read)this.statsReads.delete(media);});
     }
-    try {return await this.measureHealthPhase('id' in media?String(media.id):'native','native_stats',()=>Promise.race([pending!,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]));}
+    try {
+      const rows=await this.measureHealthPhase('id' in media?String(media.id):'native','native_stats',()=>Promise.race([pending!,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]));
+      for(const r of rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
+        const values:Record<string,number>={};
+        for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
+        this.reportMedia.push({at:Date.now(),kind:r.kind==='audio'?'audio':'video',values});
+      }
+      this.reportMedia=this.reportMedia.slice(-64);return rows;
+    }
     catch {return [];}
     finally {clearTimeout(timer);}
   }
@@ -644,7 +657,7 @@ export class Call {
       path.state="exhausted";
       if(!path.reported){
         path.reported=true;
-        this.recordHealth(id,"exhausted");this.onError?.(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
+        this.recordHealth(id,"exhausted");this.reportError(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
       }
     }
     return path;
@@ -722,6 +735,7 @@ export class Call {
   private buffered: { id: string; connection?: string; expected?:boolean }[] = [];
   private change(state: State) {
     this.state = state;
+    this.reportStates.push({at:Date.now(),state});this.reportStates=this.reportStates.slice(-32);
     this.onStateChange?.(state);
   }
   async connect(url: string) {
@@ -730,7 +744,7 @@ export class Call {
         "invalid_state",
         "Leave before connecting again",
       );
-    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[]});
+    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(!this.recovering)this.authorityRoute=undefined;
     this.signalingUrl = url;
@@ -774,6 +788,7 @@ export class Call {
         if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {
         if(!this.daily.messages.some(row=>row.id===m.data.id))this.updateDaily({messages:[...this.daily.messages,m.data].slice(-100)});
+      } else if (m.event === "dailyActivity") {this.updateDaily(m.data);
       } else if (m.event === "hands") {this.updateDaily({hands:m.data});
       } else if (m.event === "reaction") {this.receiveReaction(m.data);
       } else if (m.event === "sharedStage") {
@@ -811,7 +826,7 @@ export class Call {
       this.dispose(e.code === 4003 ? new AuthorizationError(closureCodes[e.reason] ?? "authority_closed", e.reason) : undefined);
       if (recover) void this.recover(sources, e.reason === "replacement_unavailable");
       if (e.code === 4003 && !recover)
-        this.onError?.(
+        this.reportError(
           new AuthorizationError(
             closureCodes[e.reason] ?? 'authority_closed',
             'Participant Connection closed: ' + (closureCodes[e.reason] ?? 'authority_closed'),
@@ -853,17 +868,16 @@ export class Call {
     }
   }
   private request(method: string, data: unknown = {},timeoutMs=10000): Promise<any> {
-    if (this.socket?.readyState !== WebSocket.OPEN)
-      return Promise.reject(
-        new JetbridgeError("not_connected", "Connect first"),
-      );
+    if (this.socket?.readyState !== WebSocket.OPEN){
+      const error=new JetbridgeError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
+    }
     const id = ++this.sequence;
     return this.measureHealthPhase(String(id),`signal:${method}`,()=>new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new JetbridgeError("request_timeout", `${method} timed out`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject:(error:Error)=>{this.rememberReportError(error);reject(error);}, timer });
       this.socket!.send(JSON.stringify({ id, method, data }));
     }));
   }
@@ -1064,7 +1078,7 @@ export class Call {
     const remaining = expires * 1000 - Date.now();
     this.renewalTimer = setTimeout(() => {
       void this.renew().catch(error => {
-        if(this.state !== 'closed'){this.onRecoveryChange?.("authority_required"); this.onError?.(error);}
+        if(this.state !== 'closed'){this.onRecoveryChange?.("authority_required"); this.reportError(error);}
       });
     }, Math.max(1, remaining - Math.min(30000, remaining / 2) - Math.random()*Math.min(15000,remaining/4)));
   }
@@ -1092,7 +1106,7 @@ export class Call {
         if (generation !== this.generation) return;
         if (error instanceof AuthorizationError && error.code === 'scope_mismatch') {
           this.socket?.close(); this.dispose();
-          this.onRecoveryChange?.('authority_required'); this.onError?.(error);
+          this.onRecoveryChange?.('authority_required'); this.reportError(error);
         }
         if (error instanceof AuthorizationError || attempt === 1) throw error;
       }
@@ -1213,7 +1227,7 @@ export class Call {
           if (!current()) return;
           if(e instanceof JetbridgeError && e.code==='policy_paused'){this.policyPaused.add(id);return;}
           const terminal = e instanceof AuthorizationError;
-          if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.onError?.(e as Error); return; }
+          if (terminal || attempt === 2) { this.exhaustedSubscriptions.add(id);this.reportError(e as Error); return; }
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
@@ -1222,7 +1236,7 @@ export class Call {
                 await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
               } catch (error) {
                 if (generation === this.generation) {
-                  this.socket?.close(); this.dispose(); this.onError?.(error as Error);
+                  this.socket?.close(); this.dispose(); this.reportError(error as Error);
                 }
               }
             }
@@ -1294,7 +1308,7 @@ export class Call {
       this.publications.set(source, producer);if(source!=='screen')this.previews.delete(source);if(this.retained.get(source)===track)this.retained.delete(source);this.applySenderDemand(producer.id);this.emitLocalTracks();
       producer.on("trackended", () => {
         if (this.publications.get(source) !== producer) return;
-        void (source==='screen'?this.unpublish(source):this.replaceInput(source,'')).catch((e) => this.onError?.(e));
+        void (source==='screen'?this.unpublish(source):this.replaceInput(source,'')).catch((e) => this.reportError(e));
       });
       return track;
     } catch (e) {
@@ -1345,7 +1359,7 @@ export class Call {
               this.publications.delete(source);this.desired.delete(source);
               if(old.readyState==='live'&&!this.retained.has(source))this.retained.set(source,old);
               producer.close();this.emitLocalTracks();
-              this.onError?.(rollbackError as Error);
+              this.reportError(rollbackError as Error);
               try {await this.request('closeProducer',{producerId:producer.id});}
               catch {this.socket?.close();this.dispose();}
             }
@@ -1400,6 +1414,40 @@ export class Call {
     consumers: {id:string;producerId:string;paused:boolean;preferredLayers?:{spatialLayer:number;temporalLayer?:number};currentLayers?:{spatialLayer:number;temporalLayer?:number}}[];
     transports: {id:string;direction:string}[];
   }> { return this.request("mediaInventory"); }
+  private reportMedia:{at:number;kind:string;values:Record<string,number>}[]=[];
+  private reportStates:{at:number;state:State}[]=[];
+  private reportErrors:{at:number;code:string}[]=[];
+  private rememberReportError(error:Error){
+    const candidate=(error as Error & {code?:string}).code;
+    const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','processor_failed','media_recovery_exhausted','not_connected','request_timeout','invalid_poll','invalid_option','poll_closed','rate_limited'].includes(candidate))?candidate:'other';
+    this.reportErrors.push({at:Date.now(),code});this.reportErrors=this.reportErrors.slice(-32);
+  }
+  private reportError(error:Error){this.rememberReportError(error);this.onError?.(error);}
+  /** Explicit local export. Only enumerated states and numeric stats leave the SDK.
+   * Never uploads, and never includes raw diagnostics, identities or device IDs. */
+  async createProblemReport():Promise<string>{
+    const allowedStates=['new','connecting','connected','disconnected','failed','closed','checking','completed'];
+    const media=await Promise.all([...this.publications.values(),...this.consumers.values()].slice(0,32).map(async m=>{
+      const rows=await this.boundedStats(m);
+      return rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4).map(r=>{
+        const values:Record<string,number>={};
+        for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
+        return {kind:m.kind==='audio'?'audio':'video',...values};
+      });
+    }));
+    let deviceKinds:string[]=[];
+    if(typeof navigator!=='undefined'&&navigator.mediaDevices){
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{const devices=await Promise.race([navigator.mediaDevices.enumerateDevices(),new Promise<MediaDeviceInfo[]>(resolve=>{timer=setTimeout(()=>resolve([]),500);})]);deviceKinds=[...new Set(devices.map(d=>d.kind).filter(k=>['audioinput','audiooutput','videoinput'].includes(k)))];}catch{}finally{clearTimeout(timer);}
+    }
+    const agent=typeof navigator==='undefined'?'':navigator.userAgent;
+    const browser=/Firefox\/(\d+)/.exec(agent)?.[0]??/Chrome\/(\d+)/.exec(agent)?.[0]??(/Version\/(\d+).*Safari/.exec(agent)?.[1]?'Safari':'unknown');
+    const history=this.healthPhases.slice(-64).map(e=>({at:e.at,phase:allowedStates.includes(e.phase.split(':').at(-1)!)?e.phase.split(':').at(-1):'other'}));
+    const layers=[...this.visibleDemand,...this.pinnedDemand].slice(0,32).map(d=>({spatial:Number.isFinite(d.spatialLayer)?d.spatialLayer:null,temporal:Number.isFinite(d.temporalLayer)?d.temporalLayer:null}));
+    const report={version:1,sdkVersion:'0.1.0',at:Date.now(),browser,state:this.state,states:this.reportStates.slice(-32),connectionHistory:history,media:media.flat(),recentMedia:this.reportMedia.slice(-64),errors:this.reportErrors.slice(-32),deviceKinds,selection:{visible:this.visibleDemand.length,pinned:this.pinnedDemand.length,layers}};
+    const encoded=JSON.stringify(report);
+    return new TextEncoder().encode(encoded).length<=32768?encoded:JSON.stringify({version:1,sdkVersion:'0.1.0',at:report.at,state:this.state,truncated:true});
+  }
   /** Redacted JSON suitable for a user-initiated problem report. No DOM discovery. */
   async exportDiagnostics(playback: {producerId:string;paused?:boolean;readyState?:number;playRejected?:boolean}[] = []):Promise<string> {
     const generation=this.generation;
@@ -1491,12 +1539,12 @@ export class Call {
           if (epoch !== this.recoveryEpoch) return;
           this.socket?.close(); this.dispose();
           if (error instanceof AuthorizationError && error.code !== "replacement_unavailable") {
-            this.onRecoveryChange?.("authority_required"); this.onError?.(error); return;
+            this.onRecoveryChange?.("authority_required"); this.reportError(error); return;
           }
           if (error instanceof AuthorizationError && error.code === "replacement_unavailable" && !takeover) {
             takeover = true; delays = [1000,2000,4000,8000,16000,32000]; attempt = -1;
           }
-          if (attempt === delays.length - 1) {this.onRecoveryChange?.("exhausted"); this.onError?.(error as Error);}
+          if (attempt === delays.length - 1) {this.onRecoveryChange?.("exhausted"); this.reportError(error as Error);}
         }
       }
     } finally { this.recovering = false; }
@@ -1517,7 +1565,7 @@ export class Call {
   private dispose(reason?: Error) {
     this.releasePreview();
     this.releaseProcessing('camera');this.releaseProcessing('mic');
-    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[]});
+    clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
     this.closeRetiredAudio();

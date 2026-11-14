@@ -150,7 +150,10 @@ def pending(b):
             else:
                 clauses.append("(project=%s and JSON_VALUE(payload,'$.session')=%s)")
                 values.extend([row['project'], row['session']])
-        rows=frappe.db.sql("""select name,payload from `tabOutbox` where delivered_at is null
+        # Topic is selective; millions of usage checkpoints intentionally remain
+        # undelivered here. MariaDB's rowid filter can otherwise drop topic from
+        # the range and scan every undelivered checkpoint for a tiny project.
+        rows=frappe.db.sql("""select name,payload from `tabOutbox` FORCE INDEX (delivered_at_topic_index) where delivered_at is null
             and topic in ('remove_participant','ban_subject','end_room','end_session','spotlight','close_endpoint')
             and ("""+' or '.join(clauses)+") order by creation asc limit 100", values, as_dict=True)
     else:

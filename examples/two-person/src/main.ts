@@ -70,9 +70,15 @@ action("mic", () => call.publishMic());
 action("screen", () => call.publishScreen());
 action("stopScreen", () => call.unpublish("screen"));
 action("leave", async () => {
-  await call.leave();
-  $("remote").replaceChildren();
-  ($("local") as HTMLVideoElement).srcObject = null;
+  const buttons = [$("join"), $("leave")] as HTMLButtonElement[];
+  for (const button of buttons) button.disabled = true;
+  try {
+    await call.leave();
+    $("remote").replaceChildren();
+    ($("local") as HTMLVideoElement).srcObject = null;
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
 });
 window.addEventListener("pagehide", () => void call.leave());
 // Expose the same SDK instance for the local synthetic-media acceptance test.

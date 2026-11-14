@@ -30,7 +30,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Pick<
+export type SessionCall = Partial<Pick<Call,'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -64,7 +64,7 @@ export type SessionCall = Pick<
 export class MeetingSession {
   private snapshot: MeetingSnapshot = Object.freeze({
     state: "idle",
-    daily:Object.freeze({messages:[],hands:[],reactions:[]}),unreadChat:0,
+    daily:Object.freeze({messages:[],hands:[],reactions:[],polls:[],pinned:null}),unreadChat:0,
     mediaHealth: Object.freeze([]),
     participants: Object.freeze([]),
     publications:Object.freeze([]),
@@ -105,7 +105,7 @@ export class MeetingSession {
       this.update({
         state,
         ...(state === "closed"
-          ? { admission:undefined, daily:{messages:[],hands:[],reactions:[]},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
+          ? { admission:undefined, daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
           : {}),
       });
     call.onError = (error) => this.reportError(error);
@@ -173,6 +173,11 @@ export class MeetingSession {
   decideLobby(decision:'admit'|'deny',entries:readonly import('./index.js').LobbyEntry[]){return this.action(()=>this.call.decideLobby(decision,entries));}
   admitAll(){return this.action(()=>this.call.admitAll());}
   setRole(subject:string,role:'member'|'cohost'){return this.action(()=>this.call.setRole(subject,role));}
+  createProblemReport(){return this.call.createProblemReport!();}
+  createPoll(question:string,options:readonly string[]){return this.action(()=>this.call.createPoll!(question,options));}
+  votePoll(poll:string,option:number){return this.action(()=>this.call.votePoll!(poll,option));}
+  closePoll(poll:string){return this.action(()=>this.call.closePoll!(poll));}
+  pinChat(message:string|null){return this.action(()=>this.call.pinChat!(message));}
   sendChat(text:string){return this.action(()=>this.call.sendChat(text));}
   setHand(raised:boolean,connection?:string){return this.action(()=>this.call.setHand(raised,connection));}
   react(emoji:ReactionEmoji){return this.action(()=>this.call.react(emoji));}
@@ -249,7 +254,7 @@ export class MeetingSession {
   leave = () => {
     if(typeof navigator!=="undefined")navigator.mediaDevices?.removeEventListener?.("devicechange",this.deviceChange);
     this.activation++;
-    this.update({daily:{messages:[],hands:[],reactions:[]},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
+    this.update({daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,recovery: undefined, sharedStage: undefined, mediaHealth: [],localTracks:{},remoteTracks:[],participants:[],publications:[]});
     return this.action(() => this.call.leave());
   };
   restartIce = () => this.action(() => this.call.restartIce());

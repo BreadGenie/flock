@@ -38,6 +38,21 @@ def _period(value):
     return value
 
 
+def _duration_observations(b, start, end):
+    # Legacy checkpoints retain the one-second bound. Coalesced checkpoints
+    # carry every native observation endpoint, including both window bounds.
+    observations=b.get('observations')
+    if observations is None:
+        if end-start>timedelta(seconds=1): raise ControlError('unbounded_liveness')
+        return
+    if not isinstance(observations,list) or not 2<=len(observations)<=32 or end-start>timedelta(seconds=10):
+        raise ControlError('unbounded_liveness')
+    try: points=[get_datetime(p) for p in observations]
+    except (TypeError,ValueError): raise ControlError('unbounded_liveness')
+    if points[0]!=start or points[-1]!=end or any(not timedelta(0)<hi-lo<=timedelta(seconds=1) for lo,hi in zip(points,points[1:])):
+        raise ControlError('unbounded_liveness')
+
+
 def _seals(project,period):
     return frappe.get_all('Usage Revision',filters=dict(project=project,period=period,sealed=1),fields=['payload'])
 
@@ -137,8 +152,10 @@ def _prefetch(checkpoints, cache):
         if b['leg_type']!='duration': continue
         try:
             start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
-            if start<=end and (end-start)<=timedelta(seconds=1): intervals.append((start,end,b['connection']))
-        except (KeyError,TypeError,ValueError): continue
+            if start<=end:
+                _duration_observations(b,start,end)
+                intervals.append((start,end,b['connection']))
+        except (ControlError,KeyError,TypeError,ValueError): continue
     if intervals:
         try: lo=min(i[0] for i in intervals); hi=max(i[1] for i in intervals)
         except TypeError: return
@@ -164,7 +181,7 @@ def accept(b, cache=None, persist=None, versions=None):
         if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
         period=end.strftime('%Y-%m')
         duration=b['leg_type']=='duration'
-        if duration and (end-start).total_seconds()>1: raise ControlError('unbounded_liveness')
+        if duration: _duration_observations(b,start,end)
         connection=cached(('connection',b['connection']),lambda:frappe.get_doc('Connection Intent',b['connection']))
         session=cached(('session',connection.session),lambda:frappe.get_doc('Session',connection.session))
         assignment=cached(('assignment',connection.session,b['execution_generation']),lambda:frappe.db.exists('Execution Assignment',digest([project,connection.session,b['execution_generation']])))

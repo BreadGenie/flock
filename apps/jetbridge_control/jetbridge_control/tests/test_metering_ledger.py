@@ -94,3 +94,14 @@ def test_evidence_exports_latest_accepted_event_window_per_source():
     assert mark['cumulative']=='250'
     assert mark['window_end']==b['window_end']
     assert mark['leg_type']=='direct'
+
+def test_coalesced_duration_requires_every_bounded_native_observation():
+    from datetime import timedelta
+    b=sample();base=datetime.now().replace(microsecond=0)-timedelta(seconds=10)
+    points=[str(base+timedelta(milliseconds=i*500)) for i in range(11)]
+    row={**b,'leg_type':'duration','cumulative':'5000','window_start':points[0],'window_end':points[-1]}
+    with pytest.raises(ControlError,match='unbounded_liveness'): ledger.accept(row)
+    with pytest.raises(ControlError,match='unbounded_liveness'):
+        ledger.accept({**row,'observations':[points[0],points[-1]]})
+    assert ledger.accept({**row,'observations':points})['quantity']=='5000'
+    assert ledger.accept({**row,'source_id':'overlapping-transport','observations':points})['quantity']=='0'

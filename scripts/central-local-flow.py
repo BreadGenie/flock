@@ -30,6 +30,22 @@ try:
         path.write_text(json.dumps(dict(id=project, secret=secret)))
         path.chmod(0o600)
         frappe.db.commit()
+    elif action == 'cleanup':
+        import re
+        from jetbridge_control.benchmark_cleanup import pending_projects,delete_project_rows
+        from jetbridge_control.authority.operations import lock
+        if not re.fullmatch(r'central-[0-9a-f-]{36}',project):raise ValueError('not_a_central_fixture')
+        path=ROOT / f'.dev/data/backend-{project}.json'
+        credential=json.loads(path.read_text())
+        assert credential['id']==project
+        lock(project)
+        hashed=hashlib.sha256(credential['secret'].encode()).hexdigest()
+        assert frappe.db.get_value('Backend Credential',hashed,'project')==project
+        assert not frappe.db.exists('Site Project',dict(project=project))
+        if project in pending_projects(ROOT/'.dev'):
+            print('retained_pending');sys.exit(0)
+        delete_project_rows(project);frappe.db.commit();path.unlink()
+        print('cleaned')
     elif action == 'quantity':
         rows = frappe.get_all('Usage Ledger Entry', filters=dict(project=project,unit='inner_transport_octets'), pluck='quantity')
         print(sum(int(q) for q in rows))

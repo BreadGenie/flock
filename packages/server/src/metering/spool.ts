@@ -12,6 +12,7 @@ export class Spool {
   mkdirSync(dirname(path),{recursive:true,mode:0o700});
   this.db=new DatabaseSync(path);
   this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+   CREATE TABLE IF NOT EXISTS observations(identity TEXT PRIMARY KEY, body TEXT NOT NULL, emitted INTEGER NOT NULL DEFAULT 0);
    CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, body TEXT NOT NULL, ack INTEGER NOT NULL DEFAULT 0);
    CREATE INDEX IF NOT EXISTS records_pending ON records(ack,id);
    CREATE TABLE IF NOT EXISTS delivery_rejection(id INTEGER PRIMARY KEY, code TEXT NOT NULL, since INTEGER NOT NULL);
@@ -85,6 +86,51 @@ export class Spool {
    this.db.exec('COMMIT');
   }catch(error){this.db.exec('ROLLBACK');throw error;}
  }
+ // Native observations remain FULL-durable every 500 ms. Only contiguous
+ // duration windows coalesce; gaps and source changes retain separate evidence.
+ observeMany(samples:Record<string,unknown>[],force=false,promptConnections:ReadonlySet<string>=new Set()){
+  this.db.exec('BEGIN IMMEDIATE');
+  try{
+   for(const sample of samples){
+    const identity=JSON.stringify([sample.project,sample.source_id,sample.boot_id,sample.execution_generation,sample.leg_type]);
+    const prior=this.db.prepare('SELECT body,emitted FROM observations WHERE identity=?').get(identity) as any;
+    let body:any={...sample},emitted=prior?.emitted??0;
+    const old=prior?.body?JSON.parse(prior.body):undefined;
+    const duration=sample.leg_type==='duration';
+    const publish=(value:any)=>this.db.prepare('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(value));
+    if(old && duration && (old.window_end!==sample.window_start || Date.parse(String(sample.window_end))-Date.parse(old.window_start)>10000)){publish(old);emitted++;}
+    else if(old){
+     if(duration)body={...body,window_start:old.window_start,observations:[...(old.observations??[old.window_start,old.window_end]),sample.window_end]};
+    }
+    const start=duration?body.window_start:(old?.checkpoint_start??sample.window_end);
+    if(!duration)body.checkpoint_start=start;
+    // Overlapping native transports can add several union endpoints per tick.
+    // Publish before exceeding control's unchanged 32-point liveness bound.
+    if(force || (duration&&body.observations?.length>=32) || (!duration&&promptConnections.has(String(sample.connection))) || emitted<4 || Date.parse(String(body.window_end))-Date.parse(String(start))>=(duration?9000:4000)){
+     const {checkpoint_start,...checkpoint}=body;publish(checkpoint);body=null;emitted++;
+    }
+    if(!prior && (this.db.prepare('SELECT COUNT(*) AS n FROM observations').get() as any).n>=(this.limits.maxActive??10000))throw Error('metering_active_full');
+    this.db.prepare('INSERT INTO observations VALUES(?,?,?) ON CONFLICT(identity) DO UPDATE SET body=excluded.body,emitted=excluded.emitted').run(identity,JSON.stringify(body),emitted);
+   }
+   this.db.exec('COMMIT');
+  }catch(error){this.db.exec('ROLLBACK');throw error;}
+  this.drainDeferred();
+ }
+ checkpoint(){this.flushObservations(undefined,false);}
+ private flushObservations(source?:string,retire=true){
+  this.db.exec('BEGIN IMMEDIATE');
+  try{
+   const rows=this.db.prepare('SELECT identity,body FROM observations').all() as any[];
+   for(const row of rows){
+    const body=JSON.parse(row.body);if(source && body?.source_id!==source && JSON.parse(row.identity)[1]!==source)continue;
+    if(body){const {checkpoint_start,...checkpoint}=body;this.db.prepare('INSERT INTO deferred(body) VALUES(?)').run(JSON.stringify(checkpoint));}
+    if(retire)this.db.prepare('DELETE FROM observations WHERE identity=?').run(row.identity);
+    else this.db.prepare("UPDATE observations SET body='null' WHERE identity=?").run(row.identity);
+   }
+   this.db.exec('COMMIT');
+  }catch(error){this.db.exec('ROLLBACK');throw error;}
+  this.drainDeferred();
+ }
  private drainDeferred(){
   const rows=this.db.prepare('SELECT id,body FROM deferred ORDER BY id LIMIT 32').all() as any[];
   if(!rows.length)return;
@@ -151,6 +197,7 @@ export class Spool {
   this.drainRestartTails();
  }
  recover(){
+  this.flushObservations();
   // Reserve restart custody independently of the full pending-record budget.
   // The source cursor and every pending checkpoint remain untouched.
   this.db.exec('BEGIN IMMEDIATE');
@@ -174,6 +221,7 @@ export class Spool {
   }
  }
  finish(source:string){
+  this.flushObservations(source);
   const latest=new Map<string,any>();
   for(const row of [...this.db.prepare("SELECT body FROM active WHERE json_extract(body,'$.source_id')=?").all(source),
    ...this.db.prepare(`SELECT body FROM deferred WHERE id IN (
@@ -190,7 +238,9 @@ export class Spool {
   const end=typeof row?.windowEnd==='string'?Date.parse(row.windowEnd.replace(' ','T')+(/(?:Z|[+-]\d\d:\d\d)$/.test(row.windowEnd)?'':'Z')):NaN;
   const oldest=this.db.prepare("SELECT json_extract(body,'$.window_end') AS end FROM records WHERE ack=0 ORDER BY id LIMIT 1").get() as any;
   const oldestMs=typeof oldest?.end==='string'?Date.parse(oldest.end.replace(' ','T')+(/(?:Z|[+-]\d\d:\d\d)$/.test(oldest.end)?'':'Z')):NaN;
-  return {pending,lastBatch:this.lastBatch,deferred:(this.db.prepare('SELECT COUNT(*) AS n FROM deferred').get() as any).n,oldestPendingAgeSeconds:Number.isFinite(oldestMs)?Math.max(0,(Date.now()-oldestMs)/1000):null,deliveryRecordsPerSecond:this.delivered/Math.max(1,(Date.now()-this.deliveryStarted)/1000),rejected:row?{id:row.id,code:row.code,windowEnd:row.windowEnd,windowAgeSeconds:Number.isFinite(end)?Math.max(0,(Date.now()-end)/1000):undefined,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file>'}:null};
+  const used=(this.db.prepare('SELECT COUNT(*) AS n FROM cursors').get() as any).n as number;
+  const limit=this.limits.maxCursors??100000;
+  return {pending,cursors:{used,limit,full:used>=limit},lastBatch:this.lastBatch,deferred:(this.db.prepare('SELECT COUNT(*) AS n FROM deferred').get() as any).n,oldestPendingAgeSeconds:Number.isFinite(oldestMs)?Math.max(0,(Date.now()-oldestMs)/1000):null,deliveryRecordsPerSecond:this.delivered/Math.max(1,(Date.now()-this.deliveryStarted)/1000),rejected:row?{id:row.id,code:row.code,windowEnd:row.windowEnd,windowAgeSeconds:Number.isFinite(end)?Math.max(0,(Date.now()-end)/1000):undefined,ageSeconds:Math.max(0,(Date.now()-row.since)/1000),quarantineCommand:'python3 scripts/quarantine-checkpoint.py --checkpoint <reviewed-exact-head.json> --reason <reviewed-reason> --operator-credential-file <private-file>'}:null};
  }
  close(){this.db.close();}
 }
