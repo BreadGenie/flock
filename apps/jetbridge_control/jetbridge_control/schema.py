@@ -26,6 +26,8 @@ def after_migrate():
         ('Usage Quarantine Receipt', ['project', 'connection']),
         ('Usage Quarantine Receipt', ['project', 'session']),
         ('Outbox', ['delivered_at', 'topic']),
+        ('Outbox', ['project']),
+        ('Grant', ['project']),
         ('Webhook Event', ['room', 'delivered', 'sequence']),
         ('Webhook Event', ['delivered', 'next_at', 'lease_until']),
     ]:

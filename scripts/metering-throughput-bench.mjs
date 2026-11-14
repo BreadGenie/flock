@@ -1,4 +1,4 @@
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -8,6 +8,11 @@ import {Spool} from '../packages/server/src/metering/spool.ts';
 import {openStore} from '../packages/server/src/store.ts';
 // Run with: node_modules/.bin/tsx scripts/metering-throughput-bench.mjs [rooms] [participantsPerRoom]
 // Creates isolated authority fixtures and drains its own durable spool normally.
+// Serialize fixture creation, delivery and deletion with operator cleanup.
+if(process.env.JETBRIDGE_BENCH_LOCKED!=='1'){
+ const child=spawnSync('flock',[resolve('.dev/throughput-bench.lock'),process.execPath,...process.execArgv,...process.argv.slice(1)],{stdio:'inherit',env:{...process.env,JETBRIDGE_BENCH_LOCKED:'1'}});
+ process.exit(child.status??1);
+}
 const relay=process.env.METER_BENCH_RELAY==='1';
 const rooms=Number(process.argv[2]??1),perRoom=Number(process.argv[3]??25),ticks=Number(process.env.METER_BENCH_TICKS??5);
 assert.ok(Number.isInteger(rooms)&&rooms>0&&rooms<=100);
@@ -59,4 +64,8 @@ try{
  console.log('METERING_THROUGHPUT',JSON.stringify(result));
  assert.equal(direct,BigInt(result.expectedDirect));assert.equal(duration,BigInt(result.expectedDuration));assert.equal(turn,BigInt(result.expectedTurn));assert.equal(spool.health().pending,0);assert.equal(spool.health().deferred,0);
  assert.ok(deliveryRate>=generationRate*1.5,`delivery ${deliveryRate.toFixed(1)} lacks 50% headroom over generation ${generationRate}`);
-}finally{spool.close();}
+}finally{
+ spool.close();
+ // Pending or active evidence retains its fixture, including failed runs.
+ execFileSync(resolve('.dev/control-bench/env/bin/python'),['-m','jetbridge_control.benchmark_cleanup','--project',fixture.project],{stdio:'inherit'});
+}
