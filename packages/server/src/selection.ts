@@ -1,22 +1,35 @@
 /** Room-wide level history; a receiver excludes itself before choosing three slots. */
 export class AudioSelection {
   constructor(private challengerHoldMs=200,private challengerMarginDb=6,private freshnessMs=800){}
-  private levels=new Map<string,{db:number;at:number;epoch:number}>();
+  private levels=new Map<string,{db:number;at:number;epoch:number;silent?:boolean}>();
   private epoch=0;
   private slots=new Map<string,string[]>();
   private challengers=new Map<string,{id:string;since:number}>();
   private observed=false;
+  private observedAt=0;
   observe(rows:{id:string;db:number}[],now:number){
-    this.observed=true;++this.epoch;
+    this.observed=true;this.observedAt=now;++this.epoch;
     for(const r of rows)this.levels.set(r.id,{db:r.db,at:now,epoch:this.epoch});
+  }
+  silence(ids:string[]){
+    for(const id of ids){const level=this.levels.get(id);if(level)level.silent=true;}
+  }
+  private fresh(id:string,now:number){
+    if(!this.observed)return true;
+    const level=this.levels.get(id);if(!level)return false;
+    // A delayed observer callback is unknown, not evidence that every speaker
+    // stopped. Explicit native silence still ages against wall time. Bound
+    // unknown retention by the existing 800 ms room-level observation horizon.
+    const clock=level.silent?now:this.observedAt;
+    return clock-level.at<this.freshnessMs && now-level.at<Math.max(800,this.freshnessMs);
   }
   private compare(a:string,b:string){
     const x=this.levels.get(a),y=this.levels.get(b);
     return (y?.db??-127)-(x?.db??-127);
   }
-  rank(candidates:string[],now:number){return candidates.filter(id=>!this.observed||now-(this.levels.get(id)?.at??0)<this.freshnessMs).sort((a,b)=>this.compare(a,b));}
+  rank(candidates:string[],now:number){return candidates.filter(id=>this.fresh(id,now)).sort((a,b)=>this.compare(a,b));}
   select(receiver:string,candidates:string[],now:number){
-    const ranked=candidates.filter(id=>!this.observed || now-(this.levels.get(id)?.at??0)<this.freshnessMs).sort((a,b)=>this.compare(a,b));
+    const ranked=candidates.filter(id=>this.fresh(id,now)).sort((a,b)=>this.compare(a,b));
     const selected=(this.slots.get(receiver)??[]).filter(id=>ranked.includes(id));
     for(const id of ranked)if(selected.length<3&&!selected.includes(id))selected.push(id);
     const challenger=ranked.find(id=>!selected.includes(id));

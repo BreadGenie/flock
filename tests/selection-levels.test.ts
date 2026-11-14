@@ -39,3 +39,25 @@ test('ordinary speakers tolerate one missing window but retire after three missi
  assert.deepEqual(ordinary.select('receiver',ids,300),['a','b','challenger']);
  assert.deepEqual(larger.select('receiver',ids,300),['a','b','retired']);
 });
+
+test('a delayed observer report does not turn continuing speakers into silence',()=>{
+ const selection=new AudioSelection(0,3,300),ids=['a','b','c','quiet'];
+ selection.observe([{id:'a',db:-10},{id:'b',db:-20},{id:'c',db:-30},{id:'quiet',db:-60}],0);
+ assert.deepEqual(selection.select('receiver',ids,0),['a','b','c']);
+ assert.deepEqual(selection.select('receiver',ids,400),['a','b','c'],'missing telemetry cannot cause needless receive SDP churn');
+ selection.observe([{id:'a',db:-10},{id:'b',db:-20},{id:'c',db:-30},{id:'quiet',db:-15}],500);
+ assert.deepEqual(selection.select('receiver',ids,500),['a','b','quiet'],'a measured challenger still switches immediately');
+ assert.deepEqual(selection.select('receiver',ids,1300),[],'unknown telemetry retention stays bounded');
+});
+
+test('explicit silence retires its sources on the unchanged ordinary-room deadline',()=>{
+ const selection=new AudioSelection(0,3,300),ids=['a','b','c','quiet'];
+ selection.observe([{id:'a',db:-10},{id:'b',db:-20},{id:'c',db:-30},{id:'quiet',db:-60}],0);
+ assert.deepEqual(selection.select('receiver',ids,0),['a','b','c']);
+ selection.silence(['c']);
+ assert.deepEqual(selection.select('receiver',ids,200),['a','b','c']);
+ assert.deepEqual(selection.select('receiver',ids,300),['a','b','quiet']);
+ assert.deepEqual(selection.select('receiver',ids,400),['a','b','quiet'],'another shard without a silence event keeps its speakers');
+ selection.silence(['a','b','quiet']);
+ assert.deepEqual(selection.select('receiver',ids,400),[]);
+});

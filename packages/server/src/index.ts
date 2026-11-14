@@ -613,7 +613,7 @@ export async function start(
                 if(!room){room=createRoom(g.project,g.session);rooms.set(key,room);}
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
-                  room.shards.add(home.shard);const currentRoom=room;
+                  room.shards.add(home.shard);const currentRoom=room,observedShard=home.shard;
                   // Volume reports only feed the level history; selection and the
                   // shared stage recompute on the room's 200 ms cadence. Fanning
                   // a full reconciliation out to every peer per shard report
@@ -622,6 +622,10 @@ export async function start(
                   // A change in the room's leading microphones reconciles at once,
                   // and again after the large-room challenger hold. Ordinary rooms
                   // already use a 100 ms averaged level window without an extra hold.
+                  observedShard.observer.on('silence',()=>{
+                    currentRoom.audio.silence([...audioOwners(currentRoom)].filter(([,owner])=>owner.shard===observedShard).map(([id])=>id));
+                    reconcileAudio(currentRoom);
+                  });
                   home.shard.observer.on('volumes',rows=>{
                     const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
                     const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();
