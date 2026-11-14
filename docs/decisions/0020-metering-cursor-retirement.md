@@ -51,6 +51,13 @@ payloads at an old sequence conflict. A new sequence after either terminal reaso
 now refuses with source_closed, including in request-local batch projections.
 Retirement itself writes no control state and cannot reset any high water.
 
+Deferred promotion pauses at either the pending-record or cursor budget, retaining
+the exact FIFO suffix. Neither delivery nor recovery throws solely because that
+new source cannot yet obtain a cursor: they must reach the asynchronous retirement
+sweep so terminal acknowledged sources can free capacity. Restart markers for
+those deferred sources remain in custody. Direct new-source append still refuses
+the full budget, and readiness remains false until capacity is freed.
+
 A lost response leaves the cursor intact. A changed sequence or newly staged
 observation while control responds prevents deletion. A crash before the FULL
 commit leaves the cursor; a crash after it leaves the identity fence. SQLite

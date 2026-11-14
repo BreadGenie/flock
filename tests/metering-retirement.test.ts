@@ -18,9 +18,9 @@ test('5000 sequential closed sources reconcile without exhausting a 50-source bu
  assert.equal(total,500000n);assert.equal(spool.health().pending,0);assert.equal(spool.health().cursors.used,0);
 });
 
-function fixture(t:any,maxPending=100){
+function fixture(t:any,maxPending=100,maxCursors=50){
  const dir=mkdtempSync(join(tmpdir(),'retirement-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
- const path=join(dir,'spool.sqlite');const spool=new Spool(path,maxPending,{maxCursors:50});t.after(()=>{try{spool.close();}catch(error){if((error as Error).message!=='database is not open')throw error;}});return {spool,path};
+ const path=join(dir,'spool.sqlite');const spool=new Spool(path,maxPending,{maxCursors});t.after(()=>{try{spool.close();}catch(error){if((error as Error).message!=='database is not open')throw error;}});return {spool,path};
 }
 const approve=async(rows:any[])=>({retired:rows});
 test('retirement requires control confirmation of the terminal acknowledgement',async t=>{
@@ -108,4 +108,19 @@ test('an acknowledged terminal with only a null staging entry cannot retire unti
  const {spool}=fixture(t);spool.observeMany([{...sample,waived:true,reason:'unprovable_close_tail'}]);await spool.flushBatch(accepted);
  await spool.retire(async()=>{assert.fail('null staging entry still owns this identity');});assert.equal(spool.health().cursors.used,1);
  spool.finish('s');await spool.retire(approve);assert.equal(spool.health().cursors.used,0);
+});
+
+
+test('full cursor capacity preserves deferred custody through delivery and recovery until retirement frees capacity',async t=>{
+ const {spool,path}=fixture(t,1,1);const delivered:any[]=[];
+ const send=async(rows:any[])=>{delivered.push(...rows);return accepted(rows);};
+ spool.append(sample);spool.finish('s');spool.retainMany([{...sample,source_id:'next'}]);
+ await spool.flushBatch(send);
+ assert.equal(spool.health().pending,0);assert.equal(spool.health().deferred,1);assert.equal(spool.health().cursors.full,true);
+ spool.close();const recovered=new Spool(path,1,{maxCursors:1});t.after(()=>recovered.close());
+ assert.doesNotThrow(()=>recovered.recover());
+ await recovered.retire(approve);await recovered.flushBatch(send);await recovered.retire(approve);
+ assert.deepEqual(delivered.map(r=>[r.source_id,r.sequence,r.reason]),[['s','1',undefined],['s','2','unprovable_close_tail'],['next','1',undefined],['next','2','gateway_restart']]);
+ assert.equal(recovered.health().pending,0);assert.equal(recovered.health().deferred,0);assert.equal(recovered.health().cursors.used,0);
+ assert.throws(()=>recovered.append(sample),/metering_source_retired/);
 });

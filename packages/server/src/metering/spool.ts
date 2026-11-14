@@ -144,7 +144,8 @@ export class Spool {
   try{
    for(const row of rows){
     try{this.append(JSON.parse(row.body));}
-    catch(error){if((error as Error).message==='metering_spool_full')break;throw error;}
+    // A saturated cursor budget must not prevent reaching the retirement sweep.
+    catch(error){if(['metering_spool_full','metering_cursor_full'].includes((error as Error).message))break;throw error;}
     this.db.prepare('DELETE FROM deferred WHERE id=?').run(row.id);
    }
    this.db.exec('COMMIT');
