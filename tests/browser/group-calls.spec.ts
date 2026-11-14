@@ -120,6 +120,11 @@ for(const count of (process.env.GROUP_SIZES??'3,6,10').split(',').map(Number))te
    console.log('GROUP_SWITCH_DIAGNOSTIC',JSON.stringify({count,run,switchAt,switches,traces:await Promise.all(pages.map(p=>p.evaluate(()=>({trace:(window as any).groupTrace,probe:(window as any).groupSpeakerProbe}))))}));
   }
   if(process.env.GROUP_SPEAKER_RUNS){
+   const values=measured.flat().map(r=>r.ms).filter((n):n is number=>n!==null).sort((a,b)=>a-b);
+   const percentile=(q:number)=>values[Math.ceil(values.length*q)-1];
+   const summary={browser:browser.browserType().name(),count,runs:measured.length,samples:values.length,p50:percentile(.5),p95:percentile(.95),max:values.at(-1)};
+   console.log('GROUP_SWITCH_SUMMARY',JSON.stringify(summary));
+   if(measured.length>=30)expect(summary.p95).toBeLessThan(800);
    for(const sample of measured)for(const row of sample){expect(row.ms).not.toBeNull();expect(row.ms!).toBeLessThan(1000);}
    return;
   }
