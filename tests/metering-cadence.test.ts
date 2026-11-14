@@ -89,7 +89,7 @@ function relayFixture(t:any,hold=false){
  const dir=mkdtempSync(join(process.cwd(),'.dev/relay-expiry-')),log=join(dir,'turn.log');
  const saved=process.env.JETBRIDGE_DATA_DIR,savedLimit=process.env.JETBRIDGE_METERING_MAX_CURSORS;
  process.env.JETBRIDGE_DATA_DIR=dir;process.env.JETBRIDGE_METERING_MAX_CURSORS='3';
- const expires=Math.floor(Date.now()/1000)+2,port=Number(readFileSync('.dev/turnserver.conf','utf8').match(/^min-port=(\d+)/m)?.[1]??50200);
+ const expires=Math.floor(Date.now()/1000)+2,port=Number(readFileSync('.dev/turnserver.conf','utf8').match(/^min-port=(\d+)/m)![1]);
  const line=(n:number)=>`JETBRIDGE_METER generation=0123456789abcdef0123456789abcdef allocation=9001 username=${expires}:p:s:j relay=127.0.0.1:${port} cumulative=${n}\n`;
  writeFileSync(log,line(100));
  let release!:()=>void;const held=new Promise<void>(r=>release=r);let first=true;
