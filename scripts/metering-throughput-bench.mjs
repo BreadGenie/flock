@@ -39,17 +39,20 @@ try{
   await delay(500);const now=Date.now(),elapsed=now-previous;assert.ok(elapsed<=1000,'sampler gap exceeds eligible duration');observed+=elapsed;
   const rows=[];
   for(const b of fixture.connections)for(let t=0;t<2;t++)for(const leg of (relay?['direct','turn','duration']:['direct','duration'])){
+   if(leg==='duration'&&t===1)continue;
    const source=b.connection+'-t'+t+'-'+leg;sources.add(source);
    const utc=ms=>new Date(ms).toISOString().replace('T',' ').slice(0,-1);
    rows.push({...b,source_id:source,boot_id:boot,leg_type:leg,cumulative:String(leg==='duration'?observed:leg==='direct'&&relay?0:tick*100),window_start:utc(leg==='duration'?previous:start),window_end:utc(now)});
   }
-  spool.retainMany(rows);previous=now;
+  spool.observeMany(rows);previous=now;
  }
+ // Normal source retirement publishes the durable final partial observations.
+ for(const source of sources)spool.finish(source);
  const records=spool.health().pending;let calls=0;const timings=[];
  const send=checkpoints=>{calls++;return store.call('usage-checkpoints',{checkpoints},t=>timings.push(t));};
  const began=performance.now();await spool.flushBatch(send,Number(process.env.METER_BENCH_BATCH??128));const seconds=(performance.now()-began)/1000;
- const deliveryCalls=calls,participants=rooms*perRoom,generationRate=participants*(relay?12:8),deliveryRate=records/seconds;
- for(const source of sources)spool.finish(source);await spool.flushBatch(send,Number(process.env.METER_BENCH_BATCH??128));
+ const deliveryCalls=calls,participants=rooms*perRoom,generationRate=participants*(relay?5:3)/4,deliveryRate=records/seconds;
+ await spool.flushBatch(send,Number(process.env.METER_BENCH_BATCH??128));
  let direct=0n,turn=0n,duration=0n;
  for(const session of fixture.sessions){const view=await store.call('usage-evidence',{project:fixture.project,session});direct+=BigInt(view.direct);turn+=BigInt(view.turn);duration+=BigInt(view.connected_milliseconds);}
  const result={relay,rooms,ticks,participants,transports:participants*2,project:fixture.project,records,seconds,recordsPerSecond:deliveryRate,generationRecordsPerSecond:generationRate,headroom:deliveryRate/generationRate,deliveryCalls,closeTailCalls:calls-deliveryCalls,observedMilliseconds:observed,direct:String(direct),expectedDirect:String(relay?0:participants*2*ticks*100),turn:String(turn),expectedTurn:String(relay?participants*2*ticks*100:0),duration:String(duration),expectedDuration:String(participants*observed),health:spool.health(),timings};

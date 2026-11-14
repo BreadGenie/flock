@@ -4,6 +4,7 @@ import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { types } from 'mediasoup';
 import { Spool } from './spool.js';
+import { ConnectionDuration } from './duration.js';
 import { PathCounter } from './counters.js';
 
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
@@ -17,6 +18,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  try{spool.recover();}catch(error){spool.close();throw error;}
  const tracked=new Map<string,Tracked>(), bindings=new Map<string,Binding>();
  const relay=new Map<string,{b:Binding;generation:string;total:bigint;raw:bigint;start:string;period:string;dirty:boolean}>();
+ const durations=new Map<string,ConnectionDuration>();
  let closing=false;
  let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
  const send=(checkpoints:any[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
@@ -48,13 +50,14 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    }
   } catch(e:any) {if(e.code!=='ENOENT')throw e;}
  }
- async function tick() {
-  if(flight)return flight;
-  flight=sample();
+ async function tick(force=false) {
+  if(flight){await flight;if(force)return tick(true);return;}
+  flight=sample(force);
   try {await flight;} finally {flight=undefined;}
  }
- async function sample() {
+ async function sample(force=false) {
   try {
+   if(force)spool.checkpoint();
    logs();
    const samples:Record<string,unknown>[]=[],sampledRelays=new Set<string>();
    const end=utc();
@@ -70,8 +73,9 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     sampledRelays.add(id);
    }
    for(const [id,r] of tracked) {
-    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
+    if(r.t.closed){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);const source='connection-'+r.b.connection+'-duration-'+r.period;if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){spool.finish(source);durations.delete(source);}continue;}
     if(r.period!==end.slice(0,7)){
+     const source='connection-'+r.b.connection+'-duration-'+r.period;spool.finish(source);durations.delete(source);
      spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);r.connectedAt=undefined;r.milliseconds=0n;r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
     }
     const epoch=r.epoch;
@@ -95,7 +99,18 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     r.c.observe(path,String(stats.bytesSent),epoch===r.epoch?epoch:-1);
     samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'direct',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
    }
-   spool.retainMany(samples);
+   // Union the two native transports before checkpointing. This is the same
+   // Participant Connection interval union used by control, with no new time.
+   const checkpoints=samples.filter(s=>s.leg_type!=='duration');
+   const intervals=samples.filter(s=>s.leg_type==='duration').sort((a,b)=>Date.parse(String(a.window_start))-Date.parse(String(b.window_start)));
+   for(const sample of intervals){
+    const source='connection-'+sample.connection+'-duration-'+String(sample.window_end).slice(0,7);
+    const prior=durations.get(source)??new ConnectionDuration();durations.set(source,prior);
+    const observed=prior.observe(Date.parse(String(sample.window_start)+'Z'),Date.parse(String(sample.window_end)+'Z'));
+    if(!observed)continue;
+    checkpoints.push({...sample,source_id:source,cumulative:observed.cumulative,window_start:new Date(observed.start).toISOString().replace('T',' ').slice(0,-1)});
+   }
+   spool.observeMany(checkpoints,closing||force);
    for(const id of sampledRelays)relay.get(id)!.dirty=false;
 
   } catch(e) {console.error('Metering pending:',(e as Error).message);}
@@ -115,9 +130,12 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
    const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
-   t.on('iceselectedtuplechange',()=>row.epoch++);
+   t.on('iceselectedtuplechange',()=>{row.epoch++;void tick(true);});
+   t.on('icestatechange',()=>{void tick(true);});
+   t.on('dtlsstatechange',()=>{void tick(true);});
+   t.observer?.once('close',()=>{void tick(true);});
   },
   renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
-  async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},
+  async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const source of durations.keys())spool.finish(source);for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},
  };
 }
