@@ -46,3 +46,12 @@ test('proxy pins site and origin, secures HTTPS cookies, and bounds login attemp
   assert.equal((await fetch(origin+'/api/method/login',{method:'POST'})).status,429);
  }finally{await proxy.close();await new Promise<void>(r=>fixture.close(()=>r()))}
 });
+test('Frappe legacy command selectors cannot bypass the endpoint allowlist',async()=>{
+ const fixture=http.createServer((req,res)=>res.end('must not reach alternate command'));
+ await new Promise<void>(r=>fixture.listen(0,'127.0.0.1',r));const up=fixture.address();assert.ok(up&&typeof up!=='string');
+ const proxy=startProxy('room',0,{suite:up.port,call:up.port});await proxy.listen();const addr=proxy.server.address();assert.ok(addr&&typeof addr!=='string');const origin='http://127.0.0.1:'+addr.port;
+ try{
+  assert.equal((await fetch(origin+'/login?cmd=frappe.client.get')).status,403);
+  for(const [type,body] of [['application/json','{"cmd":"frappe.client.get"}'],['application/x-www-form-urlencoded','cmd=frappe.client.get']])assert.equal((await fetch(origin+'/api/method/login',{method:'POST',headers:{'content-type':type},body})).status,403);
+ }finally{await proxy.close();await new Promise<void>(r=>fixture.close(()=>r()))}
+});

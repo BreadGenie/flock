@@ -16,9 +16,24 @@ export function startProxy(room:string,port=18085,upstreamPorts={suite:18082,cal
   const h={...req.headers,host:site,'x-frappe-site-name':site,'x-pilot-origin':origin,'x-forwarded-proto':origin.startsWith('https:')?'https':'http','x-forwarded-host':new URL(origin).host};
   delete h['forwarded'];delete h['x-forwarded-for'];return h;
  };
- const server=http.createServer((req,res)=>{
+ const server=http.createServer(async(req,res)=>{
   let path:string;try{path=new URL(req.url!,'http://local').pathname}catch{res.writeHead(400).end();return}
   if(!allowed(path,req.method!)){res.writeHead(403).end('Pilot endpoint unavailable');return}
+  // Frappe dispatches a legacy cmd selector before routing /api paths. Reject
+  // selectors in every encoding so an allowed URL cannot invoke another RPC.
+  if(new URL(req.url!,'http://local').searchParams.has('cmd')){res.writeHead(403).end();return}
+  let body=Buffer.alloc(0);
+  try{
+   for await(const chunk of req){body=Buffer.concat([body,chunk]);if(body.length>65536){res.writeHead(413).end();return}}
+   if(body.length){
+    const type=String(req.headers['content-type']??'').split(';')[0];let data;
+    if(type==='application/json')data=JSON.parse(body.toString());
+    else if(type==='application/x-www-form-urlencoded')data=Object.fromEntries(new URLSearchParams(body.toString()));
+    else {res.writeHead(415).end();return}
+    if(data&&Object.hasOwn(data,'cmd')){res.writeHead(403).end();return}
+   }
+  }catch{res.writeHead(400).end();return}
+
   if(path==='/api/method/login'){
    // Trust no arbitrary forwarded header. The tunnel's connecting IP is set by
    // Cloudflare; direct loopback callers share a conservative local bucket.
@@ -32,7 +47,7 @@ export function startProxy(room:string,port=18085,upstreamPorts={suite:18082,cal
    if(origin.startsWith('https:')&&out['set-cookie'])out['set-cookie']=out['set-cookie'].map(c=>c.replace(/;\s*Domain=[^;]+/ig,'')+( /;\s*Secure/i.test(c)?'':'; Secure')+(/;\s*SameSite=/i.test(c)?'':'; SameSite=Lax'));
    if(out.location?.startsWith('http://127.0.0.1:18082'))out.location=out.location.replace('http://127.0.0.1:18082',origin);
    res.writeHead(response.statusCode??502,out);response.pipe(res);
-  });upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()});req.pipe(upstream);
+  });upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end()});upstream.end(body);
  });
  server.requestTimeout=15000;server.headersTimeout=10000;
  server.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket))});
