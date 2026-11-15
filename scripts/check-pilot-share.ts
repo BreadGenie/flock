@@ -32,16 +32,18 @@ try{
    const videos=[...document.querySelectorAll('video')].filter(e=>!e.muted),audios=[...document.querySelectorAll('audio')].filter(e=>!e.muted&&e.srcObject instanceof MediaStream);
    console.log('REMOTE_MEDIA',videos.length,audios.map(e=>({paused:e.paused,tracks:(e.srcObject as MediaStream).getTracks().length})));
    const canvas=document.createElement('canvas');canvas.width=160;canvas.height=120;const x=canvas.getContext('2d',{willReadFrequently:true})!;
-   const hashes=videos.map(()=>new Set<number>()),before=videos.map(v=>v.getVideoPlaybackQuality().totalVideoFrames);
+   const hashes=videos.map(()=>new Set<number>()),frames=videos.map(()=>0),tokens=videos.map(()=>0);
+   videos.forEach((v,i)=>{const tick=()=>{frames[i]++;tokens[i]=v.requestVideoFrameCallback(tick)};tokens[i]=v.requestVideoFrameCallback(tick)});
    for(let n=0;n<8;n++){await new Promise(r=>setTimeout(r,250));for(const [i,v] of videos.entries()){x.drawImage(v,0,0,160,120);let h=2166136261;for(const value of x.getImageData(0,0,160,120).data)h=Math.imul(h^value,16777619);hashes[i].add(h)}}
    const ac=new AudioContext(),analysers=audios.map(audio=>{if(audio.paused)throw Error('Audio playback absent');const source=ac.createMediaStreamSource(audio.srcObject as MediaStream),analyser=ac.createAnalyser();source.connect(analyser);return analyser});
    await Promise.race([ac.resume(),new Promise((_,reject)=>setTimeout(()=>reject(Error('Audio resume deadline')),5000))]);
    const audible=audios.map(()=>0),samples=new Float32Array(2048);
    for(let n=0;n<10;n++){await new Promise(r=>setTimeout(r,100));for(const [i,analyser] of analysers.entries()){analyser.getFloatTimeDomainData(samples);if(Math.sqrt(samples.reduce((s,v)=>s+v*v,0)/samples.length)>.005)audible[i]++}}
-   return videos.map((v,i)=>({frames:v.getVideoPlaybackQuality().totalVideoFrames-before[i],unique:hashes[i].size,audible:audible[i]}));
+   videos.forEach((v,i)=>v.cancelVideoFrameCallback(tokens[i]));
+   return videos.map((v,i)=>({frames:frames[i],unique:hashes[i].size,audible:audible[i]}));
   });
   expect(rows).toHaveLength(count-1);
-  for(const [remote,result] of rows.entries()){expect(result.frames).toBeGreaterThan(10);expect(result.unique).toBeGreaterThan(3);expect(result.audible).toBeGreaterThanOrEqual(8);console.log('PILOT_SHARE_DECODED',JSON.stringify({browser:type.name(),count,receiver,remote,...result}))}
+  for(const [remote,result] of rows.entries()){console.log('PILOT_SHARE_SAMPLE',JSON.stringify({browser:type.name(),count,receiver,remote,...result}));expect(result.frames).toBeGreaterThan(10);expect(result.unique).toBeGreaterThan(3);expect(result.audible).toBeGreaterThanOrEqual(8);console.log('PILOT_SHARE_DECODED',JSON.stringify({browser:type.name(),count,receiver,remote,...result}))}
  }
  console.log('PILOT_SHARE_BROWSER_PASS',type.name(),count);
 }finally{

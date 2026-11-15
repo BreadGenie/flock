@@ -21,7 +21,7 @@ try{
    };
   });
   const page=await context.newPage();pages.push(page);
-  await page.goto(state.url);
+  const roomUrl=new URL(state.url);await page.goto(roomUrl.origin+'/login?redirect-to='+encodeURIComponent(roomUrl.pathname));
   await page.locator('#login_email').fill(user);
   await page.locator('#login_password').fill(String(password));
   await page.getByRole('button',{name:'Continue',exact:true}).click();
