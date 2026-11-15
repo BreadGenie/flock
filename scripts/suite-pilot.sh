@@ -17,7 +17,42 @@ PY
       --property=KillMode=mixed --property=TimeoutStopSec=20s \
       env "PATH=$PATH" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-runtime.ts"
     ;;
-  stop) systemctl --user stop "$unit" ;;
+  share|unshare|share-status)
+    action=$1; shift
+    mkdir -p .dev/suite-pilot/private
+    exec 9>.dev/suite-pilot/private/share.lock
+    flock -x 9
+    share_unit=jetbridge-suite-pilot-share
+    if [[ "$action" == unshare ]]; then
+      systemctl --user stop "$share_unit" 2>/dev/null || true
+      rm -f .dev/suite-pilot/share-state.json
+      echo 'Pilot not shared'; exit 0
+    fi
+    if [[ "$action" == share-status ]]; then
+      if systemctl --user is-active --quiet "$share_unit" && [[ -f .dev/suite-pilot/share-state.json ]]; then
+        cat .dev/suite-pilot/share-state.json
+      else echo 'Pilot not shared (no active share service)'; fi
+      exit 0
+    fi
+    if systemctl --user is-active --quiet "$share_unit"; then echo 'Share service already active; use share-status or unshare'; exit 1; fi
+    systemctl --user is-active --quiet "$unit" || { echo 'Start pilot first'; exit 1; }
+    rm -f .dev/suite-pilot/share-state.json
+    systemctl --user reset-failed "$share_unit" 2>/dev/null || true
+    systemd-run --user --quiet --collect --unit="$share_unit" --working-directory="$PWD" \
+      --property=KillMode=control-group --property=TimeoutStopSec=10s \
+      env "PATH=$PATH" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-share.ts" "$@" 9>&-
+    for ((i=0;i<120;i++)); do
+      if [[ -f .dev/suite-pilot/share-state.json ]] && python3 -c 'import json; assert json.load(open(".dev/suite-pilot/share-state.json"))["phase"]=="ready"' 2>/dev/null; then
+        python3 -c 'import json; s=json.load(open(".dev/suite-pilot/share-state.json")); room=json.load(open(".dev/suite-pilot/state.json"))["room"]; print(s["origin"]+"/meet/internal-sdk/"+room)'; exit 0
+      fi
+      if ! systemctl --user is-active --quiet "$share_unit"; then break; fi
+      sleep 1
+    done
+    systemctl --user stop "$share_unit" 2>/dev/null || true
+    rm -f .dev/suite-pilot/share-state.json
+    echo 'Pilot share failed; rolled back' >&2; exit 1
+    ;;
+  stop) "$0" unshare; systemctl --user stop "$unit" ;;
   status) systemctl --user is-active "$unit"; python3 -c 'import json; print(json.load(open(".dev/suite-pilot/state.json"))["url"])' ;;
-  *) echo 'Usage: suite-pilot.sh start|stop|status'; exit 2 ;;
+  *) echo 'Usage: suite-pilot.sh start|stop|status|share [--dry-run] [--hours N]|unshare|share-status'; exit 2 ;;
 esac
