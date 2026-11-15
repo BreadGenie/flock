@@ -17,7 +17,7 @@ let stop:(()=>Promise<void>)|undefined,closing=false;
 async function finish(code=0){if(closing)return;closing=true;await stop?.();process.exit(code)}
 const proxy=startProxy(room);let tunnel:ReturnType<typeof spawn>|undefined;
 async function closeResources(){
- if(tunnel&&tunnel.exitCode===null&&tunnel.signalCode===null){const done=once(tunnel,'exit');tunnel.kill('SIGTERM');const timer=setTimeout(()=>tunnel?.kill('SIGKILL'),3000);await done;clearTimeout(timer)}
+ if(tunnel?.pid&&tunnel.exitCode===null&&tunnel.signalCode===null){const done=once(tunnel,'exit');tunnel.kill('SIGTERM');const timer=setTimeout(()=>tunnel?.kill('SIGKILL'),3000);await done;clearTimeout(timer)}
  await proxy.close();
 }
 process.on('SIGTERM',()=>void finish());process.on('SIGINT',()=>void finish());
@@ -30,7 +30,7 @@ try{
     tunnel=spawn(executable,tunnelArgs,{stdio:['ignore','ignore','pipe']});
     origin=await new Promise<string>((resolve,reject)=>{
      const timer=setTimeout(()=>reject(Error('Tunnel URL deadline exceeded')),45000);let text='';
-     tunnel!.once('error',reject);tunnel!.once('exit',()=>{clearTimeout(timer);reject(Error('Tunnel exited'))});
+     tunnel!.once('error',error=>{clearTimeout(timer);reject(error)});tunnel!.once('exit',()=>{clearTimeout(timer);reject(Error('Tunnel exited'))});
      tunnel!.stderr!.on('data',chunk=>{text=(text+chunk.toString()).slice(-8192);const match=text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);if(match){clearTimeout(timer);resolve(match[0])}});
     });
    }
