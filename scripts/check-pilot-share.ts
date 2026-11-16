@@ -1,6 +1,6 @@
 // Real-form login and decoded-media qualification. Never log credentials.
 import {readFileSync} from 'node:fs';
-import {chromium,firefox,expect} from '@playwright/test';
+import {chromium,firefox,expect,type Browser} from '@playwright/test';
 import {writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
 const root=process.cwd()+'/.dev/suite-pilot',state=JSON.parse(readFileSync(root+'/state.json','utf8'));
 const origin=process.env.PILOT_CHECK_ORIGIN??'http://127.0.0.1:18085';
@@ -10,12 +10,16 @@ const withOwner=process.env.PILOT_CHECK_WITH_OWNER==='1';
 const owner=withOwner?Object.entries(JSON.parse(readFileSync(root+'/private/accounts.json','utf8')).accounts)[0]:undefined;
 const accounts=withOwner?[owner!,...team.slice(0,count-1)]:team.slice(0,count);
 if(!Number.isInteger(count)||count<2||accounts.length!==count||accounts.some(account=>!account))throw Error('Request at least two available pilot accounts');
-console.log('PILOT_CHECK_LAYOUT',JSON.stringify({browser:type.name(),count,ownerIncluded:withOwner}));
+console.log('PILOT_CHECK_LAYOUT',JSON.stringify({browser:type.name(),count,ownerIncluded:withOwner,participantsPerBrowser:1}));
 const tone=root+'/private/share-tone.wav';writeTone(tone);
-const browser=await type.launch({headless:true,...type===firefox?{firefoxUserPrefs:{'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,'media.autoplay.default':0,'media.autoplay.block-webaudio':false}}:{args:['--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]}});
+const launchOptions={headless:true,...type===firefox?{firefoxUserPrefs:{'media.navigator.streams.fake':true,'media.navigator.permission.disabled':true,'media.autoplay.default':0,'media.autoplay.block-webaudio':false}}:{args:['--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+tone]}};
+// Separate processes model independent devices. A shared Chromium fake camera
+// divides native capture cadence across contexts (20 -> ~6 fps at three).
+const browsers:Browser[]=[];
 const pages=[];
 try{
  for(const [user,password] of accounts){
+  const browser=await type.launch(launchOptions);browsers.push(browser);
   const context=await browser.newContext(type===chromium?{permissions:['camera','microphone']}:{});
   await context.addInitScript(()=>{
    const w=window as any;w.__name=(fn:any)=>fn;w.__pilotPeers=[];const Native=RTCPeerConnection;
@@ -65,5 +69,5 @@ try{
  throw error;
 }finally{
  for(const page of pages)await page.getByRole('button',{name:'Leave',exact:true}).click({timeout:2000}).catch(()=>{});
- await browser.close();
+ await Promise.all(browsers.map(browser=>browser.close()));
 }
