@@ -49,6 +49,13 @@ def moderate(project, b):
             if not selected or selected['status'] != 'active': raise ControlError('session_ended')
             targets = [endpoint] if endpoint else frappe.get_all('Grant', filters=dict(project=project, session=session, subject=subject), pluck='endpoint', limit_page_length=0)
             for target in set(targets): endpoints.close(project, session, subject, target)
+        if kind == 'remove_participant':
+            # Removal revokes retained restricted-room admission as well as the
+            # old endpoints, so a policy projection cannot silently readmit it.
+            from . import lobby
+            admission = lobby.load(project, room)
+            admission['approved'] = [s for s in admission['approved'] if s != subject]
+            lobby.save(project, room, admission)
         filters = dict(project=project,session=session,status=['in',['intended','active']])
         if kind in ('close_endpoint','remove_participant'): filters.pop('status')
         if endpoint: filters['endpoint'] = endpoint

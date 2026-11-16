@@ -82,3 +82,26 @@ test('restricted lobby fences media, denies stale decisions and permits live coh
 
  }finally{for(const ws of sockets)ws.terminate();await app.close();}
 });
+
+test('removal revokes retained admission until a host explicitly approves reentry',async()=>{
+ const app=await start({port:0,rtcPort:50652});
+ const base='http://127.0.0.1:'+(app.server.address() as any).port,room='readmit-'+randomUUID(),sockets:WebSocket[]=[];
+ const post=async(path:string,body:any)=>fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,...body})});
+ const issue=async(subject:string,extra:any={})=>(await post('/v1/grants',{subject,...extra})).json();
+ async function socket(){const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise(r=>ws.once('open',r));let id=0;return {rpc:(method:string,data:any)=>new Promise<any>((resolve,reject)=>{const key=++id,t=setTimeout(()=>reject(Error(method+' timeout')),5000);const on=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===key){clearTimeout(t);ws.off('message',on);resolve(m);}};ws.on('message',on);ws.send(JSON.stringify({id:key,method,data}));})};}
+ try{
+  const host=await socket(),hg=await issue('host',{role:'host',meeting_type:'restricted'});
+  assert.ok((await host.rpc('join',hg)).result);
+  const member=await socket(),mg=await issue('member',{approved:true});assert.ok((await member.rpc('join',mg)).result);
+  const session=hg.session;
+  assert.equal((await post('/v1/moderation',{session,subject:'member',kind:'remove_participant',operation_id:randomUUID()})).status,200);
+  const policy=await (await post('/v1/rooms/policy',{session})).json();
+  assert.equal(policy.approved.includes('member'),false,'removed membership must not be restored by policy projection');
+  const fresh=await issue('member',{approved:false,endpoint:randomUUID()}),returning=await socket();
+  assert.equal((await returning.rpc('enterLobby',fresh)).result.status,'waiting');
+  assert.equal((await post('/v1/rooms/manage',{session,actor:'host',action:'approve',subject:'member',operation_id:randomUUID()})).status,200);
+  assert.equal((await returning.rpc('enterLobby',fresh)).result.status,'admitted');
+  assert.ok((await returning.rpc('join',fresh)).result);
+  assert.equal((await post('/v1/rooms/manage',{session,actor:'member',action:'approve',subject:'member',operation_id:randomUUID()})).status,403);
+ }finally{for(const ws of sockets)ws.terminate();await app.close();}
+});
