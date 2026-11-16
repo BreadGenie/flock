@@ -152,6 +152,21 @@ def set_role(b):
         return dict(subject=target,role=selected)
     return execute_fast(claims['project'],b['operation_id'],dict(kind='set_role',payload=b),apply)
 
+def approve(b):
+    claims, state = actor(b)
+    target = b.get('subject')
+    if role(claims,state) not in ('host','cohost') or state['roles'].get(target) != 'member':
+        raise ControlError('action_denied')
+    from .grants import allowed
+    allowed(claims['project'], claims['room'], target)
+    if target in state['denied']: raise ControlError('lobby_denied')
+    def apply():
+        if target not in state['approved']: state['approved'].append(target)
+        save(claims['project'], claims['room'], state)
+        return dict(subject=target, approved=True)
+    return execute_fast(claims['project'],b['operation_id'],dict(kind='approve_member',payload=b),apply)
+
+
 def leave(b):
     sessions.inspect_grant(b)
     raw=frappe.db.get_value('Grant',{'token_hash':hashlib.sha256(b['token'].encode()).hexdigest()},'claims')
@@ -190,7 +205,7 @@ def manage(project, b):
     if not connection: raise ControlError('action_denied')
     command = dict(b, connection=connection)
     action = b.get('action')
-    handler = {'snapshot':snapshot,'decide':decide,'role':set_role,'moderate':moderate}.get(action)
+    handler = {'snapshot':snapshot,'decide':decide,'role':set_role,'moderate':moderate,'approve':approve}.get(action)
     if handler: return dict(handler(command), project=project)
     raise ControlError('invalid_request')
 
