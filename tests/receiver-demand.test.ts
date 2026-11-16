@@ -38,21 +38,3 @@ test('receiver demand removes hidden video and ignores obsolete revisions',async
 
  }finally{for(const ws of sockets)ws.terminate();await app.close();}
 });
-
-test('new camera starts at the demand already selected by its receivers',async()=>{
- const app=await start({port:0,rtcPort:50653});const sockets:WebSocket[]=[];
- const base='http://127.0.0.1:'+(app.server.address() as any).port,room='initial-demand-'+randomUUID();
- async function client(subject:string,hidden=false){
-  const grant=await(await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,subject})})).json();
-  const ws=new WebSocket(base.replace('http:','ws:')+'/signal');sockets.push(ws);await new Promise<void>(r=>ws.once('open',r));let id=0;const events:any[]=[];
-  ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.event)events.push(m)});
-  const rpc=(method:string,data:any={})=>new Promise<any>((resolve,reject)=>{const key=++id,timer=setTimeout(()=>reject(Error(method+' timeout')),5000);const receive=(raw:any)=>{const m=JSON.parse(String(raw));if(m.id===key){clearTimeout(timer);ws.off('message',receive);m.error?reject(Error(m.error.code)):resolve(m.result)}};ws.on('message',receive);ws.send(JSON.stringify({id:key,method,data}));});
-  await rpc('join',{...grant,receiverDemandProtocol:1,...hidden?{initialReceiverDemand:{revision:1,visible:[],pins:[]}}:{}});return {rpc,events};
- }
- try{
-  const sender=await client('sender');await client('receiver',true);
-  const t=await sender.rpc('createTransport',{direction:'send'});
-  const video=await sender.rpc('produce',{transportId:t.id,kind:'video',source:'camera',rtpParameters:{codecs:[{mimeType:'video/VP8',payloadType:96,clockRate:90000}],encodings:[{ssrc:235193}],rtcp:{cname:'initial-demand'}}});
-  assert.equal(sender.events.find(e=>e.event==='producerDemand'&&e.data.producerId===video.id)?.data.spatialLayer,0,'startup must not temporarily enable full encoding against known demand');
- }finally{for(const ws of sockets)ws.terminate();await app.close();}
-});

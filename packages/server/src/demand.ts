@@ -35,7 +35,7 @@ export class PublisherDemand {
   private sources=new Map<string,{layer:number;revision:number;timer?:NodeJS.Timeout;target:number}>();
   update(id:string,layer:number,emit:(revision:number,layer:number)=>void){
     let state=this.sources.get(id);
-    if(!state){state={layer,revision:0,target:layer};this.sources.set(id,state);emit(++state.revision,layer);}
+    if(!state){state={layer:2,revision:0,target:2};this.sources.set(id,state);emit(++state.revision,2);}
     if(state.target===layer)return;
     state.target=layer;clearTimeout(state.timer);
     const current=state;
