@@ -24,7 +24,7 @@ try{
   const page=await context.newPage();pages.push(page);const signals:string[]=[];
   page.on('websocket',socket=>{if(new URL(socket.url()).pathname==='/signal'){signals.push(socket.url());console.log('PILOT_SIGNAL',socket.url())}});
   page.on('response',r=>{if(r.status()>=400)console.log('HTTP_FAILURE',r.status(),new URL(r.url()).pathname)});
-  await page.goto(origin+'/login?redirect-to='+encodeURIComponent('/meet/internal-sdk/'+state.room));
+  await page.goto(origin+'/meet/internal-sdk/'+state.room);
   console.log('LOGIN_PAGE',page.url());await page.locator('#login_email').fill(user);await page.locator('#login_password').fill(String(password));
   await page.getByRole('button',{name:'Continue',exact:true}).click();
   console.log('LOGIN_SUBMITTED');await expect(page.getByRole('button',{name:'Join',exact:true})).toBeVisible({timeout:20000});

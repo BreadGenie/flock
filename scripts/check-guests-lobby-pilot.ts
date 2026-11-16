@@ -40,7 +40,7 @@ try{
  let guestLease:any;
  const guest=await (await browser.newContext({permissions:['microphone','camera']})).newPage();pages.push(guest);
  guest.on('response',async r=>{if(r.url().includes('internal_sdk.guest_join')&&r.ok())guestLease=(await r.json()).data});
- await guest.goto(accounts.url);await guest.getByLabel('Guest display name').fill('Lobby visitor');await guest.getByRole('button',{name:'Join',exact:true}).click();
+ await guest.goto(accounts.url+'?guest=1');await guest.getByLabel('Guest display name').fill('Lobby visitor');await guest.getByRole('button',{name:'Join',exact:true}).click();
  await expect(guest.getByRole('status').filter({hasText:'Waiting for host approval'})).toBeVisible({timeout:15000});
  const waiting=pages[0].getByRole('region',{name:'Waiting room'});await expect(waiting).toContainText('Lobby visitor',{timeout:15000});
  await pages[0].getByRole('button',{name:'Promote to cohost',exact:true}).click();
@@ -71,7 +71,7 @@ try{
  let deniedLease:any;
  const denied=await (await browser.newContext({permissions:['microphone','camera']})).newPage();pages.push(denied);
  denied.on('response',async r=>{if(r.url().includes('internal_sdk.guest_join')&&r.ok())deniedLease=(await r.json()).data});
- await denied.goto(accounts.url);await denied.getByLabel('Guest display name').fill('Denied visitor');await denied.getByRole('button',{name:'Join',exact:true}).click();
+ await denied.goto(accounts.url+'?guest=1');await denied.getByLabel('Guest display name').fill('Denied visitor');await denied.getByRole('button',{name:'Join',exact:true}).click();
  await expect(pages[0].getByRole('region',{name:'Waiting room'})).toContainText('Denied visitor',{timeout:15000});
  await pages[0].getByRole('region',{name:'Waiting room'}).getByRole('button',{name:'Deny',exact:true}).click();
  await expect(denied.getByRole('alert').filter({hasText:'Your request to join was denied.'})).toBeVisible({timeout:10000});
