@@ -12,4 +12,4 @@ pulse_pid=$!
 trap 'kill "$pulse_pid" 2>/dev/null || true; wait "$pulse_pid" 2>/dev/null || true; rm -f .dev/pilot-share-pulse.sock' EXIT
 for ((i=0;i<50;i++)); do [[ ! -S .dev/pilot-share-pulse.sock ]] || break; sleep .1; done
 [[ -S .dev/pilot-share-pulse.sock ]] || { cat .dev/pilot-share-pulse.log; exit 1; }
-PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 PILOT_CHECK_BROWSER="${PILOT_CHECK_BROWSER:-chromium}" node_modules/.bin/tsx scripts/check-pilot-share.ts "$@"
+PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 PILOT_CHECK_BROWSER="${PILOT_CHECK_BROWSER:-chromium}" node_modules/.bin/tsx "${PILOT_CHECK_SCRIPT:-scripts/check-pilot-share.ts}" "$@"
