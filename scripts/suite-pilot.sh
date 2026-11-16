@@ -6,6 +6,7 @@ case "${1:-status}" in
   start)
     [[ -f .dev/suite-pilot/state.json ]] || { echo 'Run .dev/control-bench/env/bin/python scripts/setup-suite-pilot.py first'; exit 1; }
     if systemctl --user is-active --quiet "$unit"; then echo 'Local pilot already running'; exit 0; fi
+    python3 scripts/check-suite-pilot-assets.py --sdk-only
     # Bind probes fail before starting any new process if a port is in use.
     python3 - <<'PY'
 import socket
@@ -35,6 +36,7 @@ PY
       exit 0
     fi
     if systemctl --user is-active --quiet "$share_unit"; then echo 'Share service already active; use share-status or unshare'; exit 1; fi
+    python3 scripts/check-suite-pilot-assets.py --sdk-only
     systemctl --user is-active --quiet "$unit" || { echo 'Start pilot first'; exit 1; }
     rm -f .dev/suite-pilot/share-state.json
     systemctl --user reset-failed "$share_unit" 2>/dev/null || true
