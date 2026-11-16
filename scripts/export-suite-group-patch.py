@@ -15,7 +15,7 @@ if track not in manifest['files']:
 routes = 'frontend/src/apps/meet/routes.ts'
 if routes not in manifest['files']:
     manifest['files'][routes] = hashlib.sha256((root/'.dev/suite-adapter/full-source'/routes).read_bytes()).hexdigest()
-for name in ('suite/meet/api/internal_sdk.py', 'suite/meet/guest_access.py', 'suite/meet/doctype/meet_room/meet_room.py', 'suite/www/suite.py'):
+for name in ('suite/meet/api/internal_sdk.py', 'suite/meet/guest_access.py', 'suite/meet/doctype/meet_room/meet_room.py', 'suite/www/suite.py', 'frontend/src/apps/meet/internal/activation.ts', 'frontend/src/apps/meet/internal/activation.test.ts'):
     if name not in manifest['files']:
         manifest['files'][name] = hashlib.sha256((root/'.dev/suite-adapter/full-source'/name).read_bytes()).hexdigest()
 patch = ''
