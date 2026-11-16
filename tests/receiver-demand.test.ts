@@ -40,7 +40,7 @@ test('receiver demand removes hidden video and ignores obsolete revisions',async
 });
 
 test('new camera starts at the demand already selected by its receivers',async()=>{
- const app=await start({port:0,rtcPort:50159});const sockets:WebSocket[]=[];
+ const app=await start({port:0,rtcPort:50653});const sockets:WebSocket[]=[];
  const base='http://127.0.0.1:'+(app.server.address() as any).port,room='initial-demand-'+randomUUID();
  async function client(subject:string,hidden=false){
   const grant=await(await fetch(base+'/v1/grants',{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,subject})})).json();
