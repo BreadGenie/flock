@@ -13,6 +13,7 @@ if(users.length!==3)throw Error('Three pilot accounts required');
 const browsers:Awaited<ReturnType<typeof chromium.launch>>[]=[];
 const pages:import('@playwright/test').Page[]=[];
 const acknowledgements:number[][]=[[],[],[]];
+let progressTimer:ReturnType<typeof setInterval>|undefined;
 const renewals=[0,0,0],resources:number[]=[0,0,0],closures:string[][]=[[],[],[]];
 try{
  for(const [index,[user,password]] of users.entries()){
@@ -49,29 +50,73 @@ try{
  }),{timeout:10000}).toBe(index===0?4:5);
  const holdStarted=Date.now(),started=[...renewals],initialResources=[...resources];closures.forEach(rows=>rows.splice(0));
  for(const page of pages)await page.evaluate(()=>{
-  const w=window as any;w.renewalGaps={};w.renewalMonitor=setInterval(async()=>{
-   const now=performance.now();
-   for(const pc of w.renewalPeers)for(const receiver of pc.getReceivers())if(receiver.track.readyState==='live')for(const row of (await receiver.getStats()).values())if(row.type==='inbound-rtp'){
-    const kind=receiver.track.kind,count=kind==='video'?row.framesDecoded:row.totalSamplesReceived;if(typeof count!=='number'||count===0)continue;
-    const s=w.renewalGaps[receiver.track.id]??={kind,count,last:now,worst:0};if(count!==s.count){s.worst=Math.max(s.worst,now-s.last);s.last=now;s.count=count;}
-   }
-   for(const s of Object.values(w.renewalGaps) as any[])s.worst=Math.max(s.worst,now-s.last);
-  },40);
+  const w=window as any;w.renewalGaps={};w.renewalReading=false;
+  w.renewalMonitor=setInterval(()=>{
+   if(w.renewalReading)return;
+   w.renewalReading=true;
+   w.renewalSample=(async()=>{
+    for(const pc of w.renewalPeers){
+     if(pc.signalingState==='closed')continue;
+     const tracks=new Set(pc.getReceivers().filter((r:RTCRtpReceiver)=>r.track.readyState==='live').map((r:RTCRtpReceiver)=>r.track.id));
+     for(const row of (await pc.getStats()).values())if(row.type==='inbound-rtp'&&tracks.has(row.trackIdentifier)){
+      const kind=row.kind,count=kind==='video'?row.framesDecoded:row.totalSamplesReceived;
+      if(!Number.isFinite(count)||count<=0)continue;
+      // Native report time avoids assigning an old async read a later JS time.
+      const now=row.timestamp-performance.timeOrigin;
+      const state=w.renewalGaps[row.trackIdentifier]??={kind,count,last:now,sampled:now,worst:0,samplingGap:0};
+      if(now<state.sampled)continue;
+      state.samplingGap=Math.max(state.samplingGap,now-state.sampled);state.sampled=now;
+      if(now-state.last>state.worst){state.worst=now-state.last;state.worstAt=Date.now();}
+      if(count!==state.count){state.last=now;state.count=count;}
+     }
+    }
+    const now=performance.now();
+    for(const state of Object.values(w.renewalGaps) as any[]){
+     state.samplingGap=Math.max(state.samplingGap,now-state.sampled);
+     if(now-state.last>state.worst){state.worst=now-state.last;state.worstAt=Date.now();}
+    }
+   })().catch(()=>{w.renewalSamplingError='native_receive_stats_unavailable';}).finally(()=>{w.renewalReading=false;});
+  },20);
  });
+ for(const [index,page] of pages.entries())await expect.poll(()=>page.evaluate(()=>Object.keys((window as any).renewalGaps).length),{timeout:3000}).toBe(index===0?4:5);
+ progressTimer=setInterval(()=>{
+  void Promise.all(pages.map(page=>page.evaluate(()=>{const w=window as any,rows=Object.values(w.renewalGaps) as any[];return {tracks:rows.length,gap:Math.max(...rows.map(s=>s.worst)),sampling:Math.max(...rows.map(s=>s.samplingGap)),error:w.renewalSamplingError};})))
+   .then(metrics=>console.log('PILOT_HOLD_PROGRESS',JSON.stringify({elapsedSeconds:Math.round((Date.now()-holdStarted)/1000),renewals,metrics}))).catch(()=>{});
+ },60000);
  // Use the pilot's real five-minute grants and its ordinary scheduling jitter.
- await expect.poll(()=>Math.min(...renewals.map((n,i)=>n-started[i])),{timeout:1000000,intervals:[1000]}).toBeGreaterThanOrEqual(3);
- const proof=await Promise.all(pages.map(page=>page.evaluate(()=>{const w=window as any;clearInterval(w.renewalMonitor);return w.renewalGaps;})));
+ const deadline=Date.now()+1000000;
+ while(Math.min(...renewals.map((n,i)=>n-started[i]))<3){
+  const windows=await Promise.all(pages.map(page=>page.evaluate(()=>{const w=window as any;return {error:w.renewalSamplingError,tracks:w.renewalGaps};})));
+  try{
+   for(const window of windows){
+    expect(window.error).toBeUndefined();
+    for(const gap of Object.values(window.tracks) as any[]){
+     expect(gap.samplingGap,'Native sampling coverage').toBeLessThanOrEqual(100);
+     expect(gap.worst,'Decoded media gap').toBeLessThanOrEqual(300);
+    }
+   }
+  }catch(error){console.log('PILOT_HOLD_EARLY_FAILURE',JSON.stringify({elapsedSeconds:Math.round((Date.now()-holdStarted)/1000),renewals,acknowledgements,windows}));throw error;}
+  if(Date.now()>=deadline)throw Error('Three scheduled pilot renewals did not complete');
+  await new Promise(resolve=>setTimeout(resolve,1000));
+ }
+ const observations=await Promise.all(pages.map(page=>page.evaluate(async()=>{const w=window as any;clearInterval(w.renewalMonitor);await w.renewalSample;return {tracks:w.renewalGaps,error:w.renewalSamplingError};})));
+ const proof=observations.map(row=>row.tracks);
+ expect(observations.map(row=>row.error)).toEqual([undefined,undefined,undefined]);
  console.log('PILOT_SEAMLESS_RENEWAL_PROOF',JSON.stringify({elapsedSeconds:Math.round((Date.now()-holdStarted)/1000),renewals,started,acknowledgements,initialResources,resources,closures,proof}));
  expect(resources).toEqual(initialResources);expect(closures).toEqual([[],[],[]]);
  for(const [index,tracks] of proof.entries()){
   expect(Object.keys(tracks)).toHaveLength(index===0?4:5);
-  for(const gap of Object.values(tracks) as any[])expect(gap.worst,JSON.stringify(gap)).toBeLessThanOrEqual(300);
+  for(const gap of Object.values(tracks) as any[]){
+   expect(gap.samplingGap,'Native sampling coverage: '+JSON.stringify(gap)).toBeLessThanOrEqual(100);
+   expect(gap.worst,JSON.stringify(gap)).toBeLessThanOrEqual(300);
+  }
  }
 }catch(error){
  let message=String(error);
  for(const [user,password] of users)for(const value of [user,String(password)])if(value)message=message.split(value).join('<REDACTED>');
  throw new Error(message);
 }finally{
+ clearInterval(progressTimer);
  for(const page of pages)await page.getByRole('button',{name:'Leave',exact:true}).click({timeout:2000}).catch(()=>{});
  await Promise.all(browsers.map(browser=>browser.close()));
 }
