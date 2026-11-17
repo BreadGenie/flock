@@ -128,7 +128,9 @@ async function publish(page:Page){
   const clip=await context.decodeAudioData(Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0)).buffer);
   const output=context.createMediaStreamDestination();
   const w=window as any;
-  w.playSpeech=()=>{const source=context.createBufferSource();source.buffer=clip;source.connect(output);source.start();};
+  let source:AudioBufferSourceNode|undefined;
+  w.playSpeech=()=>{source=context.createBufferSource();source.buffer=clip;source.connect(output);source.start();};
+  w.stopSpeech=()=>source?.stop();
   navigator.mediaDevices.getUserMedia=async()=>output.stream;
   await w.jetbridge.publish('mic');
  },wav);
@@ -196,6 +198,8 @@ test('capacity and disconnect report status without interrupting media, then pro
   await expect.poll(async()=>Object.values((await state(b)).sources)).toEqual(['unavailable','unavailable']);
   const statusMs=Math.round(performance.now()-killed);
   await expect.poll(()=>packets(c)).toBeGreaterThan(beforeKill);
+  await Promise.all([a,b].map(page=>page.evaluate(()=>(window as any).stopSpeech())));
+  await expect.poll(()=>f.standIn.active()).toBe(0);
   const samplesBeforeRestart=f.standIn.audio.samples;
   await f.startWorker();
   await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000}).toEqual(['ready','ready']);
