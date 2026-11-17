@@ -90,7 +90,7 @@ function relayFixture(t:any,hold=false){
  const saved=process.env.JETBRIDGE_DATA_DIR,savedLimit=process.env.JETBRIDGE_METERING_MAX_CURSORS;
  process.env.JETBRIDGE_DATA_DIR=dir;process.env.JETBRIDGE_METERING_MAX_CURSORS='3';
  const expires=Math.floor(Date.now()/1000)+2,port=Number(readFileSync('.dev/turnserver.conf','utf8').match(/^min-port=(\d+)/m)![1]);
- const line=(n:number)=>`JETBRIDGE_METER generation=0123456789abcdef0123456789abcdef allocation=9001 username=${expires}:p:s:j relay=127.0.0.1:${port} cumulative=${n}\n`;
+ const line=(n:number,options={expires,jti:'j',allocation:9001,port})=>`JETBRIDGE_METER generation=0123456789abcdef0123456789abcdef allocation=${options.allocation} username=${options.expires}:p:s:${options.jti} relay=127.0.0.1:${options.port} cumulative=${n}\n`;
  writeFileSync(log,line(100));
  let release!:()=>void;const held=new Promise<void>(r=>release=r);let first=true;
  const transport=Object.assign(new EventEmitter(),{id:'relay-expiry',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remoteIp:'127.0.0.1',remotePort:port},getStats:async()=>{if(first){first=false;if(hold)await held;}return [{bytesSent:1000}];}});
@@ -104,7 +104,7 @@ function relayFixture(t:any,hold=false){
  const settle=()=>new Promise<void>(r=>setImmediate(r));
  const advance=async(ms=500)=>{t.mock.timers.tick(ms);await settle();};
  const until=async(check:()=>boolean)=>{for(let i=0;i<8&&!check();i++)await advance();assert.ok(check(),'relay terminal custody did not drain');};
- return {meter,rows,expires,release,advance,until,settle,write:(n:number)=>appendFileSync(log,line(n)),turn:()=>rows.filter(r=>r.leg_type==='turn'),close:async()=>{
+ return {meter,rows,expires,port,transport,release,advance,until,settle,write:(n:number,options?:Parameters<typeof line>[1])=>appendFileSync(log,line(n,options)),turn:()=>rows.filter(r=>r.leg_type==='turn'),close:async()=>{
   release();try{await meter.close();}finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;if(savedLimit===undefined)delete process.env.JETBRIDGE_METERING_MAX_CURSORS;else process.env.JETBRIDGE_METERING_MAX_CURSORS=savedLimit;rmSync(dir,{recursive:true,force:true});t.mock.timers.reset();}
  }};
 }
@@ -131,5 +131,21 @@ test('native relay expiry closes a quiet allocation and ignores expired log repl
   assert.equal(f.turn().length,count,'expired allocation reappeared');
   assert.ok(BigInt(f.rows.filter(r=>r.leg_type==='duration').at(-1).cumulative)>before,'expired log replay blocked live observations');
   assert.equal(f.meter.health().cursors.used,2);
+ }finally{await f.close();}
+});
+
+test('fresh relay credentials remain metered after renewal on the existing transport',async t=>{
+ const f=relayFixture(t);
+ try{
+  await f.advance();f.meter.renew('c',f.expires+60,'fresh-grant');
+  await f.advance(2500);
+  await f.until(()=>f.meter.health().cursors.used===2);
+  const fresh={expires:f.expires+60,jti:'fresh-grant',allocation:9002,port:f.port+2};
+  f.transport.iceSelectedTuple.remotePort=fresh.port;
+  f.write(300,fresh);await f.advance();f.write(500,fresh);await f.advance();
+  await f.until(()=>f.turn().some(r=>r.jti==='fresh-grant'&&r.cumulative==='200'&&!r.waived));
+  const row=f.turn().find(r=>r.jti==='fresh-grant'&&!r.waived);
+  assert.equal(row.connection,'c');assert.equal(row.execution_generation,'g');
+  assert.ok(f.turn().filter(r=>r.jti==='j').every(r=>Date.parse(r.window_end.replace(' ','T')+'Z')<=f.expires*1000),'new credentials extended an old allocation');
  }finally{await f.close();}
 });

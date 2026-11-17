@@ -493,6 +493,7 @@ export class Call {
     meter.analyser.getFloatTimeDomainData(meter.values);
     return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
   }
+  private senderRepairs=new Map<types.Producer,{done:Promise<void>;renewed:boolean}>();
   private startHealth() {
     clearTimeout(this.healthTimer);
     const epoch=++this.healthEpoch, generation=this.generation;
@@ -534,6 +535,9 @@ export class Call {
       const track=p.track;
       if(!track)continue;
       if(path.attempts===1){
+        let repaired!:()=>void;
+        const repair={done:new Promise<void>(resolve=>{repaired=resolve;}),renewed:false};
+        this.senderRepairs.set(p,repair);
         try {
           this.retained.set(source,track);
           await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
@@ -541,6 +545,13 @@ export class Call {
             if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();continue;
           }
           await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
+          if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
+            // Renewal used to restore disabled encoders by republishing. Repair
+            // only this faulty source and retain its exact receiver demand.
+            const parameters=p.rtpSender.getParameters(),layer=this.senderDemand.get(p.id)?.layer??2;
+            parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});
+            await p.rtpSender.setParameters(parameters);
+          }
         } catch(error) {
           if(generation!==this.generation || this.publications.get(source)!==p){
             if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
@@ -548,6 +559,7 @@ export class Call {
           else if(!p.track)await p.replaceTrack({track});
           throw error;
         } finally {
+          this.senderRepairs.delete(p);repaired();
           if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
         }
       }else if(path.attempts===2 && this.send){
@@ -969,24 +981,12 @@ export class Call {
       await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
-      const { Device } = await import("mediasoup-client");
+      const device = await this.createMediaDevice();
       check();
-      this.device = new Device();
+      this.device = device;
       await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
       check();
-      const iceServers = (joined.iceServers ?? [])
-        .map((server: RTCIceServer) => ({
-          ...server,
-          urls: (Array.isArray(server.urls) ? server.urls : [server.urls])
-            .filter((url) => {
-              const protocol = this.options.turnTransport;
-              if (!protocol) return true;
-              return protocol === "tls"
-                ? url.startsWith("turns:")
-                : url.startsWith("turn:") && url.includes(`transport=${protocol}`);
-            }),
-        }))
-        .filter((server: RTCIceServer) => server.urls.length);
+      const iceServers = this.renewalIceServers(joined.iceServers ?? []);
       const ice = { iceServers, iceTransportPolicy: this.options.iceTransportPolicy };
       this.mediaIce=ice;
       if ([...this.actions].some(a => a.startsWith("publish_"))) {
@@ -1082,7 +1082,7 @@ export class Call {
       });
     }, Math.max(1, remaining - Math.min(30000, remaining / 2) - Math.random()*Math.min(15000,remaining/4)));
   }
-  /** Consume fresh authority, then replace ICE allocations with fresh TURN credentials. */
+  /** Consume fresh authority and refresh ICE in the existing media activation. */
   renew(): Promise<void> {
     if (this.renewing) return this.renewing;
     const work = this.renewAuthority();
@@ -1113,37 +1113,140 @@ export class Call {
     }
     if (generation !== this.generation) return;
     clearTimeout(this.renewalTimer);
-    // Invalidate all old callbacks on the same authenticated socket.
-    // Socket ownership is fenced by identity; media work has a separate generation.
-    ++this.generation;
-    this.transportRepairs.clear();
-    for (const [source,p] of this.publications) {
-      if (p.track && p.track.readyState === "live") this.retained.set(source,p.track);
-      p.close();
+    // Renewal keeps the media activation and its transport callbacks alive.
+    // Pending input replacements retain the existing renewal cancellation rule;
+    // pending first publication is still owned by its original capture intent.
+    for (const source of this.publications.keys()) this.sourceIntents.delete(source);
+    const subscribed=this.actions.has("subscribe");
+    this.actions = new Set(renewed.actions);
+    for (const source of [...this.desired]) {
+      const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
+      if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) continue;
+      // The SFU has already closed the denied Producer before acknowledging.
+      this.desired.delete(source);this.sourceIntents.delete(source);this.publishing.delete(source);
+      const p=this.publications.get(source);this.publications.delete(source);p?.close();p?.track?.stop();
+      this.retained.get(source)?.stop();this.retained.delete(source);
+      if(source!=='screen')this.releaseProcessing(source);
     }
-    this.publications.clear(); this.publishing.clear(); this.sourceIntents.clear();
-    for (const [id,c] of this.consumers) {c.close();this.onTrackClosed?.(id);}
-    this.consumers.clear(); this.subscriptions = Promise.resolve(); this.tombstones.clear();
-    const old = [this.send,this.recv];
-    this.send = undefined; this.recv = undefined;
-    const next = this.generation;
+    if (!this.actions.has("subscribe")) {
+      this.buffered=[];
+      for(const [id,c] of this.consumers){c.close();this.onTrackClosed?.(id);}
+      this.consumers.clear();this.closeRetiredAudio();
+    }
+    this.emitLocalTracks();
+    this.mediaIce={...this.mediaIce,iceServers:this.renewalIceServers(renewed.iceServers??[])};
     try {
-      for (const t of old) if (t) {t.close(); await this.request("closeTransport", {transportId:t.id});}
-      if (next !== this.generation) return;
-      await this.prepareMedia(renewed, next);
-      // Desired sources include capture/produce work still awaiting its reply.
-      // Recheck intent after each await so unpublish/leave cannot recapture it.
-      for (const source of [...this.desired]) {
-        if(next !== this.generation || !this.desired.has(source))continue;
-        const track=this.retained.get(source);
-        const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
-        if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) await this.publish(source);
-        else {track?.stop();this.retained.delete(source);this.desired.delete(source);}
+      const repairs=[...this.senderRepairs.values()].map(repair=>{repair.renewed=true;return repair.done;});
+      const blockedSender=repairs.length>0;
+      const refresh=[this.send,this.recv].map(async (transport,index)=>{
+        if(index===0 && blockedSender)await Promise.all(repairs);
+        if(generation!==this.generation)return;
+        if(!transport || transport.closed)return;
+        const previous=await this.relayState(transport);
+        if(generation!==this.generation || transport.closed)return;
+        await transport.updateIceServers({iceServers:this.mediaIce.iceServers});
+        if(generation!==this.generation || transport.closed)return;
+        const iceParameters=await this.request('restartIce',{transportId:transport.id});
+        if(generation!==this.generation || transport.closed)return;
+        await transport.restartIce({iceParameters});
+        if(previous?.relay){
+          // SDP completion precedes nomination. Keep media on the old path
+          // until the fresh allocation is selected, rather than reporting a
+          // completed credential rollover while still using an old allocation.
+          const deadline=Date.now()+5000;
+          while(generation===this.generation && !transport.closed){
+            const current=await this.relayState(transport);
+            if(current && (previous.ufrag&&current.ufrag?previous.ufrag!==current.ufrag:previous.id!==current.id))break;
+            if(Date.now()>=deadline)throw new JetbridgeError('ice_refresh_failed','Fresh relay path not selected');
+            await new Promise(resolve=>setTimeout(resolve,20));
+          }
+        }
+      });
+      if(blockedSender){
+        // A native track-detach repair may be awaiting completion on the send
+        // queue. The fresh authority ACK must not wait for that source repair.
+        // Keep its ICE update queued on the same transport and fence failures.
+        void refresh[0].catch(error=>{if(generation===this.generation){this.socket?.close();this.dispose();this.reportError(error as Error);}});
+        await refresh[1];
+      }else await Promise.all(refresh);
+      if(generation!==this.generation)return;
+      // A grant may add an entire direction that did not exist at admission.
+      if(!this.send && [...this.actions].some(a=>a.startsWith('publish_'))) await this.addRenewedDirection('send',generation,renewed);
+      if(!this.recv && this.actions.has('subscribe')) await this.addRenewedDirection('recv',generation,renewed);
+      if(generation!==this.generation)return;
+      if(!subscribed && this.actions.has('subscribe')){
+        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();
+        this.registerPublications(renewed.producers??[]);
+        for(const p of renewed.producers??[])this.queuePublication(p);
+        await this.subscriptions;
       }
-      this.emitLocalTracks();
+      if(generation!==this.generation)return;
       this.scheduleRenewal(renewed.expires_at);
-    } catch (error) {if(next === this.generation){this.socket?.close();this.dispose();}throw error;}
+    } catch(error) {if(generation===this.generation){this.socket?.close();this.dispose();}throw error;}
   }
+  private async relayState(transport:types.Transport):Promise<{id:string;ufrag?:string;relay:boolean}|undefined>{
+    const stats=await transport.getStats(),rows=[...stats.values()];
+    const active=rows.find(row=>row.type==='transport'&&row.selectedCandidatePairId);
+    const pair=active?stats.get(active.selectedCandidatePairId):rows.find(row=>row.type==='candidate-pair'&&row.selected===true)??rows.find(row=>row.type==='candidate-pair'&&row.nominated&&row.state==='succeeded');
+    const local=pair&&stats.get(pair.localCandidateId);
+    return local?{id:local.id,ufrag:local.usernameFragment,relay:local.candidateType==='relay'}:undefined;
+  }
+  private async createMediaDevice():Promise<Device>{
+    const {Device}=await import('mediasoup-client');
+    const device=new Device();
+    if(device.handlerName!=='Firefox120')return device;
+    const {Firefox120}=await import('mediasoup-client/handlers/Firefox120');
+    const factory=Firefox120.createFactory();
+    return new Device({handlerFactory:{...factory,factory:options=>{
+      const handler=factory.factory(options);
+      // mediasoup-client 3.18.8's Firefox120 handler unconditionally rejects
+      // this method even on Firefox versions implementing setConfiguration.
+      // Keep this pinned dependency adapter at the handler factory boundary.
+      handler.updateIceServers=async iceServers=>{
+        const pc=(handler as unknown as {_pc:RTCPeerConnection})._pc;
+        pc.setConfiguration({...pc.getConfiguration(),iceServers});
+      };
+      return handler;
+    }}});
+  }
+  private renewalIceServers(servers:RTCIceServer[]):RTCIceServer[]{
+    return servers.map(server=>({...server,urls:(Array.isArray(server.urls)?server.urls:[server.urls]).filter(url=>{
+      const protocol=this.options.turnTransport;
+      return !protocol || (protocol==='tls'?url.startsWith('turns:'):url.startsWith('turn:')&&url.includes(`transport=${protocol}`));
+    })})).filter(server=>server.urls.length);
+  }
+  private async addRenewedDirection(direction:"send"|"recv",generation:number,renewed:any){
+    if(generation!==this.generation)return;
+    // Permission expansion may add a previously unauthorized direction.
+    if(!this.device){
+      const device=await this.createMediaDevice();
+      if(generation!==this.generation)return;
+      this.device=device;
+      await this.device.load({routerRtpCapabilities:renewed.rtpCapabilities});
+    }
+    if(generation!==this.generation)return;
+    const options=await this.request('createTransport',{direction});
+    if(generation!==this.generation){await this.request('closeTransport',{transportId:options.id});return;}
+    const t=direction==='send'?this.device.createSendTransport({...options,...this.mediaIce}):this.device.createRecvTransport({...options,...this.mediaIce});
+    t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${direction}:${state}`,Date.now(),generation));
+    t.observer.on('close',()=>this.recordHealthPhase(t.id,`${direction}:closed`,Date.now(),generation));
+    t.on('connect',({dtlsParameters},ok,fail)=>{
+      if(generation!==this.generation)return fail(new Error('Obsolete transport'));
+      this.request('connectTransport',{transportId:t.id,dtlsParameters}).then(ok,fail);
+    });
+    if(direction==='send'){
+      this.send=t;
+      t.on('produce',({kind,rtpParameters,appData},ok,fail)=>{
+        if(generation!==this.generation)return fail(new Error('Obsolete transport'));
+        this.request('produce',{transportId:t.id,kind,rtpParameters,source:appData.source}).then(ok,fail);
+      });
+    }else {
+      this.recv=t;this.seenProducers.clear();this.registerPublications(renewed.producers??[]);
+      for(const p of renewed.producers??[])this.queuePublication(p);
+      await this.subscriptions;
+    }
+  }
+
   /** Refresh ICE credentials on established transports without a new connection. */
   async restartIce() {
     if (this.state !== 'joined') throw new JetbridgeError('invalid_state','Join before restarting ICE');
@@ -1202,7 +1305,7 @@ export class Call {
     this.seenProducers.add(id);
     const generation = this.generation, recv = this.recv, device = this.device;
     const current = () => generation === this.generation && this.recv === recv &&
-      this.state === "joined" && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
+      this.state === "joined" && this.actions.has("subscribe") && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
     const work=(async () => {
       if (!current() || this.consumers.has(id) || !recv || !device) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
@@ -1578,7 +1681,7 @@ export class Call {
     ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
     for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
     this.sourceIntents.clear();
-    this.sourceTails.clear();
+    this.sourceTails.clear();this.senderRepairs.clear();
     this.publishing.clear();
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
