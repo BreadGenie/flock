@@ -64,7 +64,7 @@ def _checkpoint_values(b):
             raise ControlError('invalid_request')
     gid=digest([b['project'],b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
     seq=uint(b['sequence']); total=uint(b['cumulative'])
-    if seq==0 or b['leg_type'] not in ('direct','turn','duration'): raise ControlError('invalid_counter')
+    if seq==0 or b['leg_type'] not in ('direct','turn','duration','caption'): raise ControlError('invalid_counter')
     return gid,seq,total
 
 
@@ -176,6 +176,7 @@ def accept(b, cache=None, persist=None, versions=None):
         return cache[key]
     write = persist or _append_checkpoint_document
     project=b['project']; gid,seq,total=_checkpoint_values(b)
+    unit={'duration':'connected_milliseconds','caption':'caption_audio_samples'}.get(b['leg_type'],'inner_transport_octets')
     def apply():
         start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
         if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
@@ -237,7 +238,7 @@ def accept(b, cache=None, persist=None, versions=None):
         if waived: quantity=0
         identity=digest([gid,b['sequence']])
         write('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
-        write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit='connected_milliseconds' if duration else 'inner_transport_octets',window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
+        write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit=unit,window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
         if not previous or seq>int(previous.sequence):
             cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end,disposition='waived' if waived else 'measured',reason=reason)]
         return dict(accepted=True,entry=identity,quantity=str(quantity),disposition='waived' if waived else 'measured')
@@ -262,7 +263,9 @@ def revision(b, seal=False):
         result=dict(project=project,period=period,quantity=str(quantity),waived_records=sum(r.disposition=='waived' for r in rows),sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=sorted(r.name for r in rows))
         if quarantines: result['quarantine_receipts']=quarantines
         result['connected_milliseconds']=str(milliseconds)
-        result['commercial_units']=dict(outbound_gb=format(Decimal(quantity)/Decimal(10**9),'f'),connection_minutes=format(Decimal(milliseconds)/Decimal(60000),'f'))
+        caption_samples=sum(int(r.quantity) for r in rows if r.unit=='caption_audio_samples')
+        result['caption_audio_samples']=str(caption_samples)
+        result['commercial_units']=dict(caption_audio_seconds=format(Decimal(caption_samples)/Decimal(24000),'f'),outbound_gb=format(Decimal(quantity)/Decimal(10**9),'f'),connection_minutes=format(Decimal(milliseconds)/Decimal(60000),'f'))
         result['revision']=digest(result)
         insert('Usage Revision',digest([project,period,b['operation_id']]),project=project,period=period,sealed=int(seal),payload=canonical(result))
         return result
@@ -340,7 +343,7 @@ def evidence(b):
         if key not in latest or int(row.sequence)>int(latest[key].sequence): latest[key]=row
     watermarks=[dict(generation=k,leg_type=r.leg_type,sequence=r.sequence,cumulative=r.cumulative,window_end=str(r.window_end)) for k,r in latest.items()]
     from jetbridge_control.metering.quarantine import visible
-    return dict(quarantine_receipts=visible(b["project"],session=b["session"]),watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
+    return dict(caption_audio_samples=str(sum(int(r.quantity) for r in rows if r.leg_type=='caption')),quarantine_receipts=visible(b["project"],session=b["session"]),watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
 
 
 def retirement(b):

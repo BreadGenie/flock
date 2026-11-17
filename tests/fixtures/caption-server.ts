@@ -1,0 +1,61 @@
+import {createServer} from 'node:http';
+import {WebSocketServer} from 'ws';
+
+export async function captionStandIn(){
+ const audio={samples:0,commits:0};
+ const hints:unknown[]=[];
+ let mode:'ready'|'capacity'|'disconnect'|'slow'='ready';
+ let counter=0;
+ const server=createServer((request,response)=>{
+  response.writeHead(request.url==='/health'?200:404,{'X-STT-Session-Ping':'1'}).end();
+ });
+ const sockets=new WebSocketServer({noServer:true});
+ server.on('upgrade',(request,socket,head)=>{
+  if(request.url!=='/v1/realtime'||request.headers.authorization!=='Bearer local-caption-fixture'){
+   socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');return;
+  }
+  if(mode==='capacity'){
+   socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');return;
+  }
+  sockets.handleUpgrade(request,socket,head,ws=>sockets.emit('connection',ws));
+ });
+ sockets.on('connection',socket=>{
+  let item='item-'+(++counter),started=false;
+  const send=(event:object)=>socket.send(JSON.stringify(event));
+  send({type:'session.created'});
+  socket.on('message',raw=>{
+   const event=JSON.parse(raw.toString());
+   if(event.type==='session.update'){
+    hints.push(event.session.audio.input.transcription);
+    send({type:'session.updated'});
+    if(mode==='slow')socket.pause();
+   }
+   if(event.type==='input_audio_buffer.append'){
+    audio.samples+=Buffer.from(event.audio,'base64').length/2;
+    if(!started){
+     started=true;
+     send({type:'conversation.item.input_audio_transcription.delta',item_id:item,delta:'The morning train'});
+    }
+   }
+   if(event.type==='input_audio_buffer.commit'){
+    audio.commits++;
+    send({type:'input_audio_buffer.committed',item_id:item});
+    send({type:'conversation.item.input_audio_transcription.completed',item_id:item,transcript:'The morning train leaves at seven.'});
+    item='item-'+(++counter);started=false;
+   }
+  });
+ });
+ await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+ return {
+  url:'http://127.0.0.1:'+(server.address() as {port:number}).port,
+  audio,hints,active:()=>sockets.clients.size,
+  mode(value:typeof mode){
+   mode=value;
+   if(value==='disconnect')for(const socket of sockets.clients)socket.terminate();
+  },
+  close:()=>new Promise<void>(resolve=>{
+   for(const socket of sockets.clients)socket.terminate();
+   sockets.close(()=>server.close(()=>resolve()));
+  }),
+ };
+}

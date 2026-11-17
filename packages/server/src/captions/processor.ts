@@ -8,6 +8,8 @@ export type ProcessorOptions={url:string;key:string;hints:()=>SpeechHints;onTran
 export class CaptionProcessor {
  private socket?:WebSocket;
  private ready=false;
+ private lifetime=new AbortController();
+ private hintKey?:string;
  private closed=false;
  private bytes=0;
  private commits:NodeJS.Timeout[]=[];
@@ -22,7 +24,7 @@ export class CaptionProcessor {
   this.options.onStatus('connecting');
   const base=new URL(this.options.url);base.protocol=base.protocol==='wss:'?'https:':base.protocol==='ws:'?'http:':base.protocol;base.pathname='/health';base.search='';
   let ping=false;
-  try{const health=await fetch(base,{signal:AbortSignal.timeout(this.options.timeoutMs??5000)});if(!health.ok)throw Error('health');ping=health.headers.get('X-STT-Session-Ping')==='1';await health.body?.cancel();}catch{this.fail('unavailable');throw Error('Caption server unavailable');}
+  try{const health=await fetch(base,{redirect:'error',signal:AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(this.options.timeoutMs??5000)])});if(!health.ok)throw Error('health');ping=health.headers.get('X-STT-Session-Ping')==='1';await health.body?.cancel();}catch{this.fail('unavailable');throw Error('Caption server unavailable');}
   if(this.closed)throw Error('Processor closed');
   base.protocol=base.protocol==='https:'?'wss:':'ws:';base.pathname='/v1/realtime';
   return new Promise<void>((resolve,reject)=>{
@@ -31,13 +33,13 @@ export class CaptionProcessor {
    const timeout=this.timer(()=>this.fail('unavailable'),this.options.timeoutMs??5000);
    ws.on('error',()=>this.fail('unavailable'));
    ws.on('unexpected-response',(_,response)=>{response.resume();this.fail(response.statusCode===429?'capacity':'unavailable');});
-   ws.on('close',(code)=>{if(!this.closed)this.fail(code===1000?'expired':'unavailable');});
+   ws.on('close',(code)=>{if(!this.closed)this.fail(code===1013?'capacity':code===1000?'expired':'unavailable');});
    ws.on('message',raw=>{
     if(this.closed)return;
     let e:any;try{e=JSON.parse(String(raw));}catch{this.fail('unavailable');return;}
     if(e.type==='session.created'){
      if(Number.isFinite(e.session?.expires_at))this.sessionExpiry=Math.max(1,Math.min(3590000,e.session.expires_at*1000-Date.now()));
-     this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{model:'nemotron-3.5-asr-streaming-0.6b',language:'auto',...this.options.hints()},turn_detection:null}}}});
+     this.updateHints();
     }
     else if(e.type==='session.updated'){
      if(this.ready)return;
@@ -58,6 +60,13 @@ export class CaptionProcessor {
    });
   });
  }
+ private updateHints(){
+  const hints=this.options.hints(),key=JSON.stringify(hints);
+  if(key===this.hintKey)return true;
+  if(!this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{model:'nemotron-3.5-asr-streaming-0.6b',language:'auto',...hints},turn_detection:null}}}}))return false;
+  this.hintKey=key;
+  return true;
+ }
  private send(event:unknown){
   const ws=this.socket;
   if(this.closed||ws?.readyState!==WebSocket.OPEN)return false;
@@ -68,6 +77,7 @@ export class CaptionProcessor {
   if(!this.ready||this.closed||!pcm.length)return false;
   if(pcm.length%2||pcm.length>48000){this.fail('overloaded');return false;}
   if(this.bytes+pcm.length>2880000)this.commit();
+  if(!this.bytes&&!this.updateHints())return false;
   if(!this.send({type:'input_audio_buffer.append',audio:pcm.toString('base64')}))return false;
   this.bytes+=pcm.length;this.options.onSamples(pcm.length/2);return true;
  }
@@ -77,5 +87,5 @@ export class CaptionProcessor {
   if(this.send({type:'input_audio_buffer.commit'})){this.bytes=0;this.commits.push(this.timer(()=>this.fail('unavailable'),30000));}
  }
  private fail(status:CaptionStatus){if(this.closed)return;this.options.onStatus(status);this.close();}
- close(){if(this.closed)return;this.closed=true;this.ready=false;for(const t of this.timers)clearTimeout(t);this.timers.clear();this.commits=[];this.text.clear();this.rejectConnect?.(Error('Caption processor connection failed'));this.rejectConnect=undefined;this.socket?.terminate();}
+ close(){if(this.closed)return;this.closed=true;this.ready=false;this.lifetime.abort();for(const t of this.timers)clearTimeout(t);this.timers.clear();this.commits=[];this.text.clear();this.rejectConnect?.(Error('Caption processor connection failed'));this.rejectConnect=undefined;this.socket?.terminate();}
 }

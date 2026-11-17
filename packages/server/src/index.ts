@@ -1,3 +1,6 @@
+import {captionConfig} from './captions/config.js';
+import {CaptionRoom,type CaptionSource} from './captions/room.js';
+import {captionHints,processCaption} from './captions/runtime.js';
 import {deliverWebhooks} from './webhooks.js';
 import {RoomData} from "./room-data.js";
 import {Daily} from "./daily.js";
@@ -38,8 +41,10 @@ type Peer = {
   consumers: Map<string, mediasoup.types.Consumer>;
   timer?: NodeJS.Timeout;
   authority: number;
+  captionRevoked?:boolean;
 };
-type Room = { data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
+type Room = { captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
@@ -75,6 +80,7 @@ export async function start(
   const udp=()=>udpObservation(rtcPort,recvBufferSize,sendBufferSize);
   verifyNative();
   const generation = randomUUID();
+  const stt=captionConfig();
   const store = openStore();
   const stopWebhooks=deliverWebhooks(store);
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
@@ -239,6 +245,8 @@ export async function start(
   }
   function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false) {
     if (!room.peers.delete(peer)) return;
+    room.captions.remove(peer.grant.connection,false);
+    room.captions.reconcile();
     if(!preserve&&!preserveHands&&room.data.depart(peer.grant))for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))send(target.ws,{event:'roomDataChanged',data:{}});
     if(!preserve && !preserveHands && room.daily.forget(peer.grant))dailyBroadcast(room,'hands',room.daily.snapshot().hands);
     peer.releaseHome();
@@ -269,7 +277,7 @@ export async function start(
     ownCleanup(closure.catch(()=>{}));
     reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
     if (!room.peers.size && !preserve && room.inflight===0) {
-      clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();
+      clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();room.captions.close();
       for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
       rooms.delete(roomKey(peer.grant.project, peer.grant.room));
     }
@@ -363,6 +371,7 @@ export async function start(
         }
         const room=rooms.get(roomKey(row.payload.project,row.payload.room));
         if(room && row.payload.session && row.payload.session!==room.session)continue;
+        if(room&&['end_session','end_room'].includes(row.payload.reason))room.captions.close();
         for(const shard of pool.activeShards().filter(shard=>shard.project===row.payload.project&&shard.session===row.payload.session)){
           const assigned=row.payload.assignments?.[shard.generation]??(row.payload.assignments?undefined:row.payload.connections);
           if(!assigned)continue;
@@ -503,10 +512,53 @@ export async function start(
     if(next)next();
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
-  const createRoom=(project:string,session:string,roomId:string):Room=>{
+  const createRoom=(grant:Grant):Room=>{
+    const {project,session,room:roomId}=grant;
+    const peers=new Set<Peer>();
+    const find=(connection:string)=>[...peers].find(p=>p.grant.connection===connection);
+    const captions=new CaptionRoom<RoomCaptionSource>({
+      encrypted:grant.e2ee_required,available:!!stt,
+      authorized:connection=>{
+        const p=find(connection);
+        return !!p&&!p.captionRevoked&&dailyEligible(p)&&p.grant.actions.includes('use_captions');
+      },
+      deliver:(connection,event)=>{
+        const p=find(connection);
+        if(!p)return;
+        // Captions yield to signaling traffic; overload leaves the call connected.
+        if(event.type==='text'&&p.ws.bufferedAmount>65536){
+          send(p.ws,{event:'caption',data:{type:'status',producerId:event.caption.producerId,status:'overloaded'}});
+        }else if(event.type==='subscription'||p.ws.bufferedAmount<131072)send(p.ws,{event:'caption',data:event});
+      },
+      sources:function*(){
+        for(const owner of peers)for(const producer of owner.producers.values()){
+          if(producer.kind!=='audio'||producer.closed)continue;
+          yield {id:producer.id,owner,producer,speaker:()=>{
+            if(!peers.has(owner)||owner.captionRevoked||!dailyEligible(owner)||producer.closed||!owner.grant.actions.includes('publish_audio'))return;
+            const {connection,subject,display_name}=owner.grant;
+            return {connection,subject,displayName:display_name??subject};
+          }};
+        }
+      },
+      process:(source,events)=>{
+        const {owner,producer}=source;
+        const usage=meter.processing.open(()=>({
+          project,connection:owner.grant.connection,execution_generation:owner.shard.generation,jti:owner.grant.jti,exp:owner.grant.exp,
+        }),producer.id);
+        if(!usage){events.status('overloaded');return ()=>{};}
+        const attempt=processCaption({
+          router:owner.shard.router,producer,server:stt!,events,
+          hints:()=>captionHints(fresh.captionTitle,[owner,...[...peers].filter(p=>p!==owner&&dailyEligible(p))].map(p=>p.grant.display_name??p.grant.subject)),
+          authorized:()=>!!source.speaker()&&captions.hasAuthorizedSubscribers(),
+          canMeter:usage.ready,onSamples:usage.samples,onClose:usage.close,
+        });
+        ownCleanup(attempt.done);
+        return attempt.stop;
+      },
+    });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -516,7 +568,7 @@ export async function start(
   // concurrent join entry either sees the room first or creates a fresh one.
   const teardownEmptyRoom=(laneKey:string,room:Room)=>{
     if(room.peers.size===0&&room.inflight===0&&rooms.get(laneKey)===room){
-      clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();
+      clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.rosterPending.length=0;room.publisherDemand.close();room.pipes.close();room.captions.close();
       for(const shard of room.shards)ownCleanup(pool.retire(shard).catch(()=>{}));
       room.shards.clear();rooms.delete(laneKey);
     }
@@ -617,7 +669,7 @@ export async function start(
                 // section, so concurrent first joins converge on one room.
                 room=rooms.get(key);
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
-                if(!room){room=createRoom(g.project,g.session,g.room);rooms.set(key,room);}
+                if(!room){room=createRoom(g);rooms.set(key,room);}
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
@@ -671,6 +723,7 @@ export async function start(
                 };
                 room.daily.attach(g);
                 dailyBroadcast(room,'hands',room.daily.snapshot().hands);
+                room.captionTitle ||= g.caption_title??'';
                 room.peers.add(peer);reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                 notifyParticipants(room,peer);
                 readRoster=rosterReader(room.roster,g.connection);
@@ -742,6 +795,11 @@ export async function start(
                 if (!peer!.grant.actions.includes(action)) throw new AuthError("action_denied",action);
               };
               switch (m.method) {
+                case 'toggleCaptions': {
+                  if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
+                  result=room.captions.toggle(peer.grant.connection,b.enabled);
+                  break;
+                }
                 case 'roomDataConfigure': case 'roomDataWrite': case 'roomDataSnapshot': case 'roomDataReplay': {
                   if(!dailyEligible(peer))throw new AuthError('authority_expired','Room data authority expired');
                   if(m.method==='roomDataConfigure'){
@@ -755,12 +813,19 @@ export async function start(
                   if(m.method==='roomDataConfigure'||m.method==='roomDataWrite')for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))send(target.ws,{event:'roomDataChanged',data:{}});
                   break;
                 }
-                case 'moderateParticipant': result=await store.call('lobby-moderate',{connection:peer.grant.connection,subject:b.subject,kind:b.kind,operation_id:b.operation_id});break;
+                case 'moderateParticipant': {
+                  result=await store.call('lobby-moderate',{connection:peer.grant.connection,subject:b.subject,kind:b.kind,operation_id:b.operation_id});
+                  for(const target of room.peers)if(target.grant.subject===b.subject){target.captionRevoked=true;room.captions.remove(target.grant.connection);}
+                  room.captions.reconcile();
+                  break;
+                }
                 case 'lobbySnapshot': result=await store.call('lobby-snapshot',{connection:peer.grant.connection});break;
                 case 'decideLobby': result=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});notifyLobby(peer.grant.project,peer.grant.room);break;
                 case 'setRole': {
                   result=await store.call('lobby-role',{connection:peer.grant.connection,subject:b.subject,role:b.role,operation_id:b.operation_id});
-                  for(const target of room.peers)if(target.grant.subject===b.subject){target.grant.role=b.role;send(target.ws,{event:'roleChanged',data:{role:b.role}});notifyParticipants(room,target);}
+                  for(const target of room.peers)if(target.grant.subject===b.subject){
+                    if(target.grant.role==='cohost'&&b.role==='member')room.captions.remove(target.grant.connection);
+                    target.grant.role=b.role;send(target.ws,{event:'roleChanged',data:{role:b.role}});notifyParticipants(room,target);}
                   break;
                 }
                 case 'createPoll': case 'votePoll': case 'closePoll': case 'pinChat': {
@@ -790,7 +855,10 @@ export async function start(
                   if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
                   // Apply the new policy before extending any native deadline.
                   // A reduced grant cannot borrow its old authority's streams.
+                  const demoted=peer.grant.role==='cohost'&&g.role==='member';
                   peer.grant = g;
+                  if(demoted)room.captions.remove(g.connection);
+                  room.captions.authorityChanged(g.connection);
                   let stopped=false;
                   for(const [id,p] of peer.producers){
                     const allowed=p.kind==='audio'?g.actions.includes('publish_audio'):
@@ -898,8 +966,8 @@ export async function start(
                   meter.mediaActive(peer.grant.connection);
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
-                  p.observer.on('close',()=>{publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
-                  if(p.kind==='audio'){await peer.shard.observer.addProducer({producerId:p.id});reconcileAudio(room);}
+                  p.observer.on('close',()=>{if(p.kind==='audio')publicationRoom.captions.reconcile();publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
+                  if(p.kind==='audio'){room.captions.reconcile();await peer.shard.observer.addProducer({producerId:p.id});reconcileAudio(room);}
                   for (const other of room.peers)
                     if (other !== peer)
                       send(other.ws, {
@@ -1121,13 +1189,14 @@ export async function start(
       await stopWebhooks();
       clearInterval(delivery);
       await deliveryFlight;
+      for(const room of rooms.values())room.captions.close();
       await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
       await Promise.all([...wss.clients].map(ws=>new Promise<void>(done=>{
         if(ws.readyState===WebSocket.CLOSED){done();return;}
         ws.once('close',()=>done());ws.terminate();
       })));
       wss.close();
-      for (const room of rooms.values()){clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.publisherDemand.close();room.pipes.close();
+      for (const room of rooms.values()){clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.publisherDemand.close();room.pipes.close();room.captions.close();
         for (const p of room.peers) clearTimeout(p.timer);}
       while(cleanupTasks.size)await Promise.all([...cleanupTasks]);
       await pool.close();

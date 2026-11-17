@@ -42,7 +42,7 @@ def issue(project, b):
     if type(ttl) is not int or not 1 <= ttl <= 300:
         raise ControlError('invalid_request')
     actions = b.get('actions', ['publish_audio','publish_video','publish_screen','subscribe'])
-    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands','read_data','send_data','manage_data'] for a in actions):
+    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands','read_data','send_data','manage_data','use_captions'] for a in actions):
         raise ControlError('invalid_actions')
     def apply():
         allowed(project, room, subject)
@@ -70,6 +70,9 @@ def issue(project, b):
         claims = dict(v=1, iss='jetbridge-local', aud='jetbridge-participant', project=project, room=room,
                       subject=subject, endpoint=endpoint, actions=actions, role=role, role_policy='role' in b, display_name=display_name.strip(), session=sid,
                       incarnation=selected['incarnation'], connection=connection, jti=jti, exp=int(time.time())+ttl)
+        claims.update(sessions.caption_policy(sid))
+        if 'caption_title' in b:
+            claims['caption_title'] = sessions.caption_title(b['caption_title'])
         insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
                session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None),
                token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))

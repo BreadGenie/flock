@@ -41,7 +41,7 @@
       "fieldname": "leg_type",
       "label": "Leg Type",
       "fieldtype": "Select",
-      "options": "direct\nturn\nduration",
+      "options": "direct\nturn\nduration\ncaption",
       "reqd": 1
     },
     {

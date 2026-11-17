@@ -15,9 +15,9 @@ test('processor negotiates PCM and hints, replaces partial with final, meters ac
  finally{p.close();for(const ws of wss.clients)ws.terminate();await new Promise<void>(r=>wss.close(()=>server.close(()=>r())));}
 });
 
-async function standIn(run:(url:string,sockets:Set<any>,messages:any[])=>Promise<void>,mode:'capacity'|'disconnect'|'expiry'|'slow'|'quiet'){
+async function standIn(run:(url:string,sockets:Set<any>,messages:any[])=>Promise<void>,mode:'capacity'|'speech-capacity'|'disconnect'|'expiry'|'slow'|'quiet'){
  const messages:any[]=[],server=createServer((_,res)=>res.end('{}')),wss=new WebSocketServer({server});
- wss.on('connection',ws=>{ws.send(JSON.stringify({type:'session.created',...mode==='expiry'?{session:{expires_at:Date.now()/1000+.15}}:{}}));ws.on('message',raw=>{const e=JSON.parse(String(raw));messages.push(e);if(e.type==='session.update'){
+ wss.on('connection',ws=>{ws.send(JSON.stringify({type:'session.created',...mode==='expiry'?{session:{expires_at:Date.now()/1000+.15}}:{}}));ws.on('message',raw=>{const e=JSON.parse(String(raw));messages.push(e);if(mode==='speech-capacity'&&e.type==='input_audio_buffer.append')ws.close(1013,'STT stream capacity reached');if(e.type==='session.update'){
  if(mode==='capacity')ws.send(JSON.stringify({type:'error',error:{code:'capacity_exceeded'}}));
  else{ws.send(JSON.stringify({type:'session.updated'}));if(mode==='disconnect')setTimeout(()=>ws.terminate(),20);if(mode==='slow')ws.pause();}
  }});});
@@ -46,3 +46,16 @@ test('one utterance cannot exceed 60 seconds and unacknowledged commits are boun
  const status:string[]=[],p=new CaptionProcessor({...defaults,url,onStatus:s=>status.push(s)});await p.connect();
  try{for(let i=0;i<61;i++){assert.equal(p.append(Buffer.alloc(48000)),true);await new Promise<void>(r=>setImmediate(r));}await new Promise(r=>setTimeout(r,30));const commit=messages.findIndex(e=>e.type==='input_audio_buffer.commit');assert.equal(commit,61);for(let i=0;i<9;i++){p.append(Buffer.alloc(4800));p.commit();}assert.ok(status.includes('overloaded'));}finally{p.close();}
 },'quiet'));
+
+
+test('capacity refusal on the first speech append is reported distinctly',async()=>standIn(async url=>{
+ const status:string[]=[],p=new CaptionProcessor({...defaults,url,onStatus:value=>status.push(value)});
+ try{
+  await p.connect();
+  assert.equal(p.append(Buffer.alloc(4800)),true);
+  const until=Date.now()+2000;
+  while(!status.includes('capacity')&&Date.now()<until)await new Promise(r=>setTimeout(r,10));
+  assert.equal(status.at(-1),'capacity');
+  assert.equal(p.append(Buffer.alloc(4800)),false);
+ }finally{p.close();}
+},'speech-capacity'));

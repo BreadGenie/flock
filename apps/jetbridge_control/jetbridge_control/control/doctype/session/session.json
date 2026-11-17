@@ -42,6 +42,18 @@
       "label": "Resource Version",
       "fieldtype": "Int",
       "reqd": 1
+    },
+    {
+      "fieldname": "e2ee_required",
+      "label": "E2EE Required",
+      "fieldtype": "Check",
+      "default": "0"
+    },
+    {
+      "fieldname": "caption_title",
+      "label": "Caption Title",
+      "fieldtype": "Data",
+      "length": 160
     }
   ],
   "permissions": [],

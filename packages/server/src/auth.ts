@@ -20,6 +20,8 @@ export interface Grant {
   role?: "host"|"cohost"|"member"|"guest";
   display_name?: string;
   role_policy?: boolean;
+  e2ee_required?: boolean;
+  caption_title?: string;
   incarnation: number;
   jti: string;
   exp: number;
