@@ -1,6 +1,6 @@
-import {captionConfig} from './captions/config.js';
+import {ProcessingGateway} from './captions/processing.js';
 import {CaptionRoom,type CaptionSource} from './captions/room.js';
-import {captionHints,processCaption} from './captions/runtime.js';
+import {captionHints} from './captions/hints.js';
 import {deliverWebhooks} from './webhooks.js';
 import {RoomData} from "./room-data.js";
 import {Daily} from "./daily.js";
@@ -81,8 +81,13 @@ export async function start(
   const udp=()=>udpObservation(rtcPort,recvBufferSize,sendBufferSize);
   verifyNative();
   const generation = randomUUID();
-  const stt=captionConfig();
+
   const store = openStore();
+  const processing=process.env.JETBRIDGE_PROCESSING_POOL?await ProcessingGateway.start(store,{
+    pool:process.env.JETBRIDGE_PROCESSING_POOL,
+    port:process.env.JETBRIDGE_PROCESSING_PORT?Number(process.env.JETBRIDGE_PROCESSING_PORT):undefined,
+    publicUrl:process.env.JETBRIDGE_PROCESSING_URL,
+  }):undefined;
   const stopWebhooks=deliverWebhooks(store);
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const rooms = new Map<string, Room>();
@@ -110,7 +115,7 @@ export async function start(
       for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room);peer.ws.close(1012,'worker_replaced');}
     }
   }});
-  }catch(error){await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  }catch(error){await processing?.close();await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const notifyLobby=(project:unknown,id:unknown)=>{
     const current=rooms.get(roomKey(String(project),String(id)));
@@ -517,8 +522,10 @@ export async function start(
     const {project,session,room:roomId}=grant;
     const peers=new Set<Peer>();
     const find=(connection:string)=>[...peers].find(p=>p.grant.connection===connection);
-    const captions=new CaptionRoom<RoomCaptionSource>({
-      encrypted:grant.e2ee_required,available:!!stt,
+    const run=processing?.room({project,room:roomId,session});
+    const captions:CaptionRoom<RoomCaptionSource>=new CaptionRoom<RoomCaptionSource>({
+      encrypted:grant.e2ee_required,available:!!run,
+      demand:enabled=>{const pending=run?.setDemand(enabled);if(pending)ownCleanup(pending);},
       authorized:connection=>{
         const p=find(connection);
         return !!p&&!p.captionRevoked&&dailyEligible(p)&&p.grant.actions.includes('use_captions');
@@ -551,18 +558,14 @@ export async function start(
       },
       process:(source,events)=>{
         const {owner,producer}=source;
-        const usage=meter.processing.open(()=>({
-          project,connection:owner.grant.connection,execution_generation:owner.shard.generation,jti:owner.grant.jti,exp:owner.grant.exp,
-        }),producer.id);
-        if(!usage){events.status('overloaded');return ()=>{};}
-        const attempt=processCaption({
-          router:owner.shard.router,producer,server:stt!,events,
+        return run!.track({
+          router:owner.shard.router,producer,events,
           hints:()=>captionHints(fresh.captionTitle,[owner,...[...peers].filter(p=>p!==owner&&dailyEligible(p))].map(p=>p.grant.display_name??p.grant.subject)),
           authorized:()=>!!source.speaker()&&captions.hasAuthorizedSubscribers(),
-          canMeter:usage.ready,onSamples:usage.samples,onClose:usage.close,
+          meter:()=>meter.processing.open(()=>({
+            project,connection:owner.grant.connection,execution_generation:owner.shard.generation,jti:owner.grant.jti,exp:owner.grant.exp,
+          }),producer.id),
         });
-        ownCleanup(attempt.done);
-        return attempt.stop;
       },
     });
     let cached=roomDataSessions.get(session);
@@ -1186,7 +1189,7 @@ export async function start(
       resolve,
     );
   });
-  }catch(error){await stopWebhooks();clearInterval(delivery);wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  }catch(error){await processing?.close();await stopWebhooks();clearInterval(delivery);wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
@@ -1199,6 +1202,7 @@ export async function start(
       clearInterval(delivery);
       await deliveryFlight;
       for(const room of rooms.values())room.captions.close();
+      await processing?.close();
       await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
       await Promise.all([...wss.clients].map(ws=>new Promise<void>(done=>{
         if(ws.readyState===WebSocket.CLOSED){done();return;}

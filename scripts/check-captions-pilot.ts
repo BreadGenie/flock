@@ -6,7 +6,7 @@ import {chromium,expect} from '@playwright/test';
 const root=resolve('.dev/suite-pilot');
 const {url}=JSON.parse(readFileSync(root+'/private/accounts.json','utf8'));
 const accounts=Object.entries(JSON.parse(readFileSync(root+'/private/group-accounts.json','utf8')));
-const artifact=resolve('docs/live-captions-artifacts');
+const artifact=resolve(process.env.CAPTION_ARTIFACT_DIR??'docs/live-captions-artifacts');
 const clip=resolve(process.env.CAPTION_REAL_CLIP??'tests/fixtures/captions/english.wav');
 const reference=process.env.CAPTION_REFERENCE??'The morning train leaves the station at seven. Please bring a warm jacket and a bottle of water.';
 const args=['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'];

@@ -1,0 +1,8 @@
+{
+  "name": "@jetbridge/processing-protocol",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "exports": "./dist/index.js"
+}

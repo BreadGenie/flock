@@ -14,13 +14,9 @@ held=[]
 for ip,port,kind in [('127.0.0.1',18082,socket.SOCK_STREAM),('127.0.0.1',18083,socket.SOCK_STREAM),('127.0.0.1',18084,socket.SOCK_STREAM),('172.16.0.2',50576,socket.SOCK_DGRAM),('172.16.0.2',13479,socket.SOCK_STREAM),('172.16.0.2',13479,socket.SOCK_DGRAM)]:
     s=socket.socket(socket.AF_INET,kind);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((ip,port));held.append(s)
 PY
-    caption_env=()
-    for name in STT_URL STT_API_KEY_FILE FFMPEG_PATH; do
-      [[ ! -v "$name" ]] || caption_env+=("$name=${!name}")
-    done
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \
       --property=KillMode=mixed --property=TimeoutStopSec=20s \
-      env "PATH=$PATH" "${caption_env[@]}" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-runtime.ts"
+      env "PATH=$PATH" "JETBRIDGE_PROCESSING_POOL=pilot" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-runtime.ts"
     ;;
   share|unshare|share-status)
     action=$1; shift

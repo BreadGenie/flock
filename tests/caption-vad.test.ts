@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {SpeechGate} from '../packages/server/src/captions/speech-gate.js';
-import {createSpeechDetector} from '../packages/server/src/captions/speech-detector.js';
+import {SpeechGate} from '../packages/live-speech/src/speech-gate.js';
+import {createSpeechDetector} from '../packages/live-speech/src/speech-detector.js';
 test('silence never leaves the speech gate, speech ends at silence and DTX idle, utterances stay within 60 seconds',async()=>{
  let sends=0,commits=0,speech=false;
  const gate=new SpeechGate({detect:async()=>({speech}),reset(){}},()=>{sends++;return true;},()=>{commits++;});

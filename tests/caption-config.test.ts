@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {captionConfig} from '../packages/server/src/captions/config.js';
+import {captionConfig} from '../packages/live-speech/src/config.js';
 test('caption configuration is optional and requires paired URL/key-file configuration',()=>{
  assert.equal(captionConfig({}),undefined);assert.throws(()=>captionConfig({STT_URL:'http://localhost'}));
  assert.throws(()=>captionConfig({STT_URL:'http://inline:credential@localhost',STT_API_KEY_FILE:'/does-not-exist'}),/Invalid STT_URL/);
