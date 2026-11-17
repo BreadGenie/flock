@@ -67,6 +67,10 @@ try{
   expect(Object.keys(tracks)).toHaveLength(index===0?4:5);
   for(const gap of Object.values(tracks) as any[])expect(gap.worst,JSON.stringify(gap)).toBeLessThanOrEqual(300);
  }
+}catch(error){
+ let message=String(error);
+ for(const [user,password] of users)for(const value of [user,String(password)])if(value)message=message.split(value).join('<REDACTED>');
+ throw new Error(message);
 }finally{
  for(const page of pages)await page.getByRole('button',{name:'Leave',exact:true}).click({timeout:2000}).catch(()=>{});
  await Promise.all(browsers.map(browser=>browser.close()));
