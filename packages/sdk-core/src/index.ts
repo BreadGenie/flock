@@ -1136,12 +1136,14 @@ export class Call {
       // A grant may add an entire direction that did not exist at admission.
       if(!this.send && [...this.actions].some(a=>a.startsWith('publish_'))) await this.addRenewedDirection('send',generation,renewed);
       if(!this.recv && this.actions.has('subscribe')) await this.addRenewedDirection('recv',generation,renewed);
+      if(generation!==this.generation)return;
       if(!subscribed && this.actions.has('subscribe')){
         this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();
         this.registerPublications(renewed.producers??[]);
         for(const p of renewed.producers??[])this.queuePublication(p);
         await this.subscriptions;
       }
+      if(generation!==this.generation)return;
       this.scheduleRenewal(renewed.expires_at);
     } catch(error) {if(generation===this.generation){this.socket?.close();this.dispose();}throw error;}
   }
@@ -1170,6 +1172,7 @@ export class Call {
     })})).filter(server=>server.urls.length);
   }
   private async addRenewedDirection(direction:"send"|"recv",generation:number,renewed:any){
+    if(generation!==this.generation)return;
     // Permission expansion may add a previously unauthorized direction.
     if(!this.device){
       const device=await this.createMediaDevice();
@@ -1177,6 +1180,7 @@ export class Call {
       this.device=device;
       await this.device.load({routerRtpCapabilities:renewed.rtpCapabilities});
     }
+    if(generation!==this.generation)return;
     const options=await this.request('createTransport',{direction});
     if(generation!==this.generation){await this.request('closeTransport',{transportId:options.id});return;}
     const t=direction==='send'?this.device.createSendTransport({...options,...this.mediaIce}):this.device.createRecvTransport({...options,...this.mediaIce});
