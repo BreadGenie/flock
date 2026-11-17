@@ -63,7 +63,7 @@ def test_duration_unions_transport_and_reconnect_intervals_without_mixing_octets
     view=ledger.revision(dict(project=b['project'],period=base.strftime('%Y-%m'),operation_id='duration'))
     assert view['quantity']=='100'
     assert view['connected_milliseconds']=='1000'
-    assert view['commercial_units']=={'outbound_gb':'0.0000001','connection_minutes':'0.01666666666666666666666666667'}
+    assert view['commercial_units']=={'outbound_gb':'0.0000001','connection_minutes':'0.01666666666666666666666666667','caption_audio_seconds':'0'}
     with pytest.raises(ControlError,match='unbounded_liveness'):
         ledger.accept(interval('gap',0,10001))
 
@@ -144,3 +144,22 @@ def test_resumed_duration_with_fresh_boot_keeps_exact_union_without_charging_the
     with pytest.raises(ControlError,match='source_closed'):ledger.accept({**resumed,'boot_id':b['boot_id'],'sequence':'3'})
     session=frappe.db.get_value('Connection Intent',b['connection'],'session')
     assert ledger.evidence(dict(project=b['project'],session=session))['connected_milliseconds']=='1000'
+
+
+def test_caption_samples_rate_separately_and_retire_with_terminal_receipt():
+    import json
+    b = sample()
+    caption = {**b, 'source_id': 'caption-source', 'leg_type': 'caption', 'cumulative': '36000'}
+    assert ledger.accept(b)['quantity'] == '100'
+    assert ledger.accept(caption)['quantity'] == '36000'
+    assert ledger.accept(caption)['quantity'] == '36000'  # idempotent retry
+    assert ledger.accept({**caption, 'sequence': '2', 'cumulative': '48000'})['quantity'] == '12000'
+    terminal = {**caption, 'sequence': '3', 'cumulative': '48000', 'waived': True, 'reason': 'unprovable_close_tail'}
+    assert ledger.accept(terminal)['quantity'] == '0'
+    identity = json.dumps([caption[key] for key in ('project', 'source_id', 'boot_id', 'execution_generation', 'leg_type')], separators=(',', ':'))
+    assert ledger.retirement(dict(sources=[dict(identity=identity, sequence='3')]))['retired']
+    revision = ledger.revision(dict(project=b['project'], period=b['window_end'][:7], operation_id='caption-revision'))
+    assert revision['caption_audio_samples'] == '48000'
+    assert revision['commercial_units']['caption_audio_seconds'] == '2'
+    assert revision['quantity'] == '100'
+    assert revision['connected_milliseconds'] == '0'

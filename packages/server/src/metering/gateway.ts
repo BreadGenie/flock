@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import type { types } from 'mediasoup';
 import { Spool } from './spool.js';
 import { ConnectionDuration } from './duration.js';
+import { ProcessingMeter } from './processing.js';
 import { PathCounter } from './counters.js';
 
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
@@ -26,6 +27,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  let controlTiming:{elapsedMs:number;serverTiming:string|null}|undefined;
  const send=(checkpoints:any[])=>store.call('usage-checkpoints',{checkpoints},timing=>{controlTiming=timing;});
  const boot=randomUUID(); let flight:Promise<void>|undefined,delivery:Promise<void>|undefined; let offset=0,inode=0,partial='';
+ const processing=new ProcessingMeter(spool,boot);
  const log=options.turnLog??resolve(repoRoot,'.dev/turn.log');
  const config=readFileSync(resolve(repoRoot,'.dev/turnserver.conf'),'utf8');
  const minPort=Number(config.match(/^min-port=(\d+)/m)?.[1]??50200);
@@ -64,6 +66,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  async function sample(force=false) {
   try {
    if(force)spool.checkpoint();
+   try{processing.checkpoint(force||closing);}catch(error){console.error('Caption metering pending:',(error as Error).message);}
    logs();
    const samples:Record<string,unknown>[]=[],sampledRelays=new Set<string>(),finishingRelays=new Set<string>();
    const end=utc();
@@ -176,6 +179,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  const timer=setInterval(()=>{void tick();void deliver();},500);
  return {
   checkpoint,
+  processing,
   mediaActive(connection:string){promptUntil.set(connection,Date.now()+5000);},
   health:()=>({...spool.health(),controlTiming}),
   track(t:types.WebRtcTransport,b:Binding){

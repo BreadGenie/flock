@@ -4,6 +4,7 @@ Operation receipts are historical outcomes. Only get() observes current stop pro
 No roster, request timeout or moderation acceptance is evidence of native stop.
 """
 import time
+import unicodedata
 from datetime import timezone
 import frappe
 from frappe.utils import get_datetime
@@ -63,6 +64,11 @@ def require_active(project, room, session):
 def ensure(project, b):
     room = b.get('room')
     room_lock(project, room, create=True)
+    encrypted = b.get('e2ee_required', False)
+    title = caption_title(b.get('caption_title', ''))
+    if type(encrypted) is not bool:
+        raise ControlError('invalid_request')
+
     def apply():
         from .grants import allowed
         allowed(project, room, '')
@@ -70,19 +76,40 @@ def ensure(project, b):
         if selected and selected['status'] == 'ending':
             raise ControlError('session_ending')
         if selected and selected['status'] == 'active':
+            policy = caption_policy(selected['session'])
+            if 'e2ee_required' in b and encrypted != policy['e2ee_required']:
+                raise ControlError('session_policy_mismatch')
+            # Titles are advisory metadata. A legacy session may be enrolled
+            # before its application supplies one.
+            if title and not policy['caption_title']:
+                frappe.db.set_value('Session', selected['session'], 'caption_title', title)
             return selected
-        return create(project, room, selected)
+        return create(project, room, selected, encrypted=encrypted, title=title)
     return execute_fast(project, b.get('operation_id'), dict(kind='ensure_session', payload=b), apply)
 
 
-def create(project, room, selected=None):
+def caption_title(title):
+    if (not isinstance(title, str) or len(title) > 160
+            or title != unicodedata.normalize('NFKC', title).strip()
+            or any(unicodedata.category(ch).startswith('C') for ch in title)
+            or '<|' in title or '|>' in title):
+        raise ControlError('invalid_request')
+    return title
+
+
+def caption_policy(session):
+    row = frappe.db.get_value('Session', session, ['e2ee_required', 'caption_title'], as_dict=True)
+    return dict(e2ee_required=bool(row.e2ee_required), caption_title=row.caption_title or '')
+
+
+def create(project, room, selected=None, *, encrypted=False, title=''):
     incarnation = selected['incarnation'] + 1 if selected else 1
     if incarnation > MAX_INCARNATION:
         raise ControlError('session_state_unavailable')
     rid = digest([project, room])
     sid = digest([project, room, incarnation])
     insert('Session', sid, project=project, room=rid, session_id=rid,
-           incarnation=incarnation, status='active', resource_version=0)
+           incarnation=incarnation, status='active', resource_version=0, e2ee_required=int(encrypted), caption_title=title)
     from .webhooks import emit
     emit(project, room, 'room_started', dict(session=sid,incarnation=incarnation))
     return dict(project=project, room=room, session=sid, incarnation=incarnation, status='active')

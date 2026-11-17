@@ -8,6 +8,6 @@ if ! "${PYTHON:-python3}" -m pip --version >/dev/null 2>&1; then
   [[ -x .dev/python/bin/python ]] || uv venv --seed .dev/python
   export PYTHON="$PWD/.dev/python/bin/python"
 fi
-yarn install --frozen-lockfile --non-interactive
+ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive
 ./scripts/build-mediasoup.sh
 yarn setup
