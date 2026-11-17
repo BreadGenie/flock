@@ -42,7 +42,7 @@ def issue(project, b):
     if type(ttl) is not int or not 1 <= ttl <= 300:
         raise ControlError('invalid_request')
     actions = b.get('actions', ['publish_audio','publish_video','publish_screen','subscribe'])
-    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands'] for a in actions):
+    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands','read_data','send_data','manage_data'] for a in actions):
         raise ControlError('invalid_actions')
     def apply():
         allowed(project, room, subject)
@@ -62,7 +62,7 @@ def issue(project, b):
         role = lobby.bind(project, room, subject, b)
         display_name = b.get('display_name', subject)
         if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 120: raise ControlError('invalid_request')
-        if role == 'guest' and 'moderate_hands' in actions: raise ControlError('action_denied')
+        if ('manage_data' in actions and role not in ('host', 'cohost')) or (role == 'guest' and 'moderate_hands' in actions): raise ControlError('action_denied')
         sid = selected['session']
         endpoints.require_open(project, sid, subject, endpoint)
         token = secrets.token_urlsafe(48)

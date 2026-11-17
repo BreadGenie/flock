@@ -15,6 +15,7 @@ export interface MeetingSnapshot {
   readonly lobbyRevision?:number;
   readonly admission?:import("./index.js").AdmissionState;
   readonly state: State;
+  readonly roomData?:import("./room-data.js").RoomDataState;
   readonly daily:DailyState;
   readonly unreadChat:number;
   readonly recovery?: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
@@ -30,7 +31,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -91,9 +92,11 @@ export class MeetingSession {
     if(this.speakerId&&!devices.some(d=>d.kind==='audiooutput'&&d.deviceId===this.speakerId))await this.selectSpeaker('');
   }).catch(this.reportError);};
   private activation = 0;
+  get roomData(){if(!this.call.roomData)throw new JetbridgeError("unsupported_data","Room data unavailable");return this.call.roomData;}
   private readonly call: SessionCall;
   constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
     const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
+    if(call.roomData)call.roomData.onChange=roomData=>this.update({roomData});
     call.onProcessorError=processorError=>this.update({processorError});
     call.onLobbyChanged=()=>this.update({lobbyRevision:(this.snapshot.lobbyRevision??0)+1});
     call.onAdmission=admission=>this.update({admission});
@@ -105,7 +108,7 @@ export class MeetingSession {
       this.update({
         state,
         ...(state === "closed"
-          ? { admission:undefined, daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
+          ? { roomData:undefined, admission:undefined, daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
           : {}),
       });
     call.onError = (error) => this.reportError(error);
