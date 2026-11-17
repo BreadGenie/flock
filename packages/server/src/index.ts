@@ -42,6 +42,7 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
   captionRevoked?:boolean;
+  captionOutputOverloaded?:boolean;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
 type Room = { captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
@@ -525,10 +526,18 @@ export async function start(
       deliver:(connection,event)=>{
         const p=find(connection);
         if(!p)return;
-        // Captions yield to signaling traffic; overload leaves the call connected.
-        if(event.type==='text'&&p.ws.bufferedAmount>65536){
+        if(event.type==='subscription'){
+          send(p.ws,{event:'caption',data:event});return;
+        }
+        // Yield to signaling traffic, including during a sustained burst.
+        const backlog=p.ws.bufferedAmount;
+        if(backlog<65536){
+          p.captionOutputOverloaded=false;
+          send(p.ws,{event:'caption',data:event});
+        }else if(backlog<131072&&event.type==='text'&&!p.captionOutputOverloaded){
+          p.captionOutputOverloaded=true;
           send(p.ws,{event:'caption',data:{type:'status',producerId:event.caption.producerId,status:'overloaded'}});
-        }else if(event.type==='subscription'||p.ws.bufferedAmount<131072)send(p.ws,{event:'caption',data:event});
+        }
       },
       sources:function*(){
         for(const owner of peers)for(const producer of owner.producers.values()){
