@@ -37,16 +37,16 @@ try{
    proxy.setOrigin(origin);return {origin,close:closeResources};
   }catch(e){await closeResources();throw e}
  },async origin=>{
-  let verified=false;
+  let verified=false,last='';
   for(let i=0;i<15;i++){
    try{
     const page=await fetch(origin+'/meet/internal-sdk/'+room,{signal:AbortSignal.timeout(5000)});if(!page.ok)throw Error('Room page unavailable');
     await new Promise<void>((resolve,reject)=>{const ws=new WebSocket(origin.replace(/^http/,'ws')+'/signal');const timer=setTimeout(()=>{ws.terminate();reject(Error('Signal deadline exceeded'))},5000);ws.on('error',e=>{clearTimeout(timer);reject(e)});ws.on('open',()=>{clearTimeout(timer);ws.close();resolve()})});verified=true;break;
-   }catch{await new Promise(r=>setTimeout(r,1000))}
+   }catch(e){last=e instanceof Error?e.message:String(e);await new Promise(r=>setTimeout(r,1000))}
   }
-  if(!verified)throw Error('Room or WebSocket verification failed');
+  if(!verified)throw Error('Room or WebSocket verification failed: '+last);
  });
  const state=JSON.parse(readFileSync(file,'utf8'));console.log('PILOT_SHARE_READY',state.origin+'/meet/internal-sdk/'+room);
  tunnel?.on('exit',()=>{if(!closing)void finish(1)});
  setTimeout(()=>void finish(),hours*3600000);
-}catch{console.error('Pilot share failed; resources rolled back');await closeResources();process.exitCode=1}
+}catch(e){console.error('Pilot share failed; resources rolled back:',e instanceof Error?e.message:e);await closeResources();process.exitCode=1}
