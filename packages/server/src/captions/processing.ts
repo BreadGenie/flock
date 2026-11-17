@@ -137,6 +137,7 @@ class LiveSpeechRun {
     if(result.state==='cancelled'){
      this.status('unavailable');
      this.stop();
+     this.setDemand(true);
     }
    }catch(error){
     if(this.active!==active)return;

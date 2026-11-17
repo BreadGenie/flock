@@ -36,13 +36,25 @@ async function fixture(browser:Browser){
     JETBRIDGE_PROCESSING_KEY_FILE:workerKey},
    stdio:['ignore','pipe','inherit'],
   });
-  const timer=setTimeout(()=>child.kill('SIGTERM'),5000);
-  try{
-   for await(const chunk of child.stdout!){
-    if(String(chunk).includes('Live speech worker ready'))return;
+  const stdout=child.stdout!;
+  await new Promise<void>((resolve,reject)=>{
+   const closed=()=>finish(Error('Live speech fixture exited before startup'));
+   const timer=setTimeout(()=>finish(Error('Live speech fixture did not become ready')),5000);
+   let output='';
+   function read(chunk:Buffer){
+    output=(output+String(chunk)).slice(-256);
+    if(output.includes('Live speech worker ready'))finish();
    }
-   throw Error('Live speech fixture could not start');
-  }finally{clearTimeout(timer);}
+   function finish(error?:Error){
+    clearTimeout(timer);
+    child.off('exit',closed);
+    stdout.off('data',read);
+    stdout.resume();
+    error?reject(error):resolve();
+   }
+   child.once('exit',closed);
+   stdout.on('data',read);
+  });
  }
  async function stopWorker(signal:NodeJS.Signals){
   const child=worker;
