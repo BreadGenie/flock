@@ -40,7 +40,7 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
         socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='renew')pending.add(m.id);server.send(raw);});
         server.onMessage(raw=>{const m=JSON.parse(String(raw));if(pending.delete(m.id)&&m.result){renewals[i]++;acknowledgements[i].push(Date.now());if(reduced&&i===0&&!m.result.actions.includes('publish_video'))reductionAcknowledged??=Date.now();}if(m.event==='producerClosed'){closed[i].push(m.data.id);removals[i].push({id:m.data.id,at:Date.now()});}socket.send(raw);});
       });
-      await page.goto('http://127.0.0.1:7881?recovery=1');
+      await page.goto('http://127.0.0.1:7881?recovery=1'+(process.env.SEAMLESS_ICE==='relay'?'&ice=relay&turn=udp':''));
       await page.locator('#room').fill(room);await page.locator('#subject').fill('p'+i);await page.locator('#join').click();
       await expect(page.locator('#status')).toHaveText('joined');
       await page.evaluate(async()=>{const c=(window as any).jetbridge;await c.publishMic();await c.publishCamera();if((document.querySelector('#subject') as HTMLInputElement).value==='p0')await c.publishScreen();});

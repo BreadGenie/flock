@@ -13,7 +13,15 @@ export async function progressUntil(
   throw new Error(`Media did not recover or give up within ${timeout}ms`);
 }
 
-import {expect, type BrowserContext} from '@playwright/test';
+import {test, expect, type BrowserContext} from '@playwright/test';
+import {waitForTurnReplayCapacity} from './turn-replay-capacity';
+
+// Isolated --repeat-each replays use a new worker per case. The beforeAll hook
+// has its own setup clock; the original test and media budgets stay unchanged.
+if(process.env.JETBRIDGE_TURN_REPLAY_CAPACITY==='1')test.beforeAll(async()=>{
+  test.setTimeout(360000);
+  await waitForTurnReplayCapacity();
+});
 
 /** Native receive stats can disappear/reset between an offer and its answer.
  * An epoch ends at the completed answer, rather than halfway through negotiation. */
