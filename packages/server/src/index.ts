@@ -768,14 +768,27 @@ export async function start(
                   const before = bootMs();
                   const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
                   if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
-                  if (JSON.stringify([...g.actions].sort()) !== JSON.stringify([...peer.grant.actions].sort())) {
-                    for (const p of peer.producers.values()) for (const other of room.peers)
-                      if (other !== peer) send(other.ws,{event:"producerClosed",data:{id:p.id}});
-                    for (const {transport} of peer.transports.values()) transport.close();
-                    await pool.barrier();
-                    peer.transports.clear(); peer.producers.clear(); peer.consumers.clear();
-                    send(ws,{event:"authorityChanged",data:{recreateTransports:true}});
+                  // Apply the new policy before extending any native deadline.
+                  // A reduced grant cannot borrow its old authority's streams.
+                  peer.grant = g;
+                  let stopped=false;
+                  for(const [id,p] of peer.producers){
+                    const allowed=p.kind==='audio'?g.actions.includes('publish_audio'):
+                      p.appData.source==='screen'?g.actions.includes('publish_screen'):
+                      g.actions.includes('publish_video')&&g.actions.includes('publish_screen');
+                    if(allowed)continue;
+                    // Close denied endpoint Consumers explicitly so the
+                    // inventory broadcast is the single removal notification.
+                    for(const receiver of room.peers)for(const c of [...receiver.consumers.values()])if(c.producerId===id)c.close();
+                    p.close();peer.producers.delete(id);stopped=true;
+                    for(const other of room.peers)if(other!==peer)send(other.ws,{event:'producerClosed',data:{id}});
                   }
+                  if(!g.actions.includes('subscribe'))for(const [id,c] of peer.consumers){
+                    c.close();peer.consumers.delete(id);stopped=true;
+                    send(ws,{event:'receiverEvicted',data:{producerId:c.producerId}});
+                  }
+                  if(stopped)await pool.barrier();
+                  reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
                   const next = before + (g.exp*1000-Date.now()) - 100;
                   for (const {transport} of peer.transports.values()) await deadlines(transport,next,peer.shard.lease);
                   peer.grant = g; peer.authority = next;

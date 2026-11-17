@@ -1,0 +1,39 @@
+# 0021 — Preserve authorized media across authority renewal
+
+2026-11-17. Amends decision 0004's transport reconstruction contract.
+
+Scheduled and explicit `renew` consume fresh, single-use authority on the existing
+Participant Connection. Successful renewal preserves the media activation,
+transport IDs, Producer IDs and Consumer IDs for media still permitted. The SDK
+updates ICE servers with the new TURN credentials, then restarts ICE on the same
+transports. The gateway supplies fresh ICE parameters through `restartIce`; it
+does not need a new WebRTC transport or DTLS association. Old TURN allocations
+retain their original credential expiry; renewal never extends that expiry.
+
+The gateway applies the new actions before extending native authority deadlines.
+It closes each denied Producer (audio, screen, or camera), and closes subscriptions
+if subscribe permission is removed, completing the native barrier before the
+renewal acknowledgement. Camera retains the existing conservative requirement
+for both publish_video and publish_screen. Allowed sources and subscriptions
+continue. Control still enforces subject, endpoint, room, session/incarnation,
+revocation, role policy and grant replay before consumption. An expired native
+resource cannot be revived. Execution lease and origin stream gates remain in
+force and continue to refresh independently.
+
+Renewal does not invalidate the transport callback generation. Pending input
+replacement retains its previous cancellation semantics; an already pending
+first publication keeps its intent and is subject to the new server policy.
+Permission expansion may create a previously absent direction, without replacing
+an existing direction. Local tracks denied by the new policy are stopped.
+
+Media reconstruction remains necessary for a replacement attachment, reconnect,
+Worker failure, or an exhausted transport's bounded direction repair. Ordinary
+credential rotation is not an activation boundary. Failure to complete renewal
+remains fail closed; there is no stale-credential grace or native expiry bypass.
+
+The pinned mediasoup-client 3.18.8 Firefox120 handler rejects ICE-server updates
+unconditionally. The SDK's handler-factory adapter uses native
+RTCPeerConnection.setConfiguration on that handler's existing peer connection.
+This is a dependency-specific adapter, qualified by the browser renewal tests;
+its `_pc` access must be rechecked when upgrading the dependency. Browsers without
+native setConfiguration fail closed rather than silently retain stale TURN data.
