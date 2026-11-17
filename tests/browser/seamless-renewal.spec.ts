@@ -7,7 +7,7 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
   test.setTimeout(100000);
   const browsers: import('@playwright/test').Browser[]=[];
   const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
-  const room='seamless-'+Date.now();let monitoring=false;
+  const room='seamless-'+Date.now();let monitoring=false,reductionAcknowledged:number|undefined;
   const pages=[];const acknowledgements:number[][]=[[],[],[]];const removals:{id:string;at:number}[][]=[[],[],[]];const renewals=[0,0,0];const closed:string[][]=[[],[],[]];
   try {
     for(let i=0;i<3;i++) {
@@ -38,7 +38,7 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
       await page.routeWebSocket('**/signal',socket=>{
         const server=socket.connectToServer(),pending=new Set<number>();
         socket.onMessage(raw=>{const m=JSON.parse(String(raw));if(m.method==='renew')pending.add(m.id);server.send(raw);});
-        server.onMessage(raw=>{const m=JSON.parse(String(raw));if(pending.delete(m.id)&&m.result){renewals[i]++;acknowledgements[i].push(Date.now());}if(m.event==='producerClosed'){closed[i].push(m.data.id);removals[i].push({id:m.data.id,at:Date.now()});}socket.send(raw);});
+        server.onMessage(raw=>{const m=JSON.parse(String(raw));if(pending.delete(m.id)&&m.result){renewals[i]++;acknowledgements[i].push(Date.now());if(reduced&&i===0&&!m.result.actions.includes('publish_video'))reductionAcknowledged??=Date.now();}if(m.event==='producerClosed'){closed[i].push(m.data.id);removals[i].push({id:m.data.id,at:Date.now()});}socket.send(raw);});
       });
       await page.goto('http://127.0.0.1:7881?recovery=1');
       await page.locator('#room').fill(room);await page.locator('#subject').fill('p'+i);await page.locator('#join').click();
@@ -75,7 +75,7 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
     }
     const after=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.mediaInventory())));
     const proof=await Promise.all(pages.map(p=>p.evaluate(()=>{const w=window as any;clearInterval(w.monitor);return {gaps:w.gaps,counterFields:w.counterFields,closed:w.renewalClosed};})));
-    console.log('SEAMLESS_RENEWAL_PROOF',JSON.stringify({renewals,started,before,after,proof,closed,acknowledgements,removals}));
+    console.log('SEAMLESS_RENEWAL_PROOF',JSON.stringify({renewals,started,before,after,proof,closed,acknowledgements,removals,reductionAcknowledged}));
     for(let i=0;i<pages.length;i++){
       const expectedClosed=i===0?[]:denied;
       expect(proof[i].closed.sort()).toEqual([...expectedClosed].sort());expect(closed[i].sort()).toEqual([...expectedClosed].sort());
@@ -87,7 +87,8 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
       expect(after[0].producers.map((p:any)=>p.kind)).toEqual(['audio']);
       // Remote closure notifications precede the reducing renewal ACK on the
       // origin; all are emitted only after the SFU has stopped those Producers.
-      for(const rows of removals.slice(1))for(const row of rows)expect(row.at-acknowledgements[0][1]).toBeLessThanOrEqual(300);
+      expect(reductionAcknowledged).toBeDefined();
+      for(const rows of removals.slice(1))for(const row of rows)expect(row.at-reductionAcknowledged!).toBeLessThanOrEqual(300);
     }
   } finally {await Promise.all(browsers.map(b=>b.close()));}
 });
