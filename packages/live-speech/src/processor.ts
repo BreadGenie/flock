@@ -1,7 +1,5 @@
 import {WebSocket} from 'ws';
-export type CaptionText={id:string;text:string;final:boolean};
-export type CaptionStatus='connecting'|'ready'|'unavailable'|'capacity'|'overloaded'|'expired'|'closed';
-export type SpeechHints={names:string[];title:string;vocabulary_version:string};
+import type {CaptionText, CaptionStatus, SpeechHints} from '@jetbridge/processing-protocol';
 export type ProcessorOptions={url:string;key:string;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;pingMs?:number;timeoutMs?:number;maxBufferedBytes?:number};
 /** One bounded, ephemeral processor attempt. A caller may replace a failed attempt;
  * audio is never replayed across attempts, so failures cannot duplicate metering. */

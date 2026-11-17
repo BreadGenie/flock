@@ -6,7 +6,7 @@ export const SILERO_REVISION = '1e261b036686cd0017d500ee96acd1c4ba572a9d';
 export const SILERO_SHA256 =
 	'1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3';
 import {fileURLToPath} from 'node:url';
-const MODEL_PATH = fileURLToPath(new URL('../../assets/silero-vad/silero_vad.onnx', import.meta.url));
+const MODEL_PATH = fileURLToPath(new URL('../assets/silero-vad/silero_vad.onnx', import.meta.url));
 const FRAME_SAMPLES = 512;
 const CONTEXT_SAMPLES = 64;
 const START_PROBABILITY = 0.5;

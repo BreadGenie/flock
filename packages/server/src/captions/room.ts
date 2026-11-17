@@ -1,6 +1,5 @@
-import {randomUUID} from 'node:crypto';
 import {AuthError} from '../auth.js';
-import type {CaptionStatus,CaptionText} from './processor.js';
+import type {CaptionStatus,CaptionText} from '@jetbridge/processing-protocol';
 
 type Speaker={connection:string;subject:string;displayName:string};
 export type CaptionSource={id:string;speaker:()=>Speaker|undefined};
@@ -9,7 +8,7 @@ export type CaptionEvent=
  | {type:'status';producerId:string;status:CaptionStatus}
  | {type:'text';caption:CaptionText&Speaker&{producerId:string}};
 export type CaptionEvents={text:(value:CaptionText)=>void;status:(value:CaptionStatus)=>void};
-type Attempt={stop:()=>void;status:CaptionStatus;retryAt:number};
+type Subscription={stop:()=>void;status:CaptionStatus};
 type Options<S>={
  encrypted?:boolean;
  available?:boolean;
@@ -17,12 +16,13 @@ type Options<S>={
  authorized:(connection:string)=>boolean;
  deliver:(connection:string,event:CaptionEvent)=>void;
  process:(source:S,events:CaptionEvents)=>()=>void;
+ demand?:(enabled:boolean)=>void;
 };
 
 /** All callbacks are fenced to the current attempt and current room authority. */
 export class CaptionRoom<S extends CaptionSource> {
  private subscribers=new Set<string>();
- private attempts=new Map<string,Attempt>();
+ private streams=new Map<string,Subscription>();
  private timer?:NodeJS.Timeout;
  private closed=false;
 
@@ -33,9 +33,11 @@ export class CaptionRoom<S extends CaptionSource> {
   if(enabled&&this.options.encrypted)throw new AuthError('captions_encrypted','Captions are unavailable in encrypted sessions');
   if(enabled&&this.options.available===false)throw new AuthError('captions_unavailable','Caption processing is unavailable');
   if(enabled){
+   const first=!this.subscribers.size;
    this.subscribers.add(connection);
+   if(first)this.options.demand?.(true);
    this.options.deliver(connection,{type:'subscription',enabled:true});
-   for(const [producerId,attempt] of this.attempts)this.options.deliver(connection,{type:'status',producerId,status:attempt.status});
+   for(const [producerId,stream] of this.streams)this.options.deliver(connection,{type:'status',producerId,status:stream.status});
    this.timer??=setInterval(()=>this.reconcile(),500).unref();
   }else this.remove(connection);
   this.reconcile();
@@ -43,10 +45,12 @@ export class CaptionRoom<S extends CaptionSource> {
  }
 
  remove(connection:string,notify=true){
-  if(this.subscribers.delete(connection)&&notify)this.options.deliver(connection,{type:'subscription',enabled:false});
+  if(!this.subscribers.delete(connection))return;
+  if(notify)this.options.deliver(connection,{type:'subscription',enabled:false});
   if(!this.subscribers.size){
    clearInterval(this.timer);this.timer=undefined;
-   for(const id of this.attempts.keys())this.stop(id);
+   this.options.demand?.(false);
+   for(const id of this.streams.keys())this.stop(id);
   }
  }
 
@@ -64,35 +68,31 @@ export class CaptionRoom<S extends CaptionSource> {
   if(!this.subscribers.size)return;
   const desired=new Map<string,S>();
   for(const source of this.options.sources())if(source.speaker())desired.set(source.id,source);
-  for(const id of this.attempts.keys())if(!desired.has(id))this.stop(id,true);
+  for(const id of this.streams.keys())if(!desired.has(id))this.stop(id,true);
   for(const [id,source] of desired){
    if(!this.subscribers.size)break;
-   const previous=this.attempts.get(id);
-   if(previous&&(previous.retryAt===0||previous.retryAt>Date.now()))continue;
-   this.stop(id);
-   this.start(source);
+   if(!this.streams.has(id))this.start(source);
   }
  }
 
  private start(source:S){
-  const {id}=source, prefix=randomUUID();
-  const attempt:Attempt={status:'connecting',retryAt:0,stop:()=>{}};
-  this.attempts.set(id,attempt);
+  const {id}=source;
+  const stream:Subscription={status:'connecting',stop:()=>{}};
+  this.streams.set(id,stream);
   const status=(value:CaptionStatus)=>{
-   if(this.attempts.get(id)!==attempt)return;
-   if(value!=='ready'&&value!=='connecting')attempt.retryAt=Date.now()+(value==='expired'?0:3000+Math.random()*2000);
-   attempt.status=value;
+   if(this.streams.get(id)!==stream)return;
+   stream.status=value;
    this.broadcast({type:'status',producerId:id,status:value});
   };
   status('connecting');
-  if(this.attempts.get(id)!==attempt)return;
+  if(this.streams.get(id)!==stream)return;
   try{
-   attempt.stop=this.options.process(source,{
+   stream.stop=this.options.process(source,{
     status,
     text:value=>{
-     if(this.attempts.get(id)!==attempt||attempt.retryAt)return;
+     if(this.streams.get(id)!==stream)return;
      const speaker=source.speaker();
-     if(speaker)this.broadcast({type:'text',caption:{...value,...speaker,id:prefix+':'+value.id,producerId:id}});
+     if(speaker)this.broadcast({type:'text',caption:{...value,...speaker,producerId:id}});
     },
    });
   }catch{status('unavailable');}
@@ -106,10 +106,10 @@ export class CaptionRoom<S extends CaptionSource> {
  }
 
  private stop(id:string,notify=false){
-  const attempt=this.attempts.get(id);
-  if(!attempt)return;
-  this.attempts.delete(id);
-  attempt.stop();
+  const stream=this.streams.get(id);
+  if(!stream)return;
+  this.streams.delete(id);
+  stream.stop();
   if(notify)this.broadcast({type:'status',producerId:id,status:'closed'});
  }
 

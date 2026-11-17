@@ -1,6 +1,8 @@
 import {test,expect,type Browser,type Page} from '@playwright/test';
-import {randomUUID} from 'node:crypto';
-import {mkdtempSync,readFileSync,writeFileSync,symlinkSync,existsSync,rmSync} from 'node:fs';
+import {randomBytes,randomUUID} from 'node:crypto';
+import {spawn,type ChildProcess} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,existsSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {start} from '../../packages/server/src/index.js';
@@ -15,13 +17,53 @@ async function fixture(browser:Browser){
  const standIn=await captionStandIn();
  const directory=mkdtempSync(resolve(tmpdir(),'caption-fixture-'));
  const env={...process.env};
+ const pool='captions-'+randomUUID();
+ const key=resolve(directory,'key');
+ const workerKeys=resolve('.dev/data/processing-workers');
+ const workerKey=resolve(workerKeys,pool);
+ mkdirSync(workerKeys,{recursive:true,mode:0o700});
+ writeFileSync(workerKey,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'});
  const decoder=resolve('.dev/captions/bin/ffmpeg');
- if(existsSync(decoder))process.env.FFMPEG_PATH=decoder;
- process.env.STT_URL=standIn.url;
- process.env.STT_API_KEY_FILE=resolve(directory,'key');
+ process.env.JETBRIDGE_PROCESSING_POOL=pool;
  process.env.JETBRIDGE_DATA_DIR=directory;
- writeFileSync(process.env.STT_API_KEY_FILE,'local-caption-fixture',{mode:0o600});
+ writeFileSync(key,'local-caption-fixture',{mode:0o600});
  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
+ let worker:ChildProcess|undefined;
+ async function startWorker(){
+  const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
+   env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
+    FFMPEG_PATH:existsSync(decoder)?decoder:process.env.FFMPEG_PATH,
+    JETBRIDGE_PROCESSING_KEY_FILE:workerKey},
+   stdio:['ignore','pipe','inherit'],
+  });
+  const stdout=child.stdout!;
+  await new Promise<void>((resolve,reject)=>{
+   const closed=()=>finish(Error('Live speech fixture exited before startup'));
+   const timer=setTimeout(()=>finish(Error('Live speech fixture did not become ready')),5000);
+   let output='';
+   function read(chunk:Buffer){
+    output=(output+String(chunk)).slice(-256);
+    if(output.includes('Live speech worker ready'))finish();
+   }
+   function finish(error?:Error){
+    clearTimeout(timer);
+    child.off('exit',closed);
+    stdout.off('data',read);
+    stdout.resume();
+    error?reject(error):resolve();
+   }
+   child.once('exit',closed);
+   stdout.on('data',read);
+  });
+ }
+ async function stopWorker(signal:NodeJS.Signals){
+  const child=worker;
+  worker=undefined;
+  if(!child||child.exitCode!==null||child.signalCode!==null)return;
+  const exited=once(child,'exit');
+  child.kill(signal);
+  await exited;
+ }
  const contexts:Awaited<ReturnType<Browser['newContext']>>[]=[];
  const pages:Page[]=[];
  let app:Awaited<ReturnType<typeof start>>|undefined;
@@ -30,16 +72,19 @@ async function fixture(browser:Browser){
    for(const page of pages)await page.evaluate(()=>(window as any).jetbridge.leave()).catch(()=>{});
    await Promise.all(contexts.map(context=>context.close()));
    await app?.close();
+   await stopWorker('SIGTERM');
   }finally{
    await standIn.close();
-   for(const field of ['STT_URL','STT_API_KEY_FILE','FFMPEG_PATH','JETBRIDGE_DATA_DIR']){
+   for(const field of ['JETBRIDGE_PROCESSING_POOL','JETBRIDGE_DATA_DIR']){
     if(env[field]===undefined)delete process.env[field];else process.env[field]=env[field];
    }
    rmSync(directory,{recursive:true,force:true});
+   rmSync(workerKey,{force:true});
   }
  };
  try{
   app=await start({port:0,rtcPort:50888});
+  await startWorker();
   const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
   const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
   const project=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).id;
@@ -65,7 +110,7 @@ async function fixture(browser:Browser){
    return page;
   }
   const usage=()=>openStore().call<{caption_audio_samples:string;watermarks:{leg_type:string}[]}>('usage-evidence',{project,session});
-  return {standIn,room,post,join,usage,close};
+  return {standIn,room,post,join,usage,close,startWorker,stopWorker};
  }catch(error){await close();throw error;}
 }
 
@@ -83,7 +128,9 @@ async function publish(page:Page){
   const clip=await context.decodeAudioData(Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0)).buffer);
   const output=context.createMediaStreamDestination();
   const w=window as any;
-  w.playSpeech=()=>{const source=context.createBufferSource();source.buffer=clip;source.connect(output);source.start();};
+  let source:AudioBufferSourceNode|undefined;
+  w.playSpeech=()=>{source=context.createBufferSource();source.buffer=clip;source.connect(output);source.start();};
+  w.stopSpeech=()=>source?.stop();
   navigator.mediaDevices.getUserMedia=async()=>output.stream;
   await w.jetbridge.publish('mic');
  },wav);
@@ -140,6 +187,27 @@ test('capacity and disconnect report status without interrupting media, then pro
   await expect.poll(async()=>Object.values((await state(b)).sources)).toEqual(['unavailable','unavailable']);
   f.standIn.mode('ready');
   await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000}).toEqual(['ready','ready']);
+  // Kill the separate process after an upstream partial and before the
+  // utterance is committed. Playback continues to the non-subscriber.
+  await Promise.all([play(a),play(b)]);
+  await expect.poll(async()=>(await state(a)).items.some(item=>!item.final)).toBe(true);
+  const oldIds=new Set((await state(a)).items.map(item=>item.id));
+  const beforeKill=await packets(c);
+  const killed=performance.now();
+  await f.stopWorker('SIGKILL');
+  await expect.poll(async()=>Object.values((await state(b)).sources)).toEqual(['unavailable','unavailable']);
+  const statusMs=Math.round(performance.now()-killed);
+  await expect.poll(()=>packets(c)).toBeGreaterThan(beforeKill);
+  await Promise.all([a,b].map(page=>page.evaluate(()=>(window as any).stopSpeech())));
+  await expect.poll(()=>f.standIn.active()).toBe(0);
+  const samplesBeforeRestart=f.standIn.audio.samples;
+  await f.startWorker();
+  await expect.poll(async()=>Object.values((await state(b)).sources),{timeout:10000}).toEqual(['ready','ready']);
+  const readyMs=Math.round(performance.now()-killed);
+  expect(f.standIn.audio.samples).toBe(samplesBeforeRestart);
+  await play(a);
+  await expect.poll(async()=>(await state(b)).items.some(item=>item.final&&!oldIds.has(item.id)),{timeout:20000}).toBe(true);
+  console.log(JSON.stringify({workerKill:{statusMs,readyMs,finalMs:Math.round(performance.now()-killed)}}));
   expect(await events(c)).toEqual([]);
   await a.evaluate(()=>(window as any).jetbridge.unpublish('mic'));
   await expect.poll(()=>f.standIn.active()).toBe(1);

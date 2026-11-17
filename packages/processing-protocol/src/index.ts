@@ -1,0 +1,36 @@
+export type CaptionText = {id:string; text:string; final:boolean};
+export const captionStatuses = ['connecting','ready','unavailable','capacity','overloaded','expired','closed'] as const;
+export type CaptionStatus = typeof captionStatuses[number];
+export type SpeechHints = {names:string[]; title:string; vocabulary_version:string};
+
+export type RunView =
+ | {run:string; state:'queued'|'retry_wait'|'cancelled'}
+ | {run:string; state:'running'; attempt:string; remaining_ms:number};
+export type Claim = Extract<RunView,{state:'running'}> & {
+ pool:string; credential:string; kind:'live_speech'; url:string;
+};
+
+export type TrackMessage =
+ | {type:'track'; stream:number; payloadType:number; hints:SpeechHints}
+ | {type:'hints'; stream:number; hints:SpeechHints}
+ | {type:'close'; stream:number};
+
+export type WorkerEvent =
+ | {type:'receive'; stream:number}
+ | {type:'status'; stream:number; status:CaptionStatus}
+ | {type:'text'; stream:number; text:CaptionText}
+ | {type:'samples'; stream:number; total:number};
+
+export const MAX_TRACKS = 32;
+export const MAX_PACKET_BYTES = 2048;
+export const MAX_MESSAGE_BYTES = 64 * 1024;
+export const MAX_QUEUED_BYTES = 96 * 1024;
+export const TRACK_PATH = '/processing';
+
+export function privateUrl(value:string, tls:string, local:string){
+ const url = new URL(value);
+ if(url.username || url.password || url.search || url.hash ||
+    !(url.protocol === tls || (url.protocol === local && ['127.0.0.1','[::1]','localhost'].includes(url.hostname))))
+  throw Error('Processing endpoints require TLS outside loopback');
+ return url;
+}

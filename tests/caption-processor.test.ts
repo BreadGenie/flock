@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {WebSocketServer} from 'ws';
-import {CaptionProcessor} from '../packages/server/src/captions/processor.js';
+import {CaptionProcessor} from '../packages/live-speech/src/processor.js';
 
 test('processor negotiates PCM and hints, replaces partial with final, meters accepted samples and pings only advertised support',async()=>{
  const events:any[]=[],transcripts:any[]=[],statuses:string[]=[];let samples=0;
