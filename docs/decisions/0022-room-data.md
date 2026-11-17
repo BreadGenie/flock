@@ -16,7 +16,7 @@ Snapshots and replay apply the same visibility filter.
 actions. Configuration additionally requires the current host/cohost role.
 Channels default to unavailable. Policies choose append history or keyed state,
 all/host/self writes, guest eligibility, optional allowed values and write-once
-state. Self keys use authenticated subject identity; only a current host/cohost
+state. Presence-owned self state can be cleared on departure without deleting durable-for-session ballots. Self keys use authenticated subject identity; only a current host/cohost
 with manage authority may remove someone else's self state. Closed channels
 refuse all writes. Configure and write run synchronously after authority checks,
 so permission changes cannot interleave within a mutation. The gateway's existing
@@ -44,6 +44,7 @@ Stale replay cursors require a fresh snapshot; retained history is bounded,
 so evicted messages cannot be promised after an arbitrarily long disconnect.
 The SDK replaces a snapshot then serially applies replay, including notices that
 arrive during reconciliation, and discards old-generation results after reset.
+Append client IDs deduplicate within the 512-delta replay window; reusing an ID with different content fails.
 It publishes roomData snapshots through MeetingSession and existing React/Vue
 snapshot bindings.
 
