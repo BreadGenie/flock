@@ -35,3 +35,6 @@ artifacts/*.tgz
 
 # Batch C local qualification evidence.
 !docs/batch-c-artifacts/*.log
+
+# Live-caption processing qualification evidence.
+!docs/live-captions-artifacts/*.log
