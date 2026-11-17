@@ -1,3 +1,5 @@
+import {RoomDataClient} from "./room-data.js";
+export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
 export class AuthorizationError extends Error {
   constructor(
@@ -85,6 +87,7 @@ export interface DeviceStorage {
   set(source: "mic" | "camera", deviceId: string): void | Promise<void>;
 }
 export class Call {
+  readonly roomData=new RoomDataClient((method,data)=>this.request(method,data));
   onLobbyChanged?:()=>void;
   admission?:AdmissionState;
   onAdmission?:(state:AdmissionState)=>void;
@@ -800,6 +803,7 @@ export class Call {
         if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {
         if(!this.daily.messages.some(row=>row.id===m.data.id))this.updateDaily({messages:[...this.daily.messages,m.data].slice(-100)});
+      } else if (m.event === "roomDataChanged") {void this.roomData.sync().catch(e=>this.reportError(e));
       } else if (m.event === "dailyActivity") {this.updateDaily(m.data);
       } else if (m.event === "hands") {this.updateDaily({hands:m.data});
       } else if (m.event === "reaction") {this.receiveReaction(m.data);
@@ -948,6 +952,7 @@ export class Call {
       }
       check();
       this.updateDaily({...joined.daily,reactions:[]});
+      this.roomData.reset();if(joined.actions?.includes("read_data"))await this.roomData.sync();
       if(options.session !== undefined && (joined.session!==options.session || joined.incarnation!==options.incarnation))
         throw new AuthorizationError('scope_mismatch','Gateway selected a different session incarnation');
       if(joined.session)this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:joined.session,incarnation:joined.incarnation});

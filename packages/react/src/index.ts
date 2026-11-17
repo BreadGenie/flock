@@ -64,3 +64,5 @@ export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji
 export type { ParticipantRole, AdmissionState, LobbyEntry, LobbyState } from "@jetbridge/sdk-core";
 
 export type {DeviceStorage,LocalInput,MediaProcessor,ProcessorContext,ProcessorError} from "@jetbridge/sdk-core";
+
+export type { RoomDataState, DataEntry, DataPolicy, DataValue, DataWrite, DataDelta } from "@jetbridge/sdk-core";

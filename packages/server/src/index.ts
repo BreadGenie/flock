@@ -1,4 +1,5 @@
 import {deliverWebhooks} from './webhooks.js';
+import {RoomData} from "./room-data.js";
 import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
 import {ExecutionPool,type ExecutionShard} from './execution.js';
@@ -38,7 +39,7 @@ type Peer = {
   timer?: NodeJS.Timeout;
   authority: number;
 };
-type Room = { daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type Room = { data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
@@ -78,6 +79,7 @@ export async function start(
   const stopWebhooks=deliverWebhooks(store);
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const rooms = new Map<string, Room>();
+  const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData}>();
   const nativeClosures = new Map<string,Promise<void>>();
   const attachments = new Set<{connection:string;project:string;room:string;session:string;shard:ExecutionShard;revoked:boolean}>();
   const cleanupTasks = new Set<Promise<unknown>>();
@@ -237,6 +239,7 @@ export async function start(
   }
   function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false) {
     if (!room.peers.delete(peer)) return;
+    if(!preserve&&!preserveHands&&room.data.depart(peer.grant))for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))send(target.ws,{event:'roomDataChanged',data:{}});
     if(!preserve && !preserveHands && room.daily.forget(peer.grant))dailyBroadcast(room,'hands',room.daily.snapshot().hands);
     peer.releaseHome();
     room.audio.forget(peer.grant.connection);room.audioSlots.delete(peer.grant.connection);
@@ -342,8 +345,10 @@ export async function start(
       for(const room of renewedRooms)await refreshOrigins(room);
       const sessions=[...rooms.entries()].map(([key,room])=>({project:room.project,room:JSON.parse(key)[1],session:room.session}));
       for(const pending of attachments.values())if(!sessions.some(row=>row.project===pending.project&&row.session===pending.session))sessions.push({project:pending.project,room:pending.room,session:pending.session});
+      for(const cached of roomDataSessions.values())if(!sessions.some(s=>s.session===cached.session))sessions.push({project:cached.project,room:cached.room,session:cached.session});
       const rows=await store.call<any[]>('pending',{sessions});
       for(const row of rows){
+        if(['end_session','end_room'].includes(row.payload.reason))roomDataSessions.delete(row.payload.session);
         if(row.payload.reason==='spotlight'){
           // Moderator spotlight overrides the automatic speaker spotlight in
           // the shared stage. Delivery is idempotent and audited through the
@@ -498,8 +503,10 @@ export async function start(
     if(next)next();
     else if(lane.active<=0)admissionLanes.delete(laneKey);
   };
-  const createRoom=(project:string,session:string):Room=>{
-    const fresh:Room={daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+  const createRoom=(project:string,session:string,roomId:string):Room=>{
+    let cached=roomDataSessions.get(session);
+    if(!cached)cached={project,room:roomId,session,data:new RoomData()};
+    const fresh:Room={data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers:new Set(),session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -610,7 +617,7 @@ export async function start(
                 // section, so concurrent first joins converge on one room.
                 room=rooms.get(key);
                 if(room && room.session!==g.session)throw new AuthError('session_ended','Prior incarnation is still draining');
-                if(!room){room=createRoom(g.project,g.session);rooms.set(key,room);}
+                if(!room){room=createRoom(g.project,g.session,g.room);rooms.set(key,room);}
                 room.inflight++;inflightRoom=room;
                 if(!room.shards.has(home.shard)){
                   room.shards.add(home.shard);const currentRoom=room;
@@ -735,6 +742,19 @@ export async function start(
                 if (!peer!.grant.actions.includes(action)) throw new AuthError("action_denied",action);
               };
               switch (m.method) {
+                case 'roomDataConfigure': case 'roomDataWrite': case 'roomDataSnapshot': case 'roomDataReplay': {
+                  if(!dailyEligible(peer))throw new AuthError('authority_expired','Room data authority expired');
+                  if(m.method==='roomDataConfigure'){
+                    if(!roomDataSessions.has(room.session)&&roomDataSessions.size>=64)throw new AuthError('capacity_exceeded','Room data session capacity reached');
+                    result=room.data.configure(peer.grant,b.channel,b.policy);
+                    roomDataSessions.set(room.session,{project:peer.grant.project,room:peer.grant.room,session:room.session,data:room.data});
+                  }
+                  else if(m.method==='roomDataWrite')result=room.data.write(peer.grant,b);
+                  else if(m.method==='roomDataSnapshot')result=room.data.snapshot(peer.grant);
+                  else result=room.data.replay(peer.grant,b.sequence);
+                  if(m.method==='roomDataConfigure'||m.method==='roomDataWrite')for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))send(target.ws,{event:'roomDataChanged',data:{}});
+                  break;
+                }
                 case 'moderateParticipant': result=await store.call('lobby-moderate',{connection:peer.grant.connection,subject:b.subject,kind:b.kind,operation_id:b.operation_id});break;
                 case 'lobbySnapshot': result=await store.call('lobby-snapshot',{connection:peer.grant.connection});break;
                 case 'decideLobby': result=await store.call('lobby-decide',{connection:peer.grant.connection,decision:b.decision,entries:b.entries,operation_id:b.operation_id});notifyLobby(peer.grant.project,peer.grant.room);break;
