@@ -3,8 +3,8 @@
 2026-11-17. Amends decision 0004's transport reconstruction contract.
 
 Scheduled and explicit `renew` consume fresh, single-use authority on the existing
-Participant Connection. Successful renewal preserves the media activation,
-transport IDs, Producer IDs and Consumer IDs for media still permitted. The SDK
+Participant Connection. Successful renewal preserves permitted Publication Activations and their
+transport IDs, Producer IDs and Consumer IDs. The SDK
 updates ICE servers with the new TURN credentials, then restarts ICE on the same
 transports. The gateway supplies fresh ICE parameters through `restartIce`; it
 does not need a new WebRTC transport or DTLS association. Old TURN allocations
@@ -37,3 +37,11 @@ RTCPeerConnection.setConfiguration on that handler's existing peer connection.
 This is a dependency-specific adapter, qualified by the browser renewal tests;
 its `_pc` access must be rechecked when upgrading the dependency. Browsers without
 native setConfiguration fail closed rather than silently retain stale TURN data.
+
+An already in-flight native sender repair can hold the transport's serialized
+operation queue. Renewal acknowledges authority after receive-side ICE refresh
+without waiting for that blocked sender queue; its credential update remains
+queued on the same transport and completes when the repair releases it. Deferred
+errors are fenced to the same call generation and close the call. This does not
+extend old TURN allocations or claim recovery of an already faulty source.
+Healthy renewals await both credential refreshes normally.

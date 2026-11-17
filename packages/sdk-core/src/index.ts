@@ -493,6 +493,7 @@ export class Call {
     meter.analyser.getFloatTimeDomainData(meter.values);
     return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
   }
+  private senderRepairs=new Set<types.Producer>();
   private startHealth() {
     clearTimeout(this.healthTimer);
     const epoch=++this.healthEpoch, generation=this.generation;
@@ -534,6 +535,7 @@ export class Call {
       const track=p.track;
       if(!track)continue;
       if(path.attempts===1){
+        this.senderRepairs.add(p);
         try {
           this.retained.set(source,track);
           await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
@@ -548,6 +550,7 @@ export class Call {
           else if(!p.track)await p.replaceTrack({track});
           throw error;
         } finally {
+          this.senderRepairs.delete(p);
           if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
         }
       }else if(path.attempts===2 && this.send){
@@ -1124,14 +1127,22 @@ export class Call {
     this.emitLocalTracks();
     this.mediaIce={...this.mediaIce,iceServers:this.renewalIceServers(renewed.iceServers??[])};
     try {
-      await Promise.all([this.send,this.recv].map(async transport=>{
+      const blockedSender=this.senderRepairs.size>0;
+      const refresh=[this.send,this.recv].map(async transport=>{
         if(!transport || transport.closed)return;
         await transport.updateIceServers({iceServers:this.mediaIce.iceServers});
         if(generation!==this.generation || transport.closed)return;
         const iceParameters=await this.request('restartIce',{transportId:transport.id});
         if(generation!==this.generation || transport.closed)return;
         await transport.restartIce({iceParameters});
-      }));
+      });
+      if(blockedSender){
+        // A native track-detach repair may be awaiting completion on the send
+        // queue. The fresh authority ACK must not wait for that source repair.
+        // Keep its ICE update queued on the same transport and fence failures.
+        void refresh[0].catch(error=>{if(generation===this.generation){this.socket?.close();this.dispose();this.reportError(error as Error);}});
+        await refresh[1];
+      }else await Promise.all(refresh);
       if(generation!==this.generation)return;
       // A grant may add an entire direction that did not exist at admission.
       if(!this.send && [...this.actions].some(a=>a.startsWith('publish_'))) await this.addRenewedDirection('send',generation,renewed);
@@ -1637,7 +1648,7 @@ export class Call {
     ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
     for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
     this.sourceIntents.clear();
-    this.sourceTails.clear();
+    this.sourceTails.clear();this.senderRepairs.clear();
     this.publishing.clear();
     this.tombstones.clear();
     this.subscriptions = Promise.resolve();
