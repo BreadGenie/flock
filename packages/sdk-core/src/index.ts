@@ -493,7 +493,7 @@ export class Call {
     meter.analyser.getFloatTimeDomainData(meter.values);
     return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
   }
-  private senderRepairs=new Set<types.Producer>();
+  private senderRepairs=new Map<types.Producer,{done:Promise<void>;renewed:boolean}>();
   private startHealth() {
     clearTimeout(this.healthTimer);
     const epoch=++this.healthEpoch, generation=this.generation;
@@ -535,7 +535,9 @@ export class Call {
       const track=p.track;
       if(!track)continue;
       if(path.attempts===1){
-        this.senderRepairs.add(p);
+        let repaired!:()=>void;
+        const repair={done:new Promise<void>(resolve=>{repaired=resolve;}),renewed:false};
+        this.senderRepairs.set(p,repair);
         try {
           this.retained.set(source,track);
           await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
@@ -543,6 +545,13 @@ export class Call {
             if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();continue;
           }
           await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
+          if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
+            // Renewal used to restore disabled encoders by republishing. Repair
+            // only this faulty source and retain its exact receiver demand.
+            const parameters=p.rtpSender.getParameters(),layer=this.senderDemand.get(p.id)?.layer??2;
+            parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});
+            await p.rtpSender.setParameters(parameters);
+          }
         } catch(error) {
           if(generation!==this.generation || this.publications.get(source)!==p){
             if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
@@ -550,7 +559,7 @@ export class Call {
           else if(!p.track)await p.replaceTrack({track});
           throw error;
         } finally {
-          this.senderRepairs.delete(p);
+          this.senderRepairs.delete(p);repaired();
           if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
         }
       }else if(path.attempts===2 && this.send){
@@ -1127,8 +1136,11 @@ export class Call {
     this.emitLocalTracks();
     this.mediaIce={...this.mediaIce,iceServers:this.renewalIceServers(renewed.iceServers??[])};
     try {
-      const blockedSender=this.senderRepairs.size>0;
-      const refresh=[this.send,this.recv].map(async transport=>{
+      const repairs=[...this.senderRepairs.values()].map(repair=>{repair.renewed=true;return repair.done;});
+      const blockedSender=repairs.length>0;
+      const refresh=[this.send,this.recv].map(async (transport,index)=>{
+        if(index===0 && blockedSender)await Promise.all(repairs);
+        if(generation!==this.generation)return;
         if(!transport || transport.closed)return;
         await transport.updateIceServers({iceServers:this.mediaIce.iceServers});
         if(generation!==this.generation || transport.closed)return;

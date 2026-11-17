@@ -45,3 +45,8 @@ queued on the same transport and completes when the repair releases it. Deferred
 errors are fenced to the same call generation and close the call. This does not
 extend old TURN allocations or claim recovery of an already faulty source.
 Healthy renewals await both credential refreshes normally.
+The deferred send refresh waits for the complete detach/reattach repair, rather
+than interleaving ICE between its two native operations. When renewal overlaps
+that repair, it also restores the faulty video's native encoding-active flags
+using the latest receiver demand. The previous reconstruction implicitly reset
+those flags; healthy sources need no such reset.
