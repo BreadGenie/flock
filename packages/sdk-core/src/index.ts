@@ -969,8 +969,9 @@ export class Call {
       await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
-      this.device = await this.createMediaDevice();
+      const device = await this.createMediaDevice();
       check();
+      this.device = device;
       await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
       check();
       const iceServers = this.renewalIceServers(joined.iceServers ?? []);
@@ -1171,8 +1172,9 @@ export class Call {
   private async addRenewedDirection(direction:"send"|"recv",generation:number,renewed:any){
     // Permission expansion may add a previously unauthorized direction.
     if(!this.device){
-      this.device=await this.createMediaDevice();
+      const device=await this.createMediaDevice();
       if(generation!==this.generation)return;
+      this.device=device;
       await this.device.load({routerRtpCapabilities:renewed.rtpCapabilities});
     }
     const options=await this.request('createTransport',{direction});
