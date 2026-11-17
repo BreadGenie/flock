@@ -1,6 +1,8 @@
 import frappe
+from jetbridge_control.processing import schema as processing_schema
 
 def after_migrate():
+    processing_schema.migrate()
     for doctype, fields in [
         ('Site Project', ['project']),
         ('Site Project', ['site_uuid', 'environment']),

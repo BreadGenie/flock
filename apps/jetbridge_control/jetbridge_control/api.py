@@ -6,6 +6,7 @@ from time import perf_counter
 from pathlib import Path
 import frappe
 from jetbridge_control.authority import grants, enforcement, sessions
+from jetbridge_control.processing import runs
 from jetbridge_control.authority.operations import ControlError, digest
 
 def application(environ, start_response):
@@ -14,11 +15,12 @@ def application(environ, start_response):
     status = '200 OK'
     try:
         path=environ.get('PATH_INFO','')
+        processing_action = path.removeprefix('/internal/v1/processing-') if path.startswith('/internal/v1/processing-') else None
         operator=None
         if path=='/operator/v1/usage-quarantine':
             from jetbridge_control.metering.quarantine import authenticate
             operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
-        else:
+        elif processing_action not in runs.WORKER_ACTIONS:
             fleet = Path(os.environ['JETBRIDGE_DATA_DIR'], 'fleet-secret').read_text().strip()
             if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
                 raise ControlError('invalid_fleet_credentials')
@@ -30,6 +32,8 @@ def application(environ, start_response):
         if length > (131072 if path in ('/internal/v1/usage-checkpoints','/internal/v1/usage-retirement') else 16384):
             raise ControlError('invalid_request')
         b = json.loads(environ['wsgi.input'].read(length) or '{}')
+        if processing_action in runs.WORKER_ACTIONS:
+            runs.authenticate_worker(environ.get('HTTP_AUTHORIZATION', ''),b)
         frappe.init(site='control.localhost', sites_path=os.getcwd())
         frappe.local.project_lock_ms = 0.0
         frappe.local.room_lock_ms = 0.0
@@ -43,6 +47,8 @@ def application(environ, start_response):
         if path == '/operator/v1/usage-quarantine':
             from jetbridge_control.metering.quarantine import quarantine
             result=quarantine(b,operator)
+        elif processing_action is not None:
+            result = runs.dispatch(processing_action, b)
         elif path == '/internal/v1/issue-grant':
             result = grants.issue(grants.backend(b.get('backend_authorization')), b['request'])
         elif path.removeprefix('/internal/v1/') in ('ensure-session','get-session','end-session'):
