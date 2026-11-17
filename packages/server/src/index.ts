@@ -793,7 +793,7 @@ export async function start(
                   for (const {transport} of peer.transports.values()) await deadlines(transport,next,peer.shard.lease);
                   peer.grant = g; peer.authority = next;
                   if(peer.producers.size)await refreshOrigins(room,peer);
-                  meter.renew(g.connection,g.exp);
+                  meter.renew(g.connection,g.exp,g.jti);
                   clearTimeout(peer.timer);
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,

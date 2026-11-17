@@ -186,7 +186,15 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    t.on('dtlsstatechange',checkpoint);
    t.observer?.once('close',checkpoint);
   },
-  renew(connection:string,exp:number){for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;for(const b of bindings.values())if(b.connection===connection)b.exp=exp;},
+  renew(connection:string,exp:number,jti?:string){
+   for(const r of tracked.values())if(r.b.connection===connection){
+    r.b.exp=exp;
+    // A preserved transport keeps its checkpoint identity. Fresh TURN
+    // allocations authenticate with the new grant and need their own alias.
+    if(jti)bindings.set(jti,{...r.b,jti});
+   }
+   for(const b of bindings.values())if(b.connection===connection)b.exp=exp;
+  },
   async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const source of durations.keys())spool.finish(source);for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},
  };
 }

@@ -57,3 +57,9 @@ candidate generation after restart. SDP completion alone does not prove that the
 new allocation has been nominated. The old path continues forwarding during the
 bounded nomination wait; a failed refresh closes the call rather than silently
 claiming rollover while still using the old relay allocation.
+
+Preserved transports retain their native checkpoint identities. Each fresh grant
+also registers an authenticated metering alias for new TURN allocations, which
+carry that grant's new jti in their username. Without this alias the adapter
+would ignore those new allocation observations. The old allocation's native
+username expiry remains immutable and is not extended by the alias.
