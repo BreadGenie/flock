@@ -1142,11 +1142,25 @@ export class Call {
         if(index===0 && blockedSender)await Promise.all(repairs);
         if(generation!==this.generation)return;
         if(!transport || transport.closed)return;
+        const previous=await this.relayState(transport);
+        if(generation!==this.generation || transport.closed)return;
         await transport.updateIceServers({iceServers:this.mediaIce.iceServers});
         if(generation!==this.generation || transport.closed)return;
         const iceParameters=await this.request('restartIce',{transportId:transport.id});
         if(generation!==this.generation || transport.closed)return;
         await transport.restartIce({iceParameters});
+        if(previous?.relay){
+          // SDP completion precedes nomination. Keep media on the old path
+          // until the fresh allocation is selected, rather than reporting a
+          // completed credential rollover while still using an old allocation.
+          const deadline=Date.now()+5000;
+          while(generation===this.generation && !transport.closed){
+            const current=await this.relayState(transport);
+            if(current && (previous.ufrag&&current.ufrag?previous.ufrag!==current.ufrag:previous.id!==current.id))break;
+            if(Date.now()>=deadline)throw new JetbridgeError('ice_refresh_failed','Fresh relay path not selected');
+            await new Promise(resolve=>setTimeout(resolve,20));
+          }
+        }
       });
       if(blockedSender){
         // A native track-detach repair may be awaiting completion on the send
@@ -1169,6 +1183,13 @@ export class Call {
       if(generation!==this.generation)return;
       this.scheduleRenewal(renewed.expires_at);
     } catch(error) {if(generation===this.generation){this.socket?.close();this.dispose();}throw error;}
+  }
+  private async relayState(transport:types.Transport):Promise<{id:string;ufrag?:string;relay:boolean}|undefined>{
+    const stats=await transport.getStats(),rows=[...stats.values()];
+    const active=rows.find(row=>row.type==='transport'&&row.selectedCandidatePairId);
+    const pair=active?stats.get(active.selectedCandidatePairId):rows.find(row=>row.type==='candidate-pair'&&row.selected===true)??rows.find(row=>row.type==='candidate-pair'&&row.nominated&&row.state==='succeeded');
+    const local=pair&&stats.get(pair.localCandidateId);
+    return local?{id:local.id,ufrag:local.usernameFragment,relay:local.candidateType==='relay'}:undefined;
   }
   private async createMediaDevice():Promise<Device>{
     const {Device}=await import('mediasoup-client');

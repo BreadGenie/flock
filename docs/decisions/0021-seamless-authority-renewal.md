@@ -1,6 +1,8 @@
 # 0021 — Preserve authorized media across authority renewal
 
 2026-11-17. Amends decision 0004's transport reconstruction contract.
+The previous renewal ended every Publication Activation and receive track even
+when permissions were unchanged, interrupting otherwise healthy calls.
 
 Scheduled and explicit `renew` consume fresh, single-use authority on the existing
 Participant Connection. Successful renewal preserves permitted Publication Activations and their
@@ -50,3 +52,8 @@ than interleaving ICE between its two native operations. When renewal overlaps
 that repair, it also restores the faulty video's native encoding-active flags
 using the latest receiver demand. The previous reconstruction implicitly reset
 those flags; healthy sources need no such reset.
+For a selected relay path, ordinary renewal waits for a new selected local ICE
+candidate generation after restart. SDP completion alone does not prove that the
+new allocation has been nominated. The old path continues forwarding during the
+bounded nomination wait; a failed refresh closes the call rather than silently
+claiming rollover while still using the old relay allocation.
