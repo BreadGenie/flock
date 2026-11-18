@@ -41,7 +41,7 @@ async function post(path:string,value:unknown){
 async function join(i:number){
  const browser=await (browserName==='chromium'?chromium:firefox).launch({
   args:browserName==='chromium'?['--autoplay-policy=no-user-gesture-required']:[],
-  firefoxUserPrefs:{'media.autoplay.default':0},
+  firefoxUserPrefs:{'media.autoplay.default':0,'media.autoplay.block-webaudio':false,'media.peerconnection.ice.loopback':true},
  });
  browsers.push(browser);
  const page=await browser.newPage();

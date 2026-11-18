@@ -19,6 +19,7 @@ async function join(i:number){
  const page=await (await browser.newContext()).newPage();
  pages.push(page);
  await page.addInitScript(({speech})=>{
+  (globalThis as any).__name=(fn:unknown)=>fn;
   const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia=async options=>{
    if(!options?.audio||options.video)return original(options);
@@ -36,9 +37,16 @@ async function join(i:number){
   navigator.mediaDevices.getDisplayMedia=async()=>{
    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=360;
    const context=canvas.getContext('2d')!;
-   context.fillStyle='#fb0';context.fillRect(0,0,640,360);
-   context.font='42px system-ui';context.fillStyle='#202035';context.fillText('Shared Stage fixture',65,170);
-   return canvas.captureStream(15);
+   let frame=0;
+   const paint=()=>{
+    context.fillStyle=frame++%2?'#fb0':'#f90';context.fillRect(0,0,640,360);
+    context.font='42px system-ui';context.fillStyle='#202035';context.fillText('Shared Stage fixture',65,170);
+   };
+   paint();
+   const timer=setInterval(paint,100);
+   const stream=canvas.captureStream(15);
+   stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer),{once:true});
+   return stream;
   };
  },{speech});
  const [user,password]=accounts[i];
@@ -104,12 +112,15 @@ try{
   'stream=codec_name,width,height,r_frame_rate:format=duration,size','-of','json',path],{encoding:'utf8'}));
  assert.equal(probe.streams[0].codec_name,'h264');
  assert.equal(probe.streams[1].codec_name,'aac');
+ assert.ok(Math.abs(Number(probe.format.duration)-duration)<2,'pilot MP4 duration outside tolerance');
  const decoded=execFileSync('.dev/captions/bin/ffmpeg',['-v','error','-ss','4','-i',path,'-vn','-t','4',
   '-f','s16le','-ac','1','-ar','8000','-']);
  let peak=0;for(let i=0;i<decoded.length;i+=2)peak=Math.max(peak,Math.abs(decoded.readInt16LE(i)));
  assert.ok(peak>1000,'decoded pilot speech is silent');
- assert.ok(Math.abs(Number(probe.format.duration)-duration)<2);
- console.log(JSON.stringify({participants:3,probe,both_in_owner_folder:true,attendee_denied:true,queued_emails:2,decoded_audio_peak:peak}));
+ const sharedPixel=execFileSync('.dev/captions/bin/ffmpeg',['-v','error','-ss','20','-i',path,'-frames:v','1',
+  '-vf','crop=32:32:400:200,scale=1:1','-f','rawvideo','-pix_fmt','rgb24','-']);
+ assert.ok(sharedPixel[0]>200&&sharedPixel[2]<50,'decoded pilot screen does not match the fixture');
+ console.log(JSON.stringify({participants:3,probe,both_in_owner_folder:true,attendee_denied:true,queued_emails:2,decoded_audio_peak:peak,screen_rgb:[...sharedPixel]}));
 }finally{
  for(const page of pages)await page.getByRole('button',{name:'Leave',exact:true}).click({timeout:1500}).catch(()=>{});
  await Promise.all(browsers.map(browser=>browser.close()));

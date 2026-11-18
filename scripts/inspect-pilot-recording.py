@@ -15,16 +15,22 @@ os.chdir(sites)
 frappe.init(site=state['site'], sites_path=str(sites))
 frappe.connect()
 after = datetime.fromtimestamp(int(sys.argv[1]) / 1000, timezone.utc).replace(tzinfo=None)
-receipt = frappe.get_all('Integration Request', filters={
-    'reference_docname': state['room'], 'integration_request_service': 'Meet SDK recording',
-    'creation': ['>=', after],
-}, fields=['request_id', 'output'], order_by='creation desc', limit=1)
+jobs = frappe.get_all('Meet Transcription Job', filters={
+    'meet_room': state['room'], 'capture_started_at': ['>=', after],
+}, fields=['capture', 'name', 'artifact', 'status'], order_by='capture_started_at desc', limit=1)
+if not jobs:
+    print('null')
+    sys.exit()
+transcript = jobs[0]
+capture = transcript.capture
+receipt = frappe.db.get_value('Integration Request', {
+    'request_id': capture, 'reference_docname': state['room'],
+    'integration_request_service': 'Meet SDK recording',
+}, 'output')
 if not receipt:
     print('null')
     sys.exit()
-capture = receipt[0].request_id
-recording = json.loads(receipt[0].output)
-transcript = frappe.db.get_value('Meet Transcription Job', {'capture': capture}, ['name', 'artifact', 'status'], as_dict=True)
+recording = json.loads(receipt)
 video_file = recording.get('file')
 transcript_file = transcript.artifact if transcript else None
 files = [frappe.db.get_value('File', item, ['name', 'owner', 'folder'], as_dict=True) for item in [video_file, transcript_file] if item]
