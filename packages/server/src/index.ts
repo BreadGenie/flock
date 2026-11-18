@@ -1227,7 +1227,7 @@ export async function start(
                   c.appData.testPaused=true;
                   if(b.permanent)testBlackholes.set(peer.grant.connection+":"+c.producerId,b.permanent==="transport"?String(c.appData.transportId):true);
                   await c.pause();
-                  if (b.durationMs === 400 || b.durationMs === 450) {
+                  if (Number.isInteger(b.durationMs) && b.durationMs > 0 && b.durationMs <= 5000) {
                     await new Promise(resolve => setTimeout(resolve, b.durationMs));
                     delete c.appData.testPaused;
                     if (!c.closed && selected(room,peer,c.producerId,c.kind)) await c.resume();
