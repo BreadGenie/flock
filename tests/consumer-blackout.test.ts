@@ -17,6 +17,7 @@ for (const dropFirstPli of [false, true]) test(
     const baseSsrc = 12345;
     const highSsrc = 12346;
     const payloadType = 101;
+    const highTimestamp = 3_200_000_000;
     const producer = await input.produce({kind: 'video', rtpParameters: {
       codecs: [{...codec, payloadType, rtcpFeedback: [{type: 'nack', parameter: 'pli'}]}],
       encodings: [baseSsrc, highSsrc].map(ssrc => ({ssrc, scalabilityMode: 'L1T1'})),
@@ -68,7 +69,7 @@ for (const dropFirstPli of [false, true]) test(
         if (keyframe) console.log('KEYFRAME', Math.round(performance.now()), ssrc, frame);
         producer.send(packet);
       };
-      if (sendHigh) send(highSsrc, 1_000_000);
+      if (sendHigh) send(highSsrc, highTimestamp);
       if (sendBase) send(baseSsrc, 100_000);
       // No Sender Reports during the observation. The two RTP clocks start
       // at different offsets, as they do on the Firefox sender.
@@ -77,6 +78,7 @@ for (const dropFirstPli of [false, true]) test(
     await delay(100);
     assert.equal(consumer.currentLayers?.spatialLayer, 1);
     assert(arrivals.length > 0);
+    assert.equal(arrivals[0].timestamp, highTimestamp + 1800, 'Forward the first keyframe on a fresh RTP clock');
 
     // Add a sibling after the affected Consumer has established its upper
     // RTP clock. A fresh Consumer can select the now-live base clock directly.

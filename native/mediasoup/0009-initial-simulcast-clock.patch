@@ -1,0 +1,11 @@
+--- a/worker/src/RTC/SimulcastConsumer.cpp
++++ b/worker/src/RTC/SimulcastConsumer.cpp
+@@ -924,7 +924,7 @@
+ 			// key frame is lower than the highest timestamp sent to the remote endpoint.
+ 			// If so, apply an extra offset to "fix" it for the whole live of this
+ 			// selected Producer stream.
+-			if (shouldSwitchCurrentSpatialLayer &&
++			if (shouldSwitchCurrentSpatialLayer && this->rtpStream->GetMaxPacketMs() != 0u &&
+ 			  !Utils::Number<uint32_t>::IsHigherThan(packet->GetTimestamp() - tsOffset, this->rtpStream->GetMaxPacketTs()))
+ 			{
+ 				// Max delay in ms we allow for the stream when switching.
