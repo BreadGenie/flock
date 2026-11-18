@@ -3,7 +3,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import * as mediasoup from 'mediasoup';
 
-test('an established simulcast Consumer falls back before the first Sender Report', async () => {
+for (const dropFirstPli of [false, true]) test(
+  dropFirstPli ? 'simulcast fallback retries a lost base-layer keyframe request' :
+    'an established simulcast Consumer falls back before the first Sender Report',
+  async () => {
   const worker = await mediasoup.createWorker();
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -27,16 +30,22 @@ test('an established simulcast Consumer falls back before the first Sender Repor
       preferredLayers: {spatialLayer: 1}});
 
     const keyframes = new Set([baseSsrc, highSsrc]);
+    let dropBasePli = false;
     input.on('rtcp', packet => {
       if (packet[1] === 206 && (packet[0] & 31) === 1) {
         const ssrc = packet.readUInt32BE(8);
+        if (dropBasePli && ssrc === baseSsrc) {
+          dropBasePli = false;
+          console.log('PLI_DROPPED', Math.round(performance.now()), ssrc);
+          return;
+        }
         keyframes.add(ssrc);
         console.log('PLI', Math.round(performance.now()), ssrc);
       }
     });
-    const arrivals: {at: number; timestamp: number; sequence: number}[] = [];
+    const arrivals: {at: number; timestamp: number; sequence: number; base: boolean}[] = [];
     consumer.on('rtp', packet => arrivals.push({
-      at: performance.now(), timestamp: packet.readUInt32BE(4), sequence: packet.readUInt16BE(2),
+      at: performance.now(), timestamp: packet.readUInt32BE(4), sequence: packet.readUInt16BE(2), base: packet[packet.length - 1] === 0,
     }));
     consumer.on('layerschange', layer => console.log('LAYERS', Math.round(performance.now()), layer));
 
@@ -55,6 +64,7 @@ test('an established simulcast Consumer falls back before the first Sender Repor
         packet[12] = 0x10;
         const keyframe = keyframes.delete(ssrc);
         packet[13] = keyframe ? 0 : 1;
+        packet[packet.length - 1] = ssrc === baseSsrc ? 0 : 1;
         if (keyframe) console.log('KEYFRAME', Math.round(performance.now()), ssrc, frame);
         producer.send(packet);
       };
@@ -79,11 +89,12 @@ test('an established simulcast Consumer falls back before the first Sender Repor
     await delay(100);
     assert.equal(sibling.currentLayers?.spatialLayer, 0);
     assert(siblingPackets > 0);
-    const before = arrivals.at(-1)!;
     const siblingBefore = siblingPackets;
+    dropBasePli = dropFirstPli;
     sendHigh = false;
     await delay(300);
-    const after = arrivals.find(packet => packet.at > before.at);
+    const after = arrivals.find(packet => packet.base);
+    const before = arrivals.findLast(packet => !packet.base && (!after || packet.at < after.at))!;
     console.log('FALLBACK_PROOF', JSON.stringify({before, after, siblingEgress: siblingPackets - siblingBefore,
       currentLayers: consumer.currentLayers, paused: consumer.paused}));
     assert(siblingPackets - siblingBefore > 5, 'Sibling kept forwarding the live base encoding');
