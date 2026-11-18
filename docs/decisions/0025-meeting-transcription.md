@@ -18,7 +18,9 @@ lease closes an interrupted capture and queues its retained audio. A subsequent
 explicit start creates a new capture.
 
 The capture module receives 24 kHz mono PCM from a scoped audio consumer on the
-authorized Producer's home shard. Each speaker has a separate timeline. Control
+authorized Producer's home shard. A separate local process decodes each scoped
+RTP feed so the gateway process stays free of decode modules. Each speaker has
+a separate timeline. Control
 commits PCM, hash, participant attribution and offsets in the same MariaDB
 transaction. The gateway bounds its pending segments and records loss when a
 source or the capture is interrupted. Recovery conservatively marks the

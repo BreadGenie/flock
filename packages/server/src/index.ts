@@ -1,4 +1,4 @@
-import {AudioTap} from '@jetbridge/live-speech/audio-tap';
+import {openCaptureDecoder} from './transcription/decoder.js';
 import {RtpTap} from './captions/rtp-tap.js';
 import {TranscriptionCapture} from './transcription/capture.js';
 import {ProcessingGateway} from './captions/processing.js';
@@ -574,7 +574,7 @@ export async function start(
           const speaker=source.speaker();
           return speaker&&{...speaker,generation:source.owner.shard.generation};
         },tap:async(frame,lost,signal,gap)=>{
-          let decoder:AudioTap|undefined,firstPacket:number|undefined;
+          let decoder:Awaited<ReturnType<typeof openCaptureDecoder>>|undefined,firstPacket:number|undefined;
           let lastSequence:number|undefined,lastTimestamp=0,lastArrival=0;
           const tap=await RtpTap.open(source.owner.shard.router,source.producer,packet=>{
             if(!source.speaker()||!decoder)return;
@@ -593,11 +593,10 @@ export async function start(
             decoder.packet(packet);
           },signal,'capture');
           try{
-            decoder=await AudioTap.open(tap.payloadType,lost,signal,{ffmpeg:captureDecoder,lowLatency:true});
-            decoder.subscribe(({pcm})=>frame(pcm,firstPacket),lost);
+            decoder=await openCaptureDecoder(tap.payloadType,captureDecoder,pcm=>frame(pcm,firstPacket),lost,signal);
             await tap.resume();
-            return ()=>{tap.close();void decoder?.close();};
-          }catch(error){tap.close();await decoder?.close();throw error;}
+            return ()=>{tap.close();decoder?.close();};
+          }catch(error){tap.close();decoder?.close();throw error;}
         }};
       },
     });
