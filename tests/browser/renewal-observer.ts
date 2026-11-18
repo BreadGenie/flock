@@ -34,7 +34,9 @@ export function startRenewalObserver(denied: string[]) {
   };
   const progress = (key: string, producerId: string, kind: TrackGap['kind'], count: number, now: number) => {
     const gap = gaps[key] ??= {kind, producerId, count, last: now, worst: 0};
-    if (gap.stopped || now <= gap.last || (producerId === gap.producerId && count <= gap.count)) return;
+    // Firefox can reset an audio counter for the same SSRC during negotiation.
+    // A newer packet time still proves progress across that reset.
+    if (gap.stopped || now <= gap.last || (producerId === gap.producerId && count === gap.count)) return;
     recordGap(gap, now);
     gap.producerId = producerId;
     gap.count = count;
@@ -80,6 +82,11 @@ export function startRenewalObserver(denied: string[]) {
         const element = elements.get(report.trackIdentifier);
         const count = report.totalSamplesReceived;
         const packetTime = report.lastPacketReceivedTimestamp;
+        if (element && w.renewalTrace) {
+          w.renewalTrace.mark({event: 'observer-audio', producerId: element.id, ssrc: report.ssrc,
+            statsAt: report.timestamp, lastPacketAt: packetTime, samples: count,
+            packets: report.packetsReceived});
+        }
         if (!element || !Number.isFinite(count) || !Number.isFinite(packetTime) || count <= 0) continue;
         const key = trackKey(element.id);
         if (key) progress(key, element.id, 'audio', count, packetTime - performance.timeOrigin);
