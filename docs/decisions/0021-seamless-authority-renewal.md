@@ -63,3 +63,22 @@ also registers an authenticated metering alias for new TURN allocations, which
 carry that grant's new jti in their username. Without this alias the adapter
 would ignore those new allocation observations. The old allocation's native
 username expiry remains immutable and is not extended by the alias.
+
+## Continuity criterion
+
+Apply the 300 ms budget to every tracked receive gap that overlaps a renewal
+window, including permission reductions. Start each window at the grant
+request, or at the renewal request when no grant request is observed. End it
+500 ms after the existing transports finish ICE and report a selected pair in
+the connected or completed state. A gap can begin before that window or end
+after it. Its full duration counts when it overlaps the window. Outside all
+renewal windows, the tracked-gap budget is 1,000 ms.
+
+The development and test renewal fixture captures native Producer and Consumer
+RTP by default. An egress-only gap over 300 ms fails anywhere in the
+observation. The spec logs gaps over 150 ms with their window and source
+classification. When capture is unavailable, it reports that and applies the
+two browser budgets. In the paired devbox investigation, 72 of 99 observed gaps
+over 300 ms began at or before SFU ingress, and the no-renewal control also
+missed the absolute budget. The native trace also isolated a selective
+forwarding blackout. [Stall-source evidence](../stall-source-evidence.md)

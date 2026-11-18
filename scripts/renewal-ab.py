@@ -175,7 +175,7 @@ def drain_metering(gateway, log):
 
 
 @contextmanager
-def scratch_gateway(tree, env, label, *, packet_file=None, gateway_cpu=None):
+def scratch_gateway(tree, env, label, *, packet_file=None, gateway_cpu=None, spec_gateway=False):
     # Refuse to start or test against a service already using these ports.
     with ExitStack() as sockets:
         for port in (GATEWAY_PORT, DEMO_PORT):
@@ -206,6 +206,18 @@ def scratch_gateway(tree, env, label, *, packet_file=None, gateway_cpu=None):
     demo = f"http://127.0.0.1:{DEMO_PORT}"
     # Service logs stay private, outside the evidence directory.
     with (tree / ".dev" / f"{label}.log").open("x") as log:
+        if spec_gateway:
+            # The spec starts and closes the gateway so it can assert against
+            # the completed native trace before its Playwright result returns.
+            spec_env = dict(fixture_env, SEAMLESS_DEMO=demo, SEAMLESS_TEST_RTC_PORT=str(RTC_PORT))
+            spec_env.pop("SEAMLESS_GATEWAY", None)
+            spec_env.pop("JETBRIDGE_STALL_TRACE", None)
+            if packet_file:
+                spec_env["SEAMLESS_PACKET_OUTPUT"] = str(packet_file)
+            with service(["node", "backend.mjs"], tree / "examples/two-person", fixture_env, log, demo+"/config"):
+                yield spec_env, None
+            return
+
         drained = False
         try:
             with service(gateway_args, tree, fixture_env, log, gateway+"/health") as process:
@@ -290,7 +302,7 @@ def run(sha, case, label, env, logdir, *, test_root=ROOT, gateway_pid=None, brow
     public_env = [f"{name}={env[name]}" for name in (
         "PLAYWRIGHT_HOST_PLATFORM_OVERRIDE", "FAULT_BROWSER", "SEAMLESS_GATEWAY",
         "SEAMLESS_DEMO", "SEAMLESS_ICE", "SEAMLESS_TRACE", "SEAMLESS_GAP_INTERVALS",
-        "SEAMLESS_CONTROL_MS", "TMPDIR",
+        "SEAMLESS_CONTROL_MS", "SEAMLESS_PACKET_OUTPUT", "SEAMLESS_TEST_RTC_PORT", "TMPDIR",
     ) if name in env]
     with (logdir / f"{label}.log").open("x") as log:
         header(log, sha, ["env", *public_env, *args])
@@ -329,6 +341,8 @@ def main():
                         help="run scheduled then no-renewal on one build, matching each observation duration")
     parser.add_argument("--stall-trace", action="store_true",
                         help="record native RTP and 100 ms load samples in the paired control runs")
+    parser.add_argument("--spec-gateway", action="store_true",
+                        help="let the continuity spec own the scratch gateway and assert its native trace")
     parser.add_argument("--split-cpus", action="store_true",
                         help="reserve the last allowed CPU for the scratch gateway and its workers")
     parser.add_argument("--label", required=True)
@@ -347,8 +361,12 @@ def main():
     if revisions[0] == revisions[1] and workers[0] != workers[1]:
         parser.error("Distinct native binaries require distinct revision labels")
     cases = args.case or ["scheduled", "reduction"]
-    if args.paired_control and (args.mode != "fair" or revisions[0] != revisions[1] or args.case):
-        parser.error("--paired-control requires the same revision on both sides, fair mode, and no --case")
+    if args.paired_control and (args.mode != "fair" or revisions[0] != revisions[1] or
+                                args.case and any(case not in ("scheduled", "reduction") for case in args.case)):
+        parser.error("--paired-control requires one revision in fair mode and scheduled or reduction cases")
+    if args.spec_gateway and (not args.revision_tests or args.mode != "fair" or args.split_cpus or
+                              "fallback" in cases and not args.paired_control):
+        parser.error("--spec-gateway requires fair revision tests with the continuity spec")
     if (args.stall_trace or args.split_cpus) and not args.paired_control:
         parser.error("--stall-trace and --split-cpus require --paired-control")
     cpus = sorted(os.sched_getaffinity(0)) if args.split_cpus else []
@@ -362,7 +380,8 @@ def main():
         tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="jetbridge-renewal-", dir="/dev/shm"))
         env = dict(os.environ, TMPDIR=tmp, FAULT_BROWSER=args.browser,
                    PLAYWRIGHT_HOST_PLATFORM_OVERRIDE="ubuntu24.04-x64")
-        for name in ("SEAMLESS_GATEWAY", "SEAMLESS_DEMO", "SEAMLESS_CONSUMER_DIR", "SEAMLESS_CONTROL_MS", "SEAMLESS_GAP_INTERVALS"):
+        for name in ("SEAMLESS_GATEWAY", "SEAMLESS_DEMO", "SEAMLESS_CONSUMER_DIR", "SEAMLESS_CONTROL_MS",
+                     "SEAMLESS_GAP_INTERVALS", "SEAMLESS_PACKET_OUTPUT", "SEAMLESS_TEST_RTC_PORT", "SEAMLESS_TEST_STALL"):
             env.pop(name, None)
         if args.browser == "firefox":
             lib = ROOT / ".dev/pulse-deps/root/usr/lib"
@@ -409,33 +428,36 @@ def main():
         elif args.paired_control:
             sha = revisions[0]
             test_root = trees[sha] if args.revision_tests else ROOT
-            for i in range(1, args.runs + 1):
-                duration = None
-                for case in ("scheduled", "control"):
-                    label = f"{i:02d}-{case}"
-                    packet_file = logdir / f"{label}.rtp.csv.gz" if args.stall_trace else None
-                    with scratch_gateway(trees[sha], env, label, packet_file=packet_file,
-                                         gateway_cpu=gateway_cpu) as (fixture_env, pid):
-                        fixture_env["SEAMLESS_GAP_INTERVALS"] = "1"
-                        if duration is not None:
-                            fixture_env["SEAMLESS_CONTROL_MS"] = str(duration)
-                        run(sha, case, label, fixture_env, logdir, test_root=test_root,
-                            gateway_pid=pid if args.stall_trace else None, browser_cpus=browser_cpus)
-                    if packet_file and not packet_file.is_file():
-                        raise RuntimeError(f"Missing RTP capture for {label}")
-                    if case == "scheduled":
-                        for line in (logdir / f"{label}.log").read_text().splitlines():
-                            if line.startswith("SEAMLESS_WAIT_MS "):
-                                duration = round(float(line.split()[1]))
-                                break
-                        if duration is None:
-                            raise RuntimeError(f"No observation duration for {label}")
+            for scenario in args.case or ["scheduled"]:
+                for i in range(1, args.runs + 1):
+                    duration = None
+                    for case in (scenario, "control"):
+                        label = f"{i:02d}-{case}" if not args.case else f"{i:02d}-{scenario}-{case}"
+                        packet_file = logdir / f"{label}.rtp.csv.gz" if args.stall_trace else None
+                        with scratch_gateway(trees[sha], env, label, packet_file=packet_file,
+                                             gateway_cpu=gateway_cpu, spec_gateway=args.spec_gateway) as (fixture_env, pid):
+                            fixture_env["SEAMLESS_GAP_INTERVALS"] = "1"
+                            if duration is not None:
+                                fixture_env["SEAMLESS_CONTROL_MS"] = str(duration)
+                            run(sha, case, label, fixture_env, logdir, test_root=test_root,
+                                gateway_pid=pid if args.stall_trace else None, browser_cpus=browser_cpus)
+                        if packet_file and not packet_file.is_file():
+                            raise RuntimeError(f"Missing RTP capture for {label}")
+                        if case == scenario:
+                            times = {}
+                            for line in (logdir / f"{label}.log").read_text().splitlines():
+                                if line.startswith(("SEAMLESS_WAIT_MS ", "SEAMLESS_OBSERVED_MS ")):
+                                    phase, elapsed = line.split()
+                                    times[phase] = round(float(elapsed))
+                            duration = times.get("SEAMLESS_OBSERVED_MS", times.get("SEAMLESS_WAIT_MS"))
+                            if duration is None:
+                                raise RuntimeError(f"No observation duration for {label}")
         else:
             for case in cases:
                 for i in range(1, args.runs + 1):
                     for side, sha in zip("AB", revisions):
                         label = f"{i:02d}-{case}-{side}"
-                        with scratch_gateway(trees[sha], env, label) as (fixture_env, _):
+                        with scratch_gateway(trees[sha], env, label, spec_gateway=args.spec_gateway) as (fixture_env, _):
                             run(sha, case, label, fixture_env, logdir,
                                 test_root=trees[sha] if args.revision_tests else ROOT)
 
