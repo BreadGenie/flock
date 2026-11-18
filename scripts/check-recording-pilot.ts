@@ -98,7 +98,7 @@ try{
  writeFileSync(output+'/Original-Transcript.txt',transcriptText);
  const drive=await host.context().newPage();
  await drive.goto(new URL('/drive/d/'+result.folder,url).href);
- for(const file of ['Recording.mp4','Original Transcript.txt'])await expect(drive.getByLabel('Select '+file,{exact:true}).first()).toBeVisible({timeout:20000});
+ for(const file of ['Recording.mp4','Original Transcript.txt'])await expect(drive.getByText(file.slice(0,file.lastIndexOf('.')),{exact:true}).first()).toBeVisible({timeout:20000});
  await drive.screenshot({path:output+'/drive-folder.png'});
  const probe=JSON.parse(execFileSync('.dev/captions/bin/ffprobe',['-v','error','-show_entries',
   'stream=codec_name,width,height,r_frame_rate:format=duration,size','-of','json',path],{encoding:'utf8'}));
