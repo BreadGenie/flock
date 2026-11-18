@@ -1221,12 +1221,18 @@ export async function start(
                 }
                 // Only an explicitly constructed, isolated test instance exposes this fixture.
                 case "testPauseConsumer": {
-                  if(!options.testFaults || !options.port)throw new Error("Unknown method");
+                  if(!options.testFaults || options.port===undefined)throw new Error("Unknown method");
                   const c=peer.consumers.get(b.consumerId);
                   if(!c)throw new AuthError("scope_mismatch","Unknown consumer");
                   c.appData.testPaused=true;
                   if(b.permanent)testBlackholes.set(peer.grant.connection+":"+c.producerId,b.permanent==="transport"?String(c.appData.transportId):true);
-                  await c.pause();break;
+                  await c.pause();
+                  if (Number.isInteger(b.durationMs) && b.durationMs > 0 && b.durationMs <= 5000) {
+                    await new Promise(resolve => setTimeout(resolve, b.durationMs));
+                    delete c.appData.testPaused;
+                    if (!c.closed && selected(room,peer,c.producerId,c.kind)) await c.resume();
+                  }
+                  break;
                 }
                 case "requestKeyFrame": {
                   requireAction("subscribe");

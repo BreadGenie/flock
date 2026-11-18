@@ -1,0 +1,253 @@
+--- a/worker/include/RTC/Consumer.hpp
++++ b/worker/include/RTC/Consumer.hpp
+@@ -86,6 +86,7 @@
+ 		{
+ 			return this->type;
+ 		}
++		virtual bool WantsEarlyKeyFrameRetry(uint32_t /*mappedSsrc*/) const { return false; }
+ 		virtual RTC::ConsumerTypes::VideoLayers GetPreferredLayers() const
+ 		{
+ 			// By default return 1:1.
+--- a/worker/include/RTC/SimulcastConsumer.hpp
++++ b/worker/include/RTC/SimulcastConsumer.hpp
+@@ -71,6 +71,7 @@
+ 		}
+ 		void NeedWorstRemoteFractionLost(uint32_t mappedSsrc, uint8_t& worstRemoteFractionLost) override;
+ 		void ReceiveNack(RTC::RTCP::FeedbackRtpNackPacket* nackPacket) override;
++		bool WantsEarlyKeyFrameRetry(uint32_t mappedSsrc) const override;
+ 		void ReceiveKeyFrameRequest(RTC::RTCP::FeedbackPs::MessageType messageType, uint32_t ssrc) override;
+ 		void ReceiveRtcpReceiverReport(RTC::RTCP::ReceiverReport* report) override;
+ 		void ReceiveRtcpXrReceiverReferenceTime(RTC::RTCP::ReceiverReferenceTime* report) override;
+--- a/worker/src/RTC/SimulcastConsumer.cpp
++++ b/worker/src/RTC/SimulcastConsumer.cpp
+@@ -1281,6 +1281,15 @@
+ 		this->rtpStream->ReceiveNack(nackPacket);
+ 	}
+ 
++	bool SimulcastConsumer::WantsEarlyKeyFrameRetry(uint32_t mappedSsrc) const
++	{
++		const auto* current = GetProducerCurrentRtpStream();
++
++		return current && current->GetScore() == 0u &&
++		       this->targetLayers.spatial >= 0 && this->targetLayers.spatial < this->currentSpatialLayer &&
++		       this->consumableRtpEncodings[this->targetLayers.spatial].ssrc == mappedSsrc;
++	}
++
+ 	void SimulcastConsumer::ReceiveKeyFrameRequest(
+ 	  RTC::RTCP::FeedbackPs::MessageType messageType, uint32_t ssrc)
+ 	{
+--- a/worker/include/RTC/Producer.hpp
++++ b/worker/include/RTC/Producer.hpp
+@@ -137,7 +137,7 @@
+ 		void ReceiveRtcpSenderReport(RTC::RTCP::SenderReport* report);
+ 		void ReceiveRtcpXrDelaySinceLastRr(RTC::RTCP::DelaySinceLastRr::SsrcInfo* ssrcInfo);
+ 		bool GetRtcp(RTC::RTCP::CompoundPacket* packet, uint64_t nowMs);
+-		void RequestKeyFrame(uint32_t mappedSsrc, const std::shared_ptr<const uint64_t>& requestWindow);
++		void RequestKeyFrame(uint32_t mappedSsrc, const std::shared_ptr<const uint64_t>& requestWindow, bool earlyRetry);
+ 
+ 		/* Methods inherited from Channel::ChannelSocket::RequestHandler. */
+ 	public:
+--- a/worker/src/RTC/Producer.cpp
++++ b/worker/src/RTC/Producer.cpp
+@@ -784,7 +784,7 @@
+ 		return true;
+ 	}
+ 
+-	void Producer::RequestKeyFrame(uint32_t mappedSsrc, const std::shared_ptr<const uint64_t>& requestWindow)
++	void Producer::RequestKeyFrame(uint32_t mappedSsrc, const std::shared_ptr<const uint64_t>& requestWindow, bool earlyRetry)
+ 	{
+ 		MS_TRACE();
+ 
+@@ -817,7 +817,7 @@
+ 			return;
+ 		}
+ 
+-		this->keyFrameRequestManager->KeyFrameNeeded(ssrc, RTC::KeyFrameRequestAuthorization(requestWindow));
++		this->keyFrameRequestManager->KeyFrameNeeded(ssrc, RTC::KeyFrameRequestAuthorization(requestWindow), earlyRetry);
+ 	}
+ 
+ 	RTC::RTP::RtpStreamRecv* Producer::GetRtpStream(const RTC::RTP::Packet* packet)
+--- a/worker/src/RTC/Router.cpp
++++ b/worker/src/RTC/Router.cpp
+@@ -838,7 +838,7 @@
+ 
+ 		auto* producer = this->mapConsumerProducer.at(consumer);
+ 
+-		producer->RequestKeyFrame(mappedSsrc, requestWindow);
++		producer->RequestKeyFrame(mappedSsrc, requestWindow, consumer->WantsEarlyKeyFrameRetry(mappedSsrc));
+ 	}
+ 
+ 	inline void Router::OnTransportNewDataProducer(
+--- a/worker/include/RTC/KeyFrameRequestManager.hpp
++++ b/worker/include/RTC/KeyFrameRequestManager.hpp
+@@ -20,7 +20,7 @@
+ 		};
+ 
+ 	public:
+-		PendingKeyFrameInfo(Listener* listener, uint32_t ssrc, const KeyFrameRequestAuthorization& authorization = KeyFrameRequestAuthorization::Origin());
++		PendingKeyFrameInfo(Listener* listener, uint32_t ssrc, const KeyFrameRequestAuthorization& authorization, bool earlyRetry = false);
+ 		~PendingKeyFrameInfo() override;
+ 
+ 		uint64_t GetRequestDeadline() const { return this->requestAuthorization.Deadline(); }
+@@ -38,9 +38,16 @@
+ 		{
+ 			return this->retryOnTimeout;
+ 		}
+-		void Restart()
++		void Restart(uint64_t waitMs)
+ 		{
+-			this->timer->Restart();
++			this->timer->Start(waitMs);
++		}
++		bool ConsumeEarlyRetry()
++		{
++			const auto early = this->earlyRetry;
++			this->earlyRetry = false;
++
++			return early;
+ 		}
+ 
+ 		/* Pure virtual methods inherited from TimerHandle::Listener. */
+@@ -53,6 +60,7 @@
+ 		KeyFrameRequestAuthorization requestAuthorization;
+ 		TimerHandle* timer{ nullptr };
+ 		bool retryOnTimeout{ true };
++		bool earlyRetry;
+ 	};
+ 
+ 	class KeyFrameRequestDelayer : public TimerHandle::Listener
+@@ -82,9 +90,14 @@
+ 		{
+ 			return this->keyFrameRequested;
+ 		}
+-		void SetKeyFrameRequested(bool flag)
++		void RequestKeyFrame(bool earlyRetry)
+ 		{
+-			this->keyFrameRequested = flag;
++			this->keyFrameRequested = true;
++			this->earlyRetry |= earlyRetry;
++		}
++		bool GetEarlyRetry() const
++		{
++			return this->earlyRetry;
+ 		}
+ 
+ 		/* Pure virtual methods inherited from TimerHandle::Listener. */
+@@ -97,6 +110,7 @@
+ 		KeyFrameRequestAuthorization requestAuthorization;
+ 		TimerHandle* timer{ nullptr };
+ 		bool keyFrameRequested{ false };
++		bool earlyRetry{ false };
+ 	};
+ 
+ 	class KeyFrameRequestManager : public PendingKeyFrameInfo::Listener,
+@@ -116,7 +130,7 @@
+ 		explicit KeyFrameRequestManager(Listener* listener, uint32_t keyFrameRequestDelay);
+ 		~KeyFrameRequestManager() override;
+ 
+-		void KeyFrameNeeded(uint32_t ssrc, const KeyFrameRequestAuthorization& authorization = KeyFrameRequestAuthorization::Origin());
++		void KeyFrameNeeded(uint32_t ssrc, const KeyFrameRequestAuthorization& authorization = KeyFrameRequestAuthorization::Origin(), bool earlyRetry = false);
+ 		void ForceKeyFrameNeeded(uint32_t ssrc, const KeyFrameRequestAuthorization& authorization = KeyFrameRequestAuthorization::Origin());
+ 		void KeyFrameReceived(uint32_t ssrc);
+ 
+--- a/worker/src/RTC/KeyFrameRequestManager.cpp
++++ b/worker/src/RTC/KeyFrameRequestManager.cpp
+@@ -16,15 +16,16 @@
+ }
+ 
+ static constexpr uint32_t KeyFrameRetransmissionWaitTime{ 1000u };
++static constexpr uint32_t EarlyKeyFrameRetryMs{ 100u };
+ 
+ /* PendingKeyFrameInfo methods. */
+ 
+-RTC::PendingKeyFrameInfo::PendingKeyFrameInfo(PendingKeyFrameInfo::Listener* listener, uint32_t ssrc, const KeyFrameRequestAuthorization& authorization)
+-  : listener(listener), ssrc(ssrc), requestAuthorization(authorization), timer(new TimerHandle(this))
+-{
+-	MS_TRACE();
+-
+-	this->timer->Start(KeyFrameRetransmissionWaitTime);
++RTC::PendingKeyFrameInfo::PendingKeyFrameInfo(PendingKeyFrameInfo::Listener* listener, uint32_t ssrc, const KeyFrameRequestAuthorization& authorization, bool earlyRetry)
++  : listener(listener), ssrc(ssrc), requestAuthorization(authorization), timer(new TimerHandle(this)), earlyRetry(earlyRetry)
++{
++	MS_TRACE();
++
++	this->timer->Start(earlyRetry ? EarlyKeyFrameRetryMs : KeyFrameRetransmissionWaitTime);
+ }
+ 
+ RTC::PendingKeyFrameInfo::~PendingKeyFrameInfo()
+@@ -104,7 +105,7 @@
+ 	this->mapSsrcKeyFrameRequestDelayer.clear();
+ }
+ 
+-void RTC::KeyFrameRequestManager::KeyFrameNeeded(uint32_t ssrc, const KeyFrameRequestAuthorization& authorization)
++void RTC::KeyFrameRequestManager::KeyFrameNeeded(uint32_t ssrc, const KeyFrameRequestAuthorization& authorization, bool earlyRetry)
+ {
+ 	MS_TRACE();
+ 
+@@ -121,7 +122,7 @@
+ 
+ 			auto* keyFrameRequestDelayer = it->second;
+ 
+-			keyFrameRequestDelayer->SetKeyFrameRequested(true);
++			keyFrameRequestDelayer->RequestKeyFrame(earlyRetry);
+ 			keyFrameRequestDelayer->ExtendRequestAuthorization(authorization);
+ 
+ 			return;
+@@ -156,7 +157,7 @@
+ 		return;
+ 	}
+ 
+-	this->mapSsrcPendingKeyFrameInfo[ssrc] = new PendingKeyFrameInfo(this, ssrc, authorization);
++	this->mapSsrcPendingKeyFrameInfo[ssrc] = new PendingKeyFrameInfo(this, ssrc, authorization, earlyRetry);
+ 
+ 	this->listener->OnKeyFrameNeeded(this, ssrc);
+ }
+@@ -195,7 +196,8 @@
+ 
+ 		pendingKeyFrameInfo->SetRetryOnTimeout(true);
+ 		pendingKeyFrameInfo->ExtendRequestAuthorization(combined);
+-		pendingKeyFrameInfo->Restart();
++		pendingKeyFrameInfo->ConsumeEarlyRetry();
++		pendingKeyFrameInfo->Restart(KeyFrameRetransmissionWaitTime);
+ 	}
+ 	else
+ 	{
+@@ -242,9 +244,17 @@
+ 		return;
+ 	}
+ 
+-	// Best effort in case the PLI/FIR was lost. Do not retry on timeout.
+-	pendingKeyFrameInfo->SetRetryOnTimeout(false);
+-	pendingKeyFrameInfo->Restart();
++	// Try an extra early request while an inactive layer is being replaced.
++	// A sender can ignore it. Keep the original retry on its usual schedule.
++	if (pendingKeyFrameInfo->ConsumeEarlyRetry())
++	{
++		pendingKeyFrameInfo->Restart(KeyFrameRetransmissionWaitTime - EarlyKeyFrameRetryMs);
++	}
++	else
++	{
++		pendingKeyFrameInfo->SetRetryOnTimeout(false);
++		pendingKeyFrameInfo->Restart(KeyFrameRetransmissionWaitTime);
++	}
+ 
+ 	MS_DEBUG_DEV("requesting key frame on timeout");
+ 
+@@ -263,6 +273,7 @@
+ 
+ 	auto ssrc              = keyFrameRequestDelayer->GetSsrc();
+ 	auto keyFrameRequested = keyFrameRequestDelayer->GetKeyFrameRequested();
++	const auto earlyRetry  = keyFrameRequestDelayer->GetEarlyRetry();
+ 	auto authorization = keyFrameRequestDelayer->GetRequestAuthorization();
+ 
+ 	delete keyFrameRequestDelayer;
+@@ -274,6 +285,6 @@
+ 	{
+ 		MS_DEBUG_DEV("requesting key frame after delay timeout");
+ 
+-		KeyFrameNeeded(ssrc, authorization);
+-	}
+-}
++		KeyFrameNeeded(ssrc, authorization, earlyRetry);
++	}
++}

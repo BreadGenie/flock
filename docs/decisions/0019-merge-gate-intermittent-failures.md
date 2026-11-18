@@ -37,3 +37,8 @@ matched scheduled-renewal comparison was 16/20 versus 10/20. The historical
 live-stack-first comparison was 13/20 versus 13/20. Matching and interleaving
 removes the fixed assignment of different infrastructure to each revision.
 [Method and raw results](../renewal-gap-evidence.md)
+
+Qualify renewal timing with `scripts/renewal-ab.py --paired-control` on the
+same infrastructure. Interleave each scheduled renewal or permission-reduction
+case with a duration-matched no-renewal control using the same gateway build,
+native Worker, browser, Control and TURN. Record host load for both arms.

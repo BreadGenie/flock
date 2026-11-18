@@ -16,6 +16,8 @@ type TrackGap = {
   worstSince?: number;
   worstAt?: number;
   stopped?: boolean;
+  endedAt?: number;
+  startedAt: number;
   intervals?: GapInterval[];
   lastRtp?: number;
 };
@@ -48,7 +50,7 @@ export function startRenewalObserver({denied, collectIntervals}: {denied: string
     return publication && (publication.connection + ':' + publication.source);
   };
   const progress = (key: string, producerId: string, kind: TrackGap['kind'], count: number, now: number, rtp?: number) => {
-    const gap = gaps[key] ??= {kind, producerId, count, last: now, worst: 0, ...(collectIntervals ? {lastRtp: rtp} : {})};
+    const gap = gaps[key] ??= {kind, producerId, count, last: now, startedAt: performance.timeOrigin + now, worst: 0, ...(collectIntervals ? {lastRtp: rtp} : {})};
     // Firefox can reset an audio counter for the same SSRC during negotiation.
     // A newer packet time still proves progress across that reset.
     if (gap.stopped || now <= gap.last || (producerId === gap.producerId && count === gap.count)) return;
@@ -76,7 +78,9 @@ export function startRenewalObserver({denied, collectIntervals}: {denied: string
     if (denied.includes(id)) {
       for (const gap of Object.values(gaps)) {
         if (gap.producerId !== id) continue;
-        recordGap(gap, performance.now());
+        const now = performance.now();
+        recordGap(gap, now);
+        gap.endedAt = performance.timeOrigin + now;
         gap.stopped = true;
       }
     }
@@ -128,7 +132,10 @@ export function startRenewalObserver({denied, collectIntervals}: {denied: string
     await sample;
     for (const [element, callback] of callbacks) element.cancelVideoFrameCallback(callback);
     const now = performance.now();
-    for (const gap of Object.values(gaps)) if (!gap.stopped) recordGap(gap, now);
+    for (const gap of Object.values(gaps)) if (!gap.stopped) {
+      recordGap(gap, now);
+      gap.endedAt = performance.timeOrigin + now;
+    }
     return w.renewalObservation();
   };
 }
