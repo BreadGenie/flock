@@ -15,6 +15,7 @@ def migrate():
             attempt char(32), attempt_count int not null default 0, retry_at bigint not null default 0,
             index pool_state (pool,state,owner_until)
         ) engine=InnoDB""",
+        """create index if not exists processing_project on jb_processing_run (project)""",
         """create table if not exists jb_processing_attempt (
             id char(32) primary key, run char(32) not null, ordinal int not null,
             state varchar(16) not null, credential_hash char(64) not null,
