@@ -96,11 +96,15 @@ def _refresh(row, now):
         _cancel(row, 'gateway_expired', now)
     elif row.state == 'running' and _attempt(row).lease_until <= now:
         _end_attempt(row, 'lost', now)
-        row.state = 'retry_wait'
-        row.retry_at = now + min(2000, 300 * 2 ** min(row.attempt_count - 1, 3))
-        frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
-                      (row.retry_at, row.id))
-        _audit(row, 'retry_scheduled', now)
+        _schedule_retry(row, now)
+
+
+def _schedule_retry(row, now):
+    row.state = 'retry_wait'
+    row.retry_at = now + min(2000, 300 * 2 ** min(row.attempt_count - 1, 3))
+    frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
+                  (row.retry_at, row.id))
+    _audit(row, 'retry_scheduled', now)
 
 
 def _live(pool):
@@ -251,6 +255,10 @@ def heartbeat(body):
     row = _run(body, _pool(body))
     now = milliseconds()
     _authorize(row, body, now)
+    return _renew(row, now)
+
+
+def _renew(row, now):
     frappe.db.sql('update jb_processing_attempt set lease_until=%s where id=%s', (now + LEASE_MS, row.attempt))
     return _view(row, now)
 

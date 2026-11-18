@@ -107,9 +107,7 @@ def _retry(run, output, row, now, reason):
     if run.attempt_count >= MAX_ATTEMPTS:
         _outcome(run, output, row, now, 'failed')
         return
-    retry = now + min(2000, 300 * 2 ** (run.attempt_count - 1))
-    frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s", (retry, run.id))
-    runs._audit(run, 'retry_scheduled', now)
+    runs._schedule_retry(run, now)
 
 
 def _claim(body, now):
@@ -151,8 +149,8 @@ def _worker(action, body, now):
     runs._authorize(run, body, now, detached=True)
     status = _status(run, row, now)
     if action == 'heartbeat':
-        frappe.db.sql('update jb_processing_attempt set lease_until=%s where id=%s', (now + runs.LEASE_MS, run.attempt))
-        return dict(**status, remaining_ms=runs.LEASE_MS)
+        lease = runs._renew(run, now)
+        return dict(**status, remaining_ms=lease['remaining_ms'])
     if action == 'ready':
         if not status['collect'] or not output.attached:
             raise ControlError('processing_fenced')
