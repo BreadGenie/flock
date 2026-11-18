@@ -19,7 +19,7 @@ export class AudioTap {
  private finish!:()=>void;
  readonly done=new Promise<void>(resolve=>{this.finish=resolve;});
  private constructor(){}
- static async open(payloadType:number,failure:()=>void,signal?:AbortSignal){
+ static async open(payloadType:number,failure:()=>void,signal?:AbortSignal,options?:{ffmpeg:string;lowLatency:boolean}){
   if(AudioTap.active>=32)throw Error('Decoder capacity reached');
   if(!Number.isInteger(payloadType)||payloadType<0||payloadType>127)throw Error('Invalid RTP payload type');
   const tap=new AudioTap();AudioTap.active++;
@@ -37,9 +37,10 @@ export class AudioTap {
    // Linux terminates the decoder if the worker dies, including SIGKILL.
    // Check the parent after installing the signal to cover a crash during spawn.
    const watchParent='import ctypes,os,signal,sys; assert ctypes.CDLL(None).prctl(1,signal.SIGKILL,0,0,0)==0; os.getppid()==int(sys.argv[1]) or sys.exit(1); os.execvp(sys.argv[2],sys.argv[2:])';
-   const child=tap.decoder=spawn('python3',['-c',watchParent,String(process.pid),process.env.FFMPEG_PATH??'ffmpeg',
+   const child=tap.decoder=spawn('python3',['-c',watchParent,String(process.pid),options?.ffmpeg??process.env.FFMPEG_PATH??'ffmpeg',
     '-nostdin','-loglevel','error','-protocol_whitelist','pipe,udp,rtp','-listen_timeout','-1',
-    '-f','sdp','-i','pipe:0','-f','s16le','-ar','24000','-ac','1','pipe:1'],{stdio:['pipe','pipe','ignore']});
+    ...(options?.lowLatency?['-probesize','32','-analyzeduration','0']:[]),
+    '-f','sdp','-i','pipe:0',...(options?.lowLatency?['-flush_packets','1']:[]),'-f','s16le','-ar','24000','-ac','1','pipe:1'],{stdio:['pipe','pipe','ignore']});
    const failed=()=>{if(!tap.stopped){failure();void tap.close();}};
    child.stdin!.on('error',failed);
    child.stdin!.end(sdp);

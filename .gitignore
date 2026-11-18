@@ -38,3 +38,5 @@ artifacts/*.tgz
 
 # Live-caption processing qualification evidence.
 !docs/live-captions-artifacts/*.log
+
+!docs/transcription-artifacts/*.log

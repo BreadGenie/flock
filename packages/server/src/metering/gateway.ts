@@ -180,6 +180,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  return {
   checkpoint,
   processing,
+  completeProcessing:(sample:Record<string,unknown>)=>spool.complete(sample),
   mediaActive(connection:string){promptUntil.set(connection,Date.now()+5000);},
   health:()=>({...spool.health(),controlTiming}),
   track(t:types.WebRtcTransport,b:Binding){

@@ -75,6 +75,13 @@ export class Spool {
   catch(error){this.db.exec('ROLLBACK');throw error;}
   finally{this.batching=false;}
  }
+ /** Commit the measurement and terminal observation atomically. Replay of the
+  * same immutable source uses the existing cursor or retirement receipt. */
+ complete(sample:Record<string,unknown>){
+  const identity=this.identity(sample);
+  if(this.db.prepare('SELECT 1 FROM cursors WHERE identity=? UNION SELECT 1 FROM retired_sources WHERE identity=?').get(identity,identity))return;
+  this.appendMany([sample,{...sample,waived:true,reason:'unprovable_close_tail'}]);
+ }
  // Exact observations spill durably when the delivery queue is full. They are
  // never coalesced: duration windows carry independent liveness evidence.
  retainMany(samples:Record<string,unknown>[]){

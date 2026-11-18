@@ -27,3 +27,36 @@ def migrate():
         ) engine=InnoDB""",
     ):
         frappe.db.sql(statement)
+    for statement in (
+        """create table if not exists jb_capture (
+            id char(32) primary key, job char(32) not null unique, project varchar(140) not null,
+            room varchar(140) not null, started bigint not null, ended bigint,
+            title varchar(160) not null, names text not null, gaps mediumtext not null,
+            bytes bigint not null default 0, allowance bigint not null, last_seen bigint not null,
+            outcome varchar(16), artifact longtext, acknowledged tinyint not null default 0,
+            index project_capture (project,ended), index cleanup (outcome,acknowledged,ended)
+        ) engine=InnoDB""",
+        """create table if not exists jb_capture_source (
+            capture char(32) not null, id char(32) not null, speaker_id varchar(256) not null,
+            speaker_name varchar(200) not null, start_ms int not null, end_ms int not null,
+            digest char(64) not null, size int not null, pcm mediumblob not null,
+            transcript text, primary key (capture,id)
+        ) engine=InnoDB""",
+        """create table if not exists jb_transcription_usage (
+            source char(32) primary key, payload text not null
+        ) engine=InnoDB""",
+        """create table if not exists jb_capture_source_binding (
+            capture char(32) not null, source char(32) not null, connection varchar(140) not null,
+            generation varchar(140) not null, observed bigint not null, primary key (capture,source)
+        ) engine=InnoDB""",
+        """create table if not exists jb_transcription_worker (
+            id char(32) primary key, seen bigint not null
+        ) engine=InnoDB""",
+        """create table if not exists jb_transcription_rate (
+            minute bigint primary key, samples bigint not null
+        ) engine=InnoDB""",
+        """create table if not exists jb_transcription_project (
+            project varchar(140) primary key, last_claim bigint not null
+        ) engine=InnoDB""",
+    ):
+        frappe.db.sql(statement)

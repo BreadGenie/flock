@@ -1,3 +1,6 @@
+import {AudioTap} from '@jetbridge/live-speech/audio-tap';
+import {RtpTap} from './captions/rtp-tap.js';
+import {TranscriptionCapture} from './transcription/capture.js';
 import {ProcessingGateway} from './captions/processing.js';
 import {CaptionRoom,type CaptionSource} from './captions/room.js';
 import {captionHints} from './captions/hints.js';
@@ -11,6 +14,8 @@ import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
+import { existsSync } from "node:fs";
+import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -45,7 +50,7 @@ type Peer = {
   captionOutputOverloaded?:boolean;
 };
 type RoomCaptionSource=CaptionSource&{owner:Peer;producer:mediasoup.types.Producer};
-type Room = { captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
+type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:CaptionRoom<RoomCaptionSource>;data:RoomData; daily:Daily; pipes:RoomPipes; videos:Map<string,Peer>; publisherDemand:PublisherDemand; audio:AudioSelection; shards:Set<ExecutionShard>; audioTimer:NodeJS.Timeout; audioLead:string; audioSlots:Map<string,string[]>; roster: Roster; rosterPending: Delta[]; rosterTimer?: NodeJS.Timeout; peers: Set<Peer>; session: string; project: string; inflight:number; stage:SharedStage; spotlightSubject:string|null; stageSpotlight:string|null; stageSent:string };
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
@@ -90,6 +95,9 @@ export async function start(
   }):undefined;
   const stopWebhooks=deliverWebhooks(store);
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
+  const localDecoder=resolve(repoRoot,'.dev/captions/bin/ffmpeg');
+  const captureDecoder=process.env.FFMPEG_PATH??(existsSync(localDecoder)?localDecoder:'ffmpeg');
+  const captureGateway=generation.replaceAll('-','');
   const rooms = new Map<string, Room>();
   const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData}>();
   const nativeClosures = new Map<string,Promise<void>>();
@@ -253,6 +261,8 @@ export async function start(
     if (!room.peers.delete(peer)) return;
     room.captions.remove(peer.grant.connection,false);
     room.captions.reconcile();
+    room.transcription.reconcile();
+    if(!room.peers.size&&!preserve)ownCleanup(room.transcription.stop('last_leave'));
     if(!preserve&&!preserveHands&&room.data.depart(peer.grant))for(const target of room.peers)if(dailyEligible(target)&&target.grant.actions.includes('read_data'))send(target.ws,{event:'roomDataChanged',data:{}});
     if(!preserve && !preserveHands && room.daily.forget(peer.grant))dailyBroadcast(room,'hands',room.daily.snapshot().hands);
     peer.releaseHome();
@@ -377,7 +387,10 @@ export async function start(
         }
         const room=rooms.get(roomKey(row.payload.project,row.payload.room));
         if(room && row.payload.session && row.payload.session!==room.session)continue;
-        if(room&&['end_session','end_room'].includes(row.payload.reason))room.captions.close();
+        if(room&&['end_session','end_room'].includes(row.payload.reason)){
+          room.captions.close();
+          ownCleanup(room.transcription.stop('session_ended'));
+        }
         for(const shard of pool.activeShards().filter(shard=>shard.project===row.payload.project&&shard.session===row.payload.session)){
           const assigned=row.payload.assignments?.[shard.generation]??(row.payload.assignments?undefined:row.payload.connections);
           if(!assigned)continue;
@@ -399,12 +412,24 @@ export async function start(
     } catch (e) { console.error("Authority delivery pending", (e as Error).message); }
     finally { polling = false; }
   };
+  let transcriptionMetrics:Record<string,number>|undefined;
+  let transcriptionMaintenance:Promise<void>|undefined;
+  const transcriptionTimer=setInterval(()=>{
+    if(transcriptionMaintenance)return;
+    transcriptionMaintenance=(async()=>{
+      await store.call('transcription-maintain',{});
+      const rows=await store.call<(Record<string,unknown>&{source_id:string})[]>('transcription-usage',{});
+      for(const row of rows)meter.completeProcessing(row);
+      if(rows.length)await store.call('transcription-usage-ack',{sources:rows.map(row=>row.source_id)});
+      transcriptionMetrics=await store.call('transcription-metrics',{});
+    })().catch(()=>{}).finally(()=>{transcriptionMaintenance=undefined;});
+  },5000).unref();
   const delivery=setInterval(()=>{if(!polling)deliveryFlight=pollAuthority();},1000);
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     try {
       if (req.url === "/health") {
-        res.end(JSON.stringify({ status: "ok", metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        res.end(JSON.stringify({ status: "ok", transcription:transcriptionMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
 
@@ -424,6 +449,13 @@ export async function start(
       if(req.method==='POST' && ['/v1/webhooks','/v1/rooms/ensure'].includes(url.pathname)){
         let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw new AuthError('invalid_request','Body too large');}
         res.end(JSON.stringify(await store.call(url.pathname==='/v1/webhooks'?'webhook-configure':'ensure-room',{backend_authorization:req.headers.authorization,request:JSON.parse(body)})));return;
+      }
+      if(req.method==='POST' && ['/v1/transcription/artifact','/v1/transcription/ack'].includes(url.pathname)){
+        let body='';for await(const chunk of req){body+=chunk;if(body.length>2048)throw new AuthError('invalid_request','Body too large');}
+        const result=await store.call('transcription-'+url.pathname.split('/').at(-1),
+          {backend_authorization:req.headers.authorization,request:JSON.parse(body)});
+        res.setHeader('Cache-Control','no-store');
+        res.end(JSON.stringify(result));return;
       }
       if (req.method === "POST" && ['/v1/sessions/ensure','/v1/sessions/get','/v1/sessions/end'].includes(url.pathname)) {
         let body = '';
@@ -523,6 +555,52 @@ export async function start(
     const peers=new Set<Peer>();
     const find=(connection:string)=>[...peers].find(p=>p.grant.connection===connection);
     const run=processing?.room({project,room:roomId,session});
+    const sources=function*(){
+        for(const owner of peers)for(const producer of owner.producers.values()){
+          if(producer.kind!=='audio'||producer.closed)continue;
+          yield {id:producer.id,owner,producer,speaker:()=>{
+            if(!peers.has(owner)||owner.captionRevoked||!dailyEligible(owner)||producer.closed||!owner.grant.actions.includes('publish_audio'))return;
+            const {connection,subject,display_name}=owner.grant;
+            return {connection,subject,displayName:display_name??subject};
+          }};
+        }
+      };
+    const transcription=new TranscriptionCapture({
+      call:(action,body)=>store.call('transcription-'+action,{...body,project,room:roomId,session,gateway:captureGateway}),
+      changed:state=>{for(const p of peers)if(dailyEligible(p))send(p.ws,{event:'transcription',data:state});},
+      names:()=>[...new Set([...peers].filter(dailyEligible).map(p=>p.grant.display_name??p.grant.subject))].slice(0,100),
+      sources:function*(){
+        for(const source of sources())yield {id:source.id,speaker:()=>{
+          const speaker=source.speaker();
+          return speaker&&{...speaker,generation:source.owner.shard.generation};
+        },tap:async(frame,lost,signal,gap)=>{
+          let decoder:AudioTap|undefined,firstPacket:number|undefined;
+          let lastSequence:number|undefined,lastTimestamp=0,lastArrival=0;
+          const tap=await RtpTap.open(source.owner.shard.router,source.producer,packet=>{
+            if(!source.speaker()||!decoder)return;
+            const arrival=performance.now(),sequence=packet.readUInt16BE(2),timestamp=packet.readUInt32BE(4);
+            firstPacket??=arrival;
+            if(lastSequence!==undefined){
+              const step=(sequence-lastSequence+65536)%65536;
+              if(step===0||step>=32768)return;
+              if(step>1){
+                const delta=((timestamp-lastTimestamp)>>>0)/48;
+                if(delta<=2000)gap(lastArrival,lastArrival+delta);
+                else gap(lastArrival,arrival);
+              }
+            }
+            lastSequence=sequence;lastTimestamp=timestamp;lastArrival=arrival;
+            decoder.packet(packet);
+          },signal,'capture');
+          try{
+            decoder=await AudioTap.open(tap.payloadType,lost,signal,{ffmpeg:captureDecoder,lowLatency:true});
+            decoder.subscribe(({pcm})=>frame(pcm,firstPacket),lost);
+            await tap.resume();
+            return ()=>{tap.close();void decoder?.close();};
+          }catch(error){tap.close();await decoder?.close();throw error;}
+        }};
+      },
+    });
     const captions:CaptionRoom<RoomCaptionSource>=new CaptionRoom<RoomCaptionSource>({
       encrypted:grant.e2ee_required,available:!!run,
       demand:enabled=>{const pending=run?.setDemand(enabled);if(pending)ownCleanup(pending);},
@@ -546,16 +624,7 @@ export async function start(
           send(p.ws,{event:'caption',data:{type:'status',producerId:event.caption.producerId,status:'overloaded'}});
         }
       },
-      sources:function*(){
-        for(const owner of peers)for(const producer of owner.producers.values()){
-          if(producer.kind!=='audio'||producer.closed)continue;
-          yield {id:producer.id,owner,producer,speaker:()=>{
-            if(!peers.has(owner)||owner.captionRevoked||!dailyEligible(owner)||producer.closed||!owner.grant.actions.includes('publish_audio'))return;
-            const {connection,subject,display_name}=owner.grant;
-            return {connection,subject,displayName:display_name??subject};
-          }};
-        }
-      },
+      sources,
       process:(source,events)=>{
         const {owner,producer}=source;
         return run!.track({
@@ -570,7 +639,7 @@ export async function start(
     });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -748,7 +817,7 @@ export async function start(
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
                 result = {
-                  daily:room.daily.snapshot(),session:g.session,incarnation:g.incarnation,
+                  transcription:room.transcription.state,daily:room.daily.snapshot(),session:g.session,incarnation:g.incarnation,
                   participants: [{connection:g.connection,subject:g.subject,local:true}],
                   ...(options.testParticipantLimit?{scaleTiming}:{}),
                   rosterProtocol:1,receiverDemandProtocol:1,receiverDemandRevision:peer.demand.revision,
@@ -807,6 +876,15 @@ export async function start(
                 if (!peer!.grant.actions.includes(action)) throw new AuthError("action_denied",action);
               };
               switch (m.method) {
+                case 'toggleTranscription': {
+                  if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
+                  const actor=peer, activeRoom=room;
+                  result=await room.transcription.toggle(b.enabled,{
+                    role:actor.grant.role,encrypted:actor.grant.e2ee_required,title:room.captionTitle,
+                    authorized:()=>activeRoom.peers.has(actor)&&dailyEligible(actor)&&['host','cohost'].includes(actor.grant.role??''),
+                  });
+                  break;
+                }
                 case 'toggleCaptions': {
                   if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
                   result=room.captions.toggle(peer.grant.connection,b.enabled);
@@ -978,8 +1056,8 @@ export async function start(
                   meter.mediaActive(peer.grant.connection);
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
-                  p.observer.on('close',()=>{if(p.kind==='audio')publicationRoom.captions.reconcile();publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
-                  if(p.kind==='audio'){room.captions.reconcile();await peer.shard.observer.addProducer({producerId:p.id});reconcileAudio(room);}
+                  p.observer.on('close',()=>{if(p.kind==='audio'){publicationRoom.captions.reconcile();publicationRoom.transcription.reconcile();}publicationRoom.videos.delete(p.id);publicationRoom.publisherDemand.remove(p.id);publicationRoom.audio.remove(p.id);reconcileAudio(publicationRoom);reconcileVideo(publicationRoom);recomputeStage(publicationRoom);});
+                  if(p.kind==='audio'){room.captions.reconcile();room.transcription.reconcile();await peer.shard.observer.addProducer({producerId:p.id});reconcileAudio(room);}
                   for (const other of room.peers)
                     if (other !== peer)
                       send(other.ws, {
@@ -1189,7 +1267,7 @@ export async function start(
       resolve,
     );
   });
-  }catch(error){await processing?.close();await stopWebhooks();clearInterval(delivery);wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  }catch(error){await processing?.close();await stopWebhooks();clearInterval(delivery);clearInterval(transcriptionTimer);await transcriptionMaintenance;wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
@@ -1199,9 +1277,10 @@ export async function start(
     store,
     close() {return closing??=(async()=>{
       await stopWebhooks();
-      clearInterval(delivery);
+      clearInterval(delivery);clearInterval(transcriptionTimer);
+      await transcriptionMaintenance;
       await deliveryFlight;
-      for(const room of rooms.values())room.captions.close();
+      for(const room of rooms.values()){room.captions.close();ownCleanup(room.transcription.stop('source_interrupted'));}
       await processing?.close();
       await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
       await Promise.all([...wss.clients].map(ws=>new Promise<void>(done=>{
