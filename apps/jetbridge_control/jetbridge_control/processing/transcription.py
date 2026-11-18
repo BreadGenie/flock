@@ -121,10 +121,17 @@ def _purge(row):
     frappe.db.sql('update jb_capture set bytes=0,names=%s,gaps=%s where id=%s', ('[]', '[]', row.id))
 
 
+def _prune_workers(now):
+    # Lock only stale rows, by key. A locking scan also locks live workers'
+    # rows, and a concurrent heartbeat then fails it with MariaDB 1020, which
+    # aborts the whole request transaction.
+    stale = now - LEASE_MS * 2
+    for worker, in frappe.db.sql('select id from jb_transcription_worker where seen<=%s', stale):
+        frappe.db.sql('delete from jb_transcription_worker where id=%s and seen<=%s', (worker, stale))
+
+
 def _maintain(now):
-    workers = frappe.db.sql('select id from jb_transcription_worker where seen<=%s for update', now - LEASE_MS * 2)
-    for worker, in workers:
-        frappe.db.sql('delete from jb_transcription_worker where id=%s', worker)
+    _prune_workers(now)
     rates = frappe.db.sql('select minute from jb_transcription_rate where minute<%s for update', now // 60_000 - 4)
     for minute, in rates:
         frappe.db.sql('delete from jb_transcription_rate where minute=%s', minute)
