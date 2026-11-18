@@ -3,10 +3,13 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import * as mediasoup from 'mediasoup';
 
-for (const dropFirstPli of [false, true]) test(
-  dropFirstPli ? 'simulcast fallback retries a lost base-layer keyframe request' :
-    'an established simulcast Consumer falls back before the first Sender Report',
-  async () => {
+const scenarios = [
+  {name: 'an established simulcast Consumer falls back before the first Sender Report', drops: 0, budget: 300},
+  {name: 'simulcast fallback retries a lost base-layer keyframe request', drops: 1, budget: 300},
+  {name: 'simulcast fallback retains its scheduled retry when the early retry is lost', drops: 2, budget: 1350},
+];
+
+for (const {name, drops, budget} of scenarios) test(name, async () => {
   const worker = await mediasoup.createWorker();
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -31,12 +34,12 @@ for (const dropFirstPli of [false, true]) test(
       preferredLayers: {spatialLayer: 1}});
 
     const keyframes = new Set([baseSsrc, highSsrc]);
-    let dropBasePli = false;
+    let droppedRequestsRemaining = 0;
     input.on('rtcp', packet => {
       if (packet[1] === 206 && (packet[0] & 31) === 1) {
         const ssrc = packet.readUInt32BE(8);
-        if (dropBasePli && ssrc === baseSsrc) {
-          dropBasePli = false;
+        if (droppedRequestsRemaining > 0 && ssrc === baseSsrc) {
+          droppedRequestsRemaining--;
           console.log('PLI_DROPPED', Math.round(performance.now()), ssrc);
           return;
         }
@@ -92,20 +95,20 @@ for (const dropFirstPli of [false, true]) test(
     assert.equal(sibling.currentLayers?.spatialLayer, 0);
     assert(siblingPackets > 0);
     const siblingBefore = siblingPackets;
-    dropBasePli = dropFirstPli;
+    droppedRequestsRemaining = drops;
     sendHigh = false;
-    await delay(300);
+    await delay(budget);
     const after = arrivals.find(packet => packet.base);
     const before = arrivals.findLast(packet => !packet.base && (!after || packet.at < after.at))!;
     console.log('FALLBACK_PROOF', JSON.stringify({before, after, siblingEgress: siblingPackets - siblingBefore,
       currentLayers: consumer.currentLayers, paused: consumer.paused}));
     assert(siblingPackets - siblingBefore > 5, 'Sibling kept forwarding the live base encoding');
-    assert(after, 'The Consumer should forward the base encoding within 300 ms');
-    assert(after.at - before.at <= 300);
+    assert(after, 'The Consumer should forward the base encoding within its fallback budget');
+    assert(after.at - before.at <= budget);
     assert.equal(consumer.currentLayers?.spatialLayer, 0);
     const sequenceAdvance = (after.sequence - before.sequence) & 0xffff;
     assert(sequenceAdvance === 1 || sequenceAdvance === 2);
-    assert(after.timestamp > before.timestamp && after.timestamp - before.timestamp <= 27_000);
+    assert(after.timestamp > before.timestamp && after.timestamp - before.timestamp <= budget * 90);
   } finally {
     clearInterval(timer);
     worker.close();
