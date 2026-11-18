@@ -163,3 +163,12 @@ def test_caption_samples_rate_separately_and_retire_with_terminal_receipt():
     assert revision['commercial_units']['caption_audio_seconds'] == '2'
     assert revision['quantity'] == '100'
     assert revision['connected_milliseconds'] == '0'
+
+
+def test_recording_meter_replays_once_as_composed_seconds():
+    item = {**sample(), 'leg_type': 'recording', 'cumulative': '2450'}
+    assert ledger.accept(item) == ledger.accept(item)
+    view = ledger.revision(dict(project=item['project'], period=item['window_end'][:7], operation_id='recording'))
+    assert view['recording_milliseconds'] == '2450'
+    assert view['commercial_units']['recording_seconds'] == '2.45'
+    assert view['quantity'] == '0'

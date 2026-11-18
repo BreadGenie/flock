@@ -61,3 +61,30 @@ def migrate():
         ) engine=InnoDB""",
     ):
         frappe.db.sql(statement)
+
+    for statement in (
+        """alter table jb_capture
+            add column if not exists video tinyint not null default 0,
+            add column if not exists transcribe tinyint not null default 1,
+            add column if not exists audio_interrupted tinyint not null default 0,
+            add column if not exists stop_reason varchar(32)""",
+        """create table if not exists jb_recording (
+            capture char(32) primary key, run char(32) not null unique,
+            allowance bigint not null, retained bigint not null default 0, source_bytes bigint not null default 0,
+            connection varchar(140), generation varchar(140), began bigint,
+            outcome varchar(16), artifact text, acknowledged bigint,
+            cleaned tinyint not null default 0, deleted tinyint not null default 0,
+            attached tinyint not null default 0, realm char(64) not null
+        ) engine=InnoDB""",
+        """alter table jb_recording add column if not exists realm char(64) not null,
+            add column if not exists source_bytes bigint not null default 0""",
+        """create table if not exists jb_recording_worker (
+            id char(32) primary key, seen bigint not null, realm char(64) not null
+        ) engine=InnoDB""",
+        """alter table jb_recording_worker add column if not exists realm char(64) not null""",
+        """create table if not exists jb_recording_usage (
+            source char(32) primary key, payload text not null, realm char(64) not null
+        ) engine=InnoDB""",
+        """alter table jb_recording_usage add column if not exists realm char(64) not null""",
+    ):
+        frappe.db.sql(statement)

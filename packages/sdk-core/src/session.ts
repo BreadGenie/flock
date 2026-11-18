@@ -35,7 +35,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'toggleCapture'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -104,6 +104,10 @@ export class MeetingSession {
   async toggleTranscription(enabled:boolean){
     if(!this.call.toggleTranscription)throw new JetbridgeError('transcription_unavailable','Transcription is unavailable');
     return this.call.toggleTranscription(enabled);
+  }
+  async toggleCapture(enabled:boolean,outputs?:import('./index.js').CaptureOutputs){
+    if(!this.call.toggleCapture)throw new JetbridgeError('capture_unavailable','Capture is unavailable');
+    return this.call.toggleCapture(enabled,outputs);
   }
   get roomData(){if(!this.call.roomData)throw new JetbridgeError("unsupported_data","Room data unavailable");return this.call.roomData;}
   private readonly call: SessionCall;

@@ -44,9 +44,9 @@ def ensure_room(project,b):
     return execute_fast(project,b.get('operation_id'),dict(kind='ensure_room',payload=b),apply)
 
 
-def emit(project,room,kind,data,event_id=None):
+def emit(project,room,kind,data,event_id=None,*,stream_key=None):
     if not frappe.db.get_value('Webhook Subscription',project,'url'): return
-    stream=digest([project,room])
+    stream=digest([project,room,stream_key] if stream_key else [project,room])
     frappe.db.sql("""insert into `tabWebhook Stream` (name,creation,modified,owner,modified_by,docstatus,idx,project,room,sequence)
       values (%s,NOW(6),NOW(6),'Administrator','Administrator',0,0,%s,%s,0)
       on duplicate key update name=name""",(stream,project,room))

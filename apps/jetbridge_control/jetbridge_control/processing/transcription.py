@@ -34,7 +34,7 @@ MODEL = {
     },
 }
 WORKER_ACTIONS = {'claim', 'heartbeat', 'source', 'checkpoint', 'finish'}
-GATEWAY_ACTIONS = {'metrics', 'start', 'touch', 'append', 'gap', 'stop', 'maintain', 'usage', 'usage-ack'}
+GATEWAY_ACTIONS = {'metrics', 'start', 'touch', 'append', 'gap', 'audio-interrupted', 'stop', 'maintain', 'usage', 'usage-ack'}
 
 
 def _row(query, values):
@@ -66,8 +66,15 @@ def _offset(value):
 
 
 def _snap(row, reason=None):
+    video_interrupted = row.video and _row('''select o.outcome from jb_recording o
+        join jb_processing_run r on r.id=o.run where o.capture=%s
+        and (o.outcome in ('partial','failed') or r.state='retry_wait' or r.attempt_count>1)''', row.id)
     return dict(capture=row.id, state='capturing' if row.ended is None else 'stopped',
-                started_ms=row.started, max_ms=CAP_MS, **({'reason': reason} if reason else {}))
+                started_ms=row.started, max_ms=CAP_MS,
+                **({'outputs': dict(video=True, transcription=bool(row.transcribe))} if row.video else {}),
+                **({'transcription_interrupted': True} if row.audio_interrupted else {}),
+                **({'video_interrupted': True} if video_interrupted else {}),
+                **({'reason': reason} if reason else {}))
 
 
 def _gap(row, start, end, reason):
@@ -87,13 +94,17 @@ def _stop(row, now, reason):
     if row.ended is not None:
         return _snap(row)
     row.ended = min(now, row.started + CAP_MS)
-    if reason in ('service_restart', 'storage_limit', 'source_interrupted', 'capture_cap'):
+    if row.transcribe and reason in ('service_restart', 'storage_limit', 'source_interrupted', 'capture_cap'):
         _gap(row, max(0, row.last_seen - row.started - SEGMENT_MS),
              max(0, row.ended - row.started), reason)
-    frappe.db.sql('update jb_capture set ended=%s where id=%s', (row.ended, row.id))
+    if row.audio_interrupted:
+        _gap(row, max(0, row.last_seen - row.started - SEGMENT_MS), row.ended - row.started, 'source_interrupted')
+    frappe.db.sql('update jb_capture set ended=%s,stop_reason=%s where id=%s', (row.ended, reason, row.id))
     frappe.db.sql("update jb_processing_run set state='complete',active_scope=null where id=%s", row.id)
     capture_run = _run(row.id)
     runs._audit(capture_run, reason, now)
+    if not row.transcribe:
+        return _snap(row, reason)
     frappe.db.sql("""insert into jb_processing_run
         (id,kind,project,session,pool,gateway,configuration,output_refs,state,owner_until,retry_at)
         values (%s,'batch_transcription',%s,%s,%s,%s,%s,%s,'queued',0,%s)""",
@@ -111,8 +122,12 @@ def _purge(row):
 
 
 def _maintain(now):
-    frappe.db.sql('delete from jb_transcription_worker where seen<=%s', now - LEASE_MS * 2)
-    frappe.db.sql('delete from jb_transcription_rate where minute<%s', now // 60_000 - 4)
+    workers = frappe.db.sql('select id from jb_transcription_worker where seen<=%s for update', now - LEASE_MS * 2)
+    for worker, in workers:
+        frappe.db.sql('delete from jb_transcription_worker where id=%s', worker)
+    rates = frappe.db.sql('select minute from jb_transcription_rate where minute<%s for update', now // 60_000 - 4)
+    for minute, in rates:
+        frappe.db.sql('delete from jb_transcription_rate where minute=%s', minute)
     overdue = frappe.db.sql("""select c.id from jb_capture c join jb_processing_run r on r.id=c.id
         where c.ended is null and r.owner_until<=%s""", now)
     for capture, in overdue:
@@ -142,10 +157,16 @@ def _limit(name, default):
 def _start(body, now):
     capture, gateway = _key(body), _key(body, 'gateway')
     project, room, session = (_text(body.get(key), 140) for key in ('project', 'room', 'session'))
+    outputs = body.get('outputs', dict(video=False, transcription=True))
+    if (not isinstance(outputs, dict) or set(outputs) != {'video', 'transcription'}
+            or any(type(value) is not bool for value in outputs.values()) or not any(outputs.values())):
+        raise ControlError('invalid_capture_request')
+    video, transcribe = outputs['video'], outputs['transcription']
     existing = _capture(capture)
     if existing:
         run = _run(capture)
-        if (run.project, run.session, run.gateway, existing.room) != (project, session, gateway, room):
+        if (run.project, run.session, run.gateway, existing.room, bool(existing.video), bool(existing.transcribe)) != (
+                project, session, gateway, room, video, transcribe):
             raise ControlError('capture_conflict')
         return _snap(existing)
     sessions.require_active(project, room, session)
@@ -156,13 +177,13 @@ def _start(body, now):
         raise ControlError('capture_busy')
     totals = frappe.db.sql("""select project,sum(ended is null) active,
         sum(if(ended is null,allowance,bytes)) reserved
-        from jb_capture where ended is null or bytes>0 group by project""", as_dict=True)
+        from jb_capture where transcribe=1 and (ended is null or bytes>0) group by project""", as_dict=True)
     allowance = _limit('CAPTURE_BYTES', 128 * 1024**2)
     total = sum(r.reserved for r in totals)
     own = next((r for r in totals if r.project == project), None)
-    if own and own.active >= _limit('PROJECT_ACTIVE', 2):
+    if transcribe and own and own.active >= _limit('PROJECT_ACTIVE', 2):
         raise ControlError('capture_capacity')
-    if ((own and own.reserved + allowance > _limit('PROJECT_BYTES', 512 * 1024**2))
+    if transcribe and ((own and own.reserved + allowance > _limit('PROJECT_BYTES', 512 * 1024**2))
             or total + allowance > _limit('STORAGE_BYTES', 1024**3)
             or shutil.disk_usage(os.environ.get('JETBRIDGE_DATA_DIR', '.')).free - total - allowance
             < _limit('MIN_FREE_BYTES', 9 * 1024**3)):
@@ -171,19 +192,28 @@ def _start(body, now):
     names = frappe._dict(names='[]')
     _hint_names(names, body.get('names', []))
     job = uuid4().hex
-    frappe.db.sql("""insert into jb_capture (id,job,project,room,started,title,names,gaps,allowance,last_seen)
-        values (%s,%s,%s,%s,%s,%s,%s,'[]',%s,%s)""",
-        (capture, job, project, room, now, title, names.names, allowance, now))
+    frappe.db.sql("""insert into jb_capture (id,job,project,room,started,title,names,gaps,allowance,last_seen,video,transcribe)
+        values (%s,%s,%s,%s,%s,%s,%s,'[]',%s,%s,%s,%s)""",
+        (capture, job, project, room, now, title, names.names, allowance if transcribe else 0, now, video, transcribe))
     frappe.db.sql("""insert into jb_processing_run
         (id,kind,project,session,pool,gateway,configuration,output_refs,state,active_scope,owner_until)
         values (%s,'source_capture',%s,%s,%s,%s,%s,%s,'capturing',%s,%s)""",
         (capture, project, session, POOL, gateway, json.dumps(MODEL),
-         json.dumps(dict(transcription=True)), scope, now + runs.OWNER_MS))
-    runs._audit(_run(capture), 'capture_started', now)
-    return _snap(_capture(capture))
+         json.dumps(outputs), scope, now + runs.OWNER_MS))
+    run = _run(capture)
+    row = _capture(capture)
+    if video:
+        from jetbridge_control.processing import recording
+        recording.admit(row, run, body, now)
+    runs._audit(run, 'capture_started', now)
+    return _snap(row)
 
 
 def _append(row, body, now):
+    if not row.transcribe:
+        raise ControlError('capture_output_disabled')
+    if row.audio_interrupted:
+        return _snap(row)
     source, start = _key(body, 'source'), _offset(body.get('start_ms'))
     encoded = runs._value(body, 'pcm', r'[0-9a-f]{4,1440000}')
     pcm = bytes.fromhex(encoded)
@@ -202,6 +232,11 @@ def _append(row, body, now):
     free = shutil.disk_usage(os.environ.get('JETBRIDGE_DATA_DIR', '.')).free
     if (row.bytes + len(pcm) > row.allowance or count >= MAX_SEGMENTS
             or free - len(pcm) < _limit('MIN_FREE_BYTES', 9 * 1024**3)):
+        if row.video:
+            _gap(row, start, max(start, min(now - row.started, CAP_MS)), 'storage_limit')
+            row.audio_interrupted = 1
+            frappe.db.sql('update jb_capture set audio_interrupted=1 where id=%s', row.id)
+            return _snap(row)
         return _stop(row, now, 'storage_limit')
     speaker = _text(body.get('speaker_id'), 256)
     name = _text(body.get('speaker_name'), 200)
@@ -244,12 +279,22 @@ def _gateway(action, body, now):
         return _stop(row, now, reason)
     if action == 'append':
         return _append(row, body, now)
+    if action == 'audio-interrupted':
+        if not row.video or not row.transcribe:
+            raise ControlError('capture_output_disabled')
+        row.audio_interrupted = 1
+        frappe.db.sql('update jb_capture set audio_interrupted=1 where id=%s', row.id)
     if action == 'gap':
+        if not row.transcribe:
+            raise ControlError('capture_output_disabled')
         _gap(row, _offset(body.get('start_ms')), _offset(body.get('end_ms')), 'source_interrupted')
     if action == 'touch':
         state = frappe.db.get_value('Session', run.session, ['status', 'e2ee_required'], as_dict=True)
         if not state or state.status != 'active' or state.e2ee_required:
             return _stop(row, now, 'session_ended')
+        if row.audio_interrupted:
+            frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
+            return _snap(row)
         _hint_names(row, body.get('names', []))
         frappe.db.sql('update jb_capture set names=%s,last_seen=%s where id=%s', (row.names, now, row.id))
         frappe.db.sql('update jb_processing_run set owner_until=%s where id=%s', (now + runs.OWNER_MS, row.id))
@@ -407,13 +452,23 @@ def dispatch(action, body):
         raise ControlError('invalid_processing_request')
     if action in WORKER_ACTIONS and body.get('pool') != POOL:
         raise ControlError('invalid_processor_credentials')
-    # A short transaction owns the pool lock. Decode and inference run outside it.
+    # Recording admission takes its pool lock before touching shared capture
+    # rows. Recorder RPCs take the same order when checking a live capture.
+    outputs = body.get('outputs')
+    if action == 'start' and isinstance(outputs, dict) and outputs.get('video') is True:
+        from jetbridge_control.processing import recording
+        runs._pool({'pool': recording.POOL}, create=True)
     runs._pool({'pool': POOL}, create=True)
     now = runs.milliseconds()
     if action in ('claim', 'start', 'maintain', 'touch'):
         _maintain(now)
     if action == 'start':
-        return _start(body, now)
+        frappe.db.savepoint('capture_admission')
+        try:
+            return _start(body, now)
+        except ControlError:
+            frappe.db.rollback(save_point='capture_admission')
+            raise
     if action in ('claim', 'heartbeat') and 'worker' in body:
         worker = _key(body, 'worker')
         frappe.db.sql('insert into jb_transcription_worker values (%s,%s) on duplicate key update seen=values(seen)',

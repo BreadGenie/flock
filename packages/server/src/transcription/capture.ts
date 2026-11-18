@@ -1,7 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import {AuthError} from '../auth.js';
 
+export type CaptureOutputs={video:boolean;transcription:boolean};
 export type CaptureState={
+ outputs?:CaptureOutputs;
+ transcription_interrupted?:boolean;
+ video_interrupted?:boolean;
  capture:string;
  state:'capturing'|'stopped';
  started_ms:number;
@@ -18,6 +22,7 @@ type Track={
 type Options={
  call:(action:string,body:Record<string,unknown>)=>Promise<CaptureState>;
  changed:(state:CaptureState)=>void;
+ videoReady?:(run:string)=>Promise<boolean>;
  names:()=>string[];
  sources:()=>Iterable<Track>;
 };
@@ -35,6 +40,7 @@ type OpenTrack={
 };
 type Active={
  id:string;
+ outputs?:CaptureOutputs;
  state?:CaptureState;
  started:number;
  tracks:Map<string,OpenTrack>;
@@ -54,19 +60,27 @@ export class TranscriptionCapture {
 
  constructor(private options:Options){}
 
- async toggle(enabled:boolean,actor:{role?:string;encrypted?:boolean;title:string;authorized?:()=>boolean}){
+ async toggle(enabled:boolean,actor:{role?:string;encrypted?:boolean;title:string;authorized?:()=>boolean;recording?:Record<string,unknown>},outputs?:CaptureOutputs){
   if(!['host','cohost'].includes(actor.role??'')||actor.authorized?.()===false)
-   throw new AuthError('action_denied','Only hosts and cohosts can control transcription');
+   throw new AuthError('action_denied','Only hosts and cohosts can control capture');
   if(!enabled){
    await this.stop('host_stop');
    return this.state;
   }
   if(actor.encrypted)throw new AuthError('capture_encrypted','Transcription is unavailable in encrypted sessions');
   if(this.active)throw new AuthError('capture_busy','Transcription capture is already active');
-  const run:Active={id:randomUUID().replaceAll('-',''),started:performance.now(),tracks:new Map(),flushes:new Set(),touching:false};
+  if(outputs!==undefined&&(!outputs||typeof outputs.video!=='boolean'||typeof outputs.transcription!=='boolean'||!(outputs.video||outputs.transcription)))
+   throw new AuthError('invalid_capture_request','Select at least one capture output');
+  const run:Active={id:randomUUID().replaceAll('-',''),outputs,started:performance.now(),tracks:new Map(),flushes:new Set(),touching:false};
   this.active=run;
   try{
-   run.state=await this.call(run,'start',{title:actor.title,names:this.options.names()});
+   const body={title:actor.title,names:outputs?.transcription===false?[]:this.options.names(),
+    ...(outputs&&{outputs}),...(outputs?.video&&actor.recording)};
+   try{run.state=await this.call(run,'start',body);}
+   catch(error){
+    if(!(error instanceof AuthError)||error.code!=='control_unavailable')throw error;
+    run.state=await this.call(run,'start',body);
+   }
   }catch(error){
    if(this.active===run)this.active=undefined;
    // A lost response can still have committed admission. The ownership lease
@@ -74,10 +88,26 @@ export class TranscriptionCapture {
    void this.call(run,'stop',{reason:'source_interrupted'}).catch(()=>{});
    throw error;
   }
+  if(outputs)run.state={...run.state,outputs};
   if(this.active!==run||run.closing||actor.authorized?.()===false){
    if(this.active!==run||run.closing)await this.call(run,'stop',{reason:'source_interrupted'}).catch(()=>{});
    else await this.stop('source_interrupted');
    throw new AuthError('authority_expired','Capture start authority expired');
+  }
+  if(outputs?.video&&this.options.videoReady){
+   try{
+    const until=performance.now()+7000;
+    while(!await this.options.videoReady(run.id)){
+     if(performance.now()>=until||this.active!==run||run.closing||actor.authorized?.()===false)
+      throw new AuthError('recording_unavailable','Recording renderer did not become ready');
+     await new Promise(resolve=>setTimeout(resolve,125));
+    }
+    if(this.active!==run||run.closing||actor.authorized?.()===false)
+     throw new AuthError('authority_expired','Capture start authority expired');
+   }catch(error){
+    await this.stop('source_interrupted');
+    throw error;
+   }
   }
   run.started=performance.now()-Math.max(0,Date.now()-run.state.started_ms);
   this.publish(run.state);
@@ -85,6 +115,11 @@ export class TranscriptionCapture {
   run.cap=setTimeout(()=>void this.stop('capture_cap'),Math.max(0,run.state.max_ms-(Date.now()-run.state.started_ms))).unref();
   this.reconcile();
   return this.state;
+ }
+
+ acceptsRecorder(id:string){
+  const run=this.active;
+  return !!run&&run.id===id&&run.outputs?.video===true&&!run.closing;
  }
 
  stop(reason:'host_stop'|'last_leave'|'session_ended'|'capture_cap'|'source_interrupted'){
@@ -98,7 +133,7 @@ export class TranscriptionCapture {
    await Promise.allSettled(run.flushes);
    try{
     const state=await this.call(run,'stop',{reason});
-    if(this.active===run&&run.state)this.publish(state);
+    if(this.active===run&&run.state)this.publish({...state,...(run.outputs&&{outputs:run.outputs})});
    }catch{
     if(this.active===run&&run.state)this.publish({...run.state,state:'stopped',reason:'source_interrupted'});
    }finally{
@@ -110,7 +145,7 @@ export class TranscriptionCapture {
 
  reconcile(){
   const run=this.active;
-  if(!run?.state||run.closing)return;
+  if(!run?.state||run.closing||run.outputs?.transcription===false||run.state.transcription_interrupted)return;
   const ready=new Set<string>();
   for(const source of this.options.sources()){
    const speaker=source.speaker();
@@ -152,7 +187,12 @@ export class TranscriptionCapture {
   this.reconcile();
   if(run.touching||run.closing)return;
   run.touching=true;
-  void this.call(run,'touch',{names:this.options.names()}).then(state=>{
+  void this.call(run,'touch',{names:run.outputs?.transcription===false?[]:this.options.names()}).then(state=>{
+   if(this.active===run&&!run.closing&&state.video_interrupted&&!run.state?.video_interrupted){
+    run.state={...state,...(run.outputs&&{outputs:run.outputs})};
+    this.publish(run.state);
+    if(run.outputs?.transcription===false)void this.stop('source_interrupted');
+   }
    if(this.active===run&&state.state==='stopped'&&!run.closing){
     this.publish(state);
     void this.stop('session_ended');
@@ -166,7 +206,7 @@ export class TranscriptionCapture {
 
  private publish(state:CaptureState){
   if(this.state?.capture===state.capture&&this.state.state===state.state&&
-     (this.state.reason===state.reason||!state.reason))return;
+     (this.state.reason===state.reason||!state.reason)&&this.state.transcription_interrupted===state.transcription_interrupted&&this.state.video_interrupted===state.video_interrupted)return;
   this.state=state;
   this.options.changed(state);
  }
@@ -187,10 +227,20 @@ export class TranscriptionCapture {
  private enqueue(run:Active,track:OpenTrack,work:()=>Promise<unknown>){
   track.pending++;
   const task=track.tail=track.tail.then(work).then(()=>{},()=>{
-   queueMicrotask(()=>void this.stop('source_interrupted'));
+   if(run.outputs?.video)this.interruptAudio(run);
+   else queueMicrotask(()=>void this.stop('source_interrupted'));
   }).finally(()=>{track.pending--;});
   run.flushes.add(task);
   void task.then(()=>run.flushes.delete(task));
+ }
+
+ private interruptAudio(run:Active){
+  if(!run.state||run.state.transcription_interrupted||run.closing)return;
+  run.state={...run.state,transcription_interrupted:true};
+  for(const track of run.tracks.values())track.abort.abort();
+  run.tracks.clear();
+  this.publish(run.state);
+  void this.call(run,'audio-interrupted',{start_ms:this.offset(run)}).catch(()=>{});
  }
 
  private gap(run:Active,start:number,end:number){
@@ -220,6 +270,7 @@ export class TranscriptionCapture {
    let state:CaptureState;
    try{state=await this.call(run,'append',payload);}
    catch{state=await this.call(run,'append',payload);}
+   if(state.transcription_interrupted)this.interruptAudio(run);
    if(state.state==='stopped'&&this.active===run&&!run.closing){
     this.publish(state);
     queueMicrotask(()=>void this.stop('source_interrupted'));

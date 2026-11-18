@@ -96,11 +96,15 @@ def _refresh(row, now):
         _cancel(row, 'gateway_expired', now)
     elif row.state == 'running' and _attempt(row).lease_until <= now:
         _end_attempt(row, 'lost', now)
-        row.state = 'retry_wait'
-        row.retry_at = now + min(2000, 300 * 2 ** min(row.attempt_count - 1, 3))
-        frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
-                      (row.retry_at, row.id))
-        _audit(row, 'retry_scheduled', now)
+        _schedule_retry(row, now)
+
+
+def _schedule_retry(row, now):
+    row.state = 'retry_wait'
+    row.retry_at = now + min(2000, 300 * 2 ** min(row.attempt_count - 1, 3))
+    frappe.db.sql("update jb_processing_run set state='retry_wait',retry_at=%s where id=%s",
+                  (row.retry_at, row.id))
+    _audit(row, 'retry_scheduled', now)
 
 
 def _live(pool):
@@ -181,18 +185,22 @@ def claim(body):
         _refresh(row, now)
         if row.state not in ('queued', 'retry_wait') or row.retry_at > now:
             continue
-        credential = secrets.token_hex(32)
-        row.attempt, row.state = uuid4().hex, 'running'
-        ordinal = row.attempt_count + 1
-        frappe.db.sql("""insert into jb_processing_attempt
-            (id,run,ordinal,state,credential_hash,lease_until) values (%s,%s,%s,'running',%s,%s)""",
-            (row.attempt, row.id, ordinal, _hash(credential), now + LEASE_MS))
-        frappe.db.sql("update jb_processing_run set state='running',attempt=%s,attempt_count=%s where id=%s",
-                      (row.attempt, ordinal, row.id))
-        _audit(row, 'claimed', now)
-        return dict(**_view(row, now), pool=pool, credential=credential, kind=row.kind,
-                    url=json.loads(row.configuration)['gateway_url'])
+        return _claim_attempt(row, now)
     return None
+
+
+def _claim_attempt(row, now):
+    credential = secrets.token_hex(32)
+    row.attempt, row.state = uuid4().hex, 'running'
+    row.attempt_count += 1
+    frappe.db.sql("""insert into jb_processing_attempt
+        (id,run,ordinal,state,credential_hash,lease_until) values (%s,%s,%s,'running',%s,%s)""",
+        (row.attempt, row.id, row.attempt_count, _hash(credential), now + LEASE_MS))
+    frappe.db.sql("update jb_processing_run set state='running',attempt=%s,attempt_count=%s where id=%s",
+                  (row.attempt, row.attempt_count, row.id))
+    _audit(row, 'claimed', now)
+    return dict(**_view(row, now), pool=row.pool, credential=credential, kind=row.kind,
+                url=json.loads(row.configuration)['gateway_url'])
 
 
 def _hash(value):
@@ -222,17 +230,18 @@ def cancel(body):
     return _view(row, now)
 
 
-def _authorize(row, body, now):
+def _authorize(row, body, now, *, detached=False):
     credential = _value(body, 'credential', r'[a-f0-9]{64}')
     if (not row or row.state != 'running' or row.attempt != body.get('attempt')
-            or row.owner_until <= now):
+            or (not detached and row.owner_until <= now)):
         raise ControlError('processing_fenced')
     attempt = _attempt(row)
     if attempt.lease_until <= now or not hmac.compare_digest(attempt.credential_hash, _hash(credential)):
         raise ControlError('processing_fenced')
-    state = frappe.db.get_value('Session', row.session, ['status', 'e2ee_required'], as_dict=True)
-    if not state or state.status != 'active' or state.e2ee_required:
-        raise ControlError('processing_fenced')
+    if not detached:
+        state = frappe.db.get_value('Session', row.session, ['status', 'e2ee_required'], as_dict=True)
+        if not state or state.status != 'active' or state.e2ee_required:
+            raise ControlError('processing_fenced')
 
 
 def verify(body):
@@ -246,11 +255,16 @@ def heartbeat(body):
     row = _run(body, _pool(body))
     now = milliseconds()
     _authorize(row, body, now)
+    return _renew(row, now)
+
+
+def _renew(row, now):
     frappe.db.sql('update jb_processing_attempt set lease_until=%s where id=%s', (now + LEASE_MS, row.attempt))
     return _view(row, now)
 
 
 def dispatch(action, body):
-    if action not in WORKER_ACTIONS | GATEWAY_ACTIONS or not isinstance(body, dict):
+    if (action not in WORKER_ACTIONS | GATEWAY_ACTIONS or not isinstance(body, dict)
+            or body.get('pool') == 'recording'):
         raise ControlError('invalid_processing_request')
     return globals()[action](body)

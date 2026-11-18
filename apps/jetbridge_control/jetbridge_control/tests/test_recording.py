@@ -1,0 +1,103 @@
+from uuid import uuid4
+
+import pytest
+
+from jetbridge_control.authority.operations import ControlError
+from jetbridge_control.processing import runs, transcription as capture
+from jetbridge_control.tests.test_processing_runs import session
+
+
+def test_video_admission_and_fixed_outputs(session, monkeypatch, tmp_path):
+    from jetbridge_control.processing import recording
+
+    monkeypatch.setenv('JETBRIDGE_DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(runs, 'milliseconds', lambda: 100_000)
+    video = dict(video=True, transcription=False)
+    body = {**session, 'outputs': video, 'recording_url': 'ws://127.0.0.1:8300/signal'}
+    with pytest.raises(ControlError, match='invalid_capture_request'):
+        capture.dispatch('start', {**body, 'outputs': dict(video=False, transcription=False)})
+    with pytest.raises(ControlError, match='recording_capacity'):
+        capture.dispatch('start', body)
+    worker = dict(pool='recording', worker=uuid4().hex)
+    assert recording.dispatch('claim', worker) is None
+    monkeypatch.setenv('JETBRIDGE_RECORDING_STORAGE_BYTES', '1')
+    with pytest.raises(ControlError, match='recording_storage_limit'):
+        capture.dispatch('start', body)
+    monkeypatch.delenv('JETBRIDGE_RECORDING_STORAGE_BYTES')
+    assert capture.dispatch('start', body)['outputs'] == video
+    with pytest.raises(ControlError, match='capture_conflict'):
+        capture.dispatch('start', {**body, 'outputs': dict(video=True, transcription=True)})
+    with pytest.raises(ControlError, match='capture_output_disabled'):
+        capture.dispatch('append', body)
+    assert recording.dispatch('claim', worker)['capture'] == body['run']
+    capture.dispatch('stop', body)
+    assert capture.dispatch('claim', {'pool': capture.POOL}) is None
+
+
+def test_restart_fences_receiver_and_preserves_independent_delivery(session, monkeypatch, tmp_path):
+    from jetbridge_control.processing import recording
+
+    monkeypatch.setenv('JETBRIDGE_DATA_DIR', str(tmp_path))
+    now = 200_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    worker = dict(pool='recording', worker=uuid4().hex)
+    recording.dispatch('claim', worker)
+    body = {**session, 'outputs': dict(video=True, transcription=True), 'recording_url': 'ws://127.0.0.1:8300/signal'}
+    capture.dispatch('start', body)
+    attempt = recording.dispatch('claim', worker)
+    grant = {**attempt, 'gateway': session['gateway']}
+    with pytest.raises(ControlError, match='not_found'):
+        recording.dispatch('attach', {**grant, 'gateway': uuid4().hex})
+    scoped = recording.dispatch('attach', {**grant, 'room': 'some-other-room'})
+    assert [scoped[k] for k in ('project', 'room', 'session', 'capture')] == [
+        session['project'], session['room'], session['session'], body['run'],
+    ]
+    with pytest.raises(ControlError, match='processing_fenced'):
+        recording.dispatch('attach', grant)
+    recording.dispatch('ready', attempt)
+    capture.dispatch('append', {**body, 'source': uuid4().hex, 'start_ms': 0,
+                                'speaker_id': 'ada', 'speaker_name': 'Ada', 'pcm': '0100' * 2400})
+    now += runs.LEASE_MS + 1
+    assert recording.dispatch('claim', worker) is None
+    with pytest.raises(ControlError, match='processing_fenced'):
+        recording.dispatch('finish', attempt)
+    now += 301
+    replacement = recording.dispatch('claim', worker)
+    assert replacement['run'] == attempt['run']
+    assert replacement['attempt'] != attempt['attempt']
+    assert replacement['live'] and not replacement['collect']
+    assert capture.dispatch('touch', body)['video_interrupted']
+
+    directory = tmp_path / 'recordings' / body['run']
+    directory.mkdir(parents=True)
+    source = directory / 'source.webm'
+    source.write_bytes(b'committed source')
+    artifact_path = directory / (replacement['attempt'] + '.mp4')
+    artifact_path.write_bytes(b'worker-validated artifact')
+    finish = {**replacement, 'duration_ms': 2100, 'gaps': [{'start_ms': 2100, 'end_ms': 3301}]}
+    assert recording.dispatch('finish', finish) == {'state': 'partial'}
+    assert recording.dispatch('finish', finish) == {'state': 'partial'}
+
+    scope = {'capture': body['run']}
+    with pytest.raises(ControlError, match='not_found'):
+        capture.application('artifact', session['project'], scope)
+    with pytest.raises(ControlError, match='not_found'):
+        recording.application('artifact', uuid4().hex, scope)
+    with pytest.raises(ControlError, match='not_found'):
+        recording.application('delete', session['project'], scope)
+    recording.dispatch('maintain', {})
+    assert source.exists()
+    assert recording.application('artifact', session['project'], scope)['duration_ms'] == 2100
+    recording.application('ack', session['project'], scope)
+    recording.dispatch('maintain', {})
+    assert not source.exists() and artifact_path.exists()
+
+    capture.dispatch('stop', body)
+    job = capture.dispatch('claim', {'pool': capture.POOL})
+    segment = job['work']['sources'][0]
+    capture.dispatch('checkpoint', {**job, 'source': segment['source_id'], 'text': 'Good morning.'})
+    assert capture.dispatch('finish', job)['state'] == 'complete'
+    recording.application('delete', session['project'], scope)
+    recording.dispatch('maintain', {})
+    assert not artifact_path.exists()
+    assert 'Good morning.' in capture.application('artifact', session['project'], scope)['text']

@@ -6,7 +6,7 @@ from time import perf_counter
 from pathlib import Path
 import frappe
 from jetbridge_control.authority import grants, enforcement, sessions
-from jetbridge_control.processing import runs, transcription
+from jetbridge_control.processing import recording, runs, transcription
 from jetbridge_control.authority.operations import ControlError, digest
 
 def application(environ, start_response):
@@ -17,10 +17,12 @@ def application(environ, start_response):
         path=environ.get('PATH_INFO','')
         processing_action = path.removeprefix('/internal/v1/processing-') if path.startswith('/internal/v1/processing-') else None
         capture_action = path.removeprefix('/internal/v1/transcription-') if path.startswith('/internal/v1/transcription-') else None
+        recording_action = path.removeprefix('/internal/v1/recording-') if path.startswith('/internal/v1/recording-') else None
         source_id = None
         if capture_action and capture_action.startswith('source/'):
             capture_action, source_id = capture_action.split('/', 1)
-        authenticated_worker = processing_action in runs.WORKER_ACTIONS or capture_action in transcription.WORKER_ACTIONS
+        authenticated_worker = (processing_action in runs.WORKER_ACTIONS or capture_action in transcription.WORKER_ACTIONS
+                                or recording_action in recording.WORKER_ACTIONS)
         operator=None
         if path=='/operator/v1/usage-quarantine':
             from jetbridge_control.metering.quarantine import authenticate
@@ -59,6 +61,10 @@ def application(environ, start_response):
         if path == '/operator/v1/usage-quarantine':
             from jetbridge_control.metering.quarantine import quarantine
             result=quarantine(b,operator)
+        elif recording_action in recording.APPLICATION_ACTIONS:
+            result = recording.application(recording_action, grants.backend(b.get('backend_authorization')), b['request'])
+        elif recording_action is not None:
+            result = recording.dispatch(recording_action, b)
         elif capture_action in ('artifact', 'ack'):
             result = transcription.application(capture_action, grants.backend(b.get('backend_authorization')), b['request'])
         elif capture_action is not None:
@@ -128,12 +134,17 @@ def application(environ, start_response):
             frappe.db.rollback()
         status = '404 Not Found' if e.code == 'not_found' else '403 Forbidden'
         result = dict(code=e.code, message=str(e))
-    except Exception:
+    except Exception as error:
         if getattr(frappe.local, 'db', None):
             frappe.db.rollback()
         import traceback
-        if capture_action is None:
+        if capture_action is None and recording_action is None:
             traceback.print_exc()
+        elif recording_action is not None or capture_action in ('start', 'touch', 'stop'):
+            # Processing requests can contain media and credentials. Log exception
+            # locations without the request, exception text, or local variables.
+            frame = traceback.extract_tb(error.__traceback__)[-1]
+            print(f'Processing error {type(error).__name__} in {Path(frame.filename).name}:{frame.lineno}', flush=True)
         status, result = '500 Internal Server Error', dict(code='control_unavailable')
     finally:
         lock_ms = getattr(frappe.local, 'project_lock_ms', 0.0)
