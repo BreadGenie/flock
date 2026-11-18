@@ -85,7 +85,7 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worke
             if worker:
                 with worker.open("rb") as binary:
                     digest = file_digest(binary, "sha256").hexdigest()
-                (dev / "native-worker.sha256").write_text(digest + "\n")
+                (dev / "native-worker.sha256").write_text(f"{digest}  mediasoup-worker\n")
                 log.write(f"NATIVE_WORKER_SHA256 {digest}\n")
             else:
                 dev_files.append("native-worker.sha256")
