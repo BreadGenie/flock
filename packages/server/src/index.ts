@@ -34,6 +34,7 @@ import {
 import { turnCredentials } from "./turn.js";
 import { bootMs, deadlines, streamDeadlines, deadlineBatch, verifyNative } from "./authority/native.js";
 import { metering } from "./metering/gateway.js";
+import { openStallTrace } from "./stall-trace.js";
 type Transport = mediasoup.types.WebRtcTransport;
 type Peer = {
   shard:ExecutionShard;
@@ -126,6 +127,7 @@ export async function start(
     }
   }});
   }catch(error){await processing?.close();await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  const stallTrace = openStallTrace();
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const notifyLobby=(project:unknown,id:unknown)=>{
     const current=rooms.get(roomKey(String(project),String(id)));
@@ -1115,6 +1117,7 @@ export async function start(
                     rtpParameters: b.rtpParameters,
                     appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
                   });
+                  if (stallTrace) await stallTrace.watch(p, peer.shard.worker.pid);
                   meter.mediaActive(peer.grant.connection);
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
@@ -1189,6 +1192,7 @@ export async function start(
                     if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities}))throw new AuthError('scope_mismatch','Incompatible receiver');
                     c=await t.transport.consume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
                     c.observer.once('close',pipe.release);
+                    if (stallTrace) await stallTrace.watch(c, peer.shard.worker.pid);
                     await streamDeadlines(t.transport,c.id,source.authority,source.shard.lease,peer.shard.lease);
                   }catch(error){c?.close();pipe.release();throw error;}
                   try{
@@ -1329,7 +1333,10 @@ export async function start(
       resolve,
     );
   });
-  }catch(error){await processing?.close();await stopWebhooks();clearInterval(delivery);clearInterval(transcriptionTimer);await transcriptionMaintenance;wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
+  }catch(error){await processing?.close();await stopWebhooks();clearInterval(delivery);clearInterval(transcriptionTimer);await transcriptionMaintenance;wss.close();await pool.close();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));
+    if (stallTrace) await stallTrace.close().catch(() => console.error("Stall trace write failed"));
+    throw error;
+  }
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
@@ -1356,6 +1363,7 @@ export async function start(
       await pool.close();
       for(const room of rooms.values())for(const shard of room.shards)await store.call("retire",{project:room.project,session:room.session,generation:shard.generation}).catch(()=>{});
       await new Promise<void>((r) => server.close(() => r()));
+      if (stallTrace) await stallTrace.close().catch(() => console.error("Stall trace write failed"));
 
     })();},
   };
