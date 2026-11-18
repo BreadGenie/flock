@@ -318,7 +318,7 @@ def main():
     parser.add_argument("b")
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--browser", choices=["chromium", "firefox"], default="chromium")
-    parser.add_argument("--case", choices=TESTS, action="append")
+    parser.add_argument("--case", choices=[case for case in TESTS if case != "control"], action="append")
     parser.add_argument("--mode", choices=["fair", "historical"], default="fair",
                         help="historical runs A on the existing live stack, then B on scratch")
     parser.add_argument("--worker-a", type=Path)
@@ -349,8 +349,8 @@ def main():
     cases = args.case or ["scheduled", "reduction"]
     if args.paired_control and (args.mode != "fair" or revisions[0] != revisions[1] or args.case):
         parser.error("--paired-control requires the same revision on both sides, fair mode, and no --case")
-    if (args.stall_trace or args.split_cpus or "control" in cases) and not args.paired_control:
-        parser.error("Use --paired-control for stall diagnostics and the control case")
+    if (args.stall_trace or args.split_cpus) and not args.paired_control:
+        parser.error("--stall-trace and --split-cpus require --paired-control")
     cpus = sorted(os.sched_getaffinity(0)) if args.split_cpus else []
     if args.split_cpus and len(cpus) < 2:
         parser.error("--split-cpus requires two or more allowed CPUs")

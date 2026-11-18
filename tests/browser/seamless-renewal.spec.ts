@@ -8,13 +8,17 @@ const collectIntervals = process.env.SEAMLESS_GAP_INTERVALS === '1';
 const controlDuration = Number(process.env.SEAMLESS_CONTROL_MS);
 const traceEnabled = process.env.SEAMLESS_TRACE === '1';
 
-// Observe video presentation and audio RTP progress within each browser page.
-// Track replacement never resets a monitored publication baseline.
-for (const mode of ['scheduled', 'reduction', ...(process.env.SEAMLESS_CONTROL_MS ? ['control'] : [])]) test({
+const titles = {
   scheduled: 'scheduled renewal preserves camera mic and screen across three renewals',
   reduction: 'permission reduction stops denied video immediately and preserves allowed media',
   control: 'no-renewal control preserves camera mic and screen',
-}[mode]!, async ({browser}) => {
+};
+const modes: (keyof typeof titles)[] = ['scheduled', 'reduction'];
+if (process.env.SEAMLESS_CONTROL_MS) modes.push('control');
+
+// Observe video presentation and audio RTP progress within each browser page.
+// Track replacement never resets a monitored publication baseline.
+for (const mode of modes) test(titles[mode], async ({browser}) => {
   const reduced = mode === 'reduction';
   const control = mode === 'control';
   if (control && !(controlDuration > 0 && controlDuration <= 65000)) throw new Error('Invalid control duration');
