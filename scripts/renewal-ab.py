@@ -50,7 +50,7 @@ def host_load(log, label):
         raise RuntimeError("Less than 9 GiB disk free")
 
 
-def prepare(path, sha, logdir, stack, *, observe_turn_log):
+def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests):
     with (logdir / f"build-{sha[:12]}.log").open("x") as log:
         args = ["git", "worktree", "add", "--detach", "--no-checkout", str(path), sha]
         header(log, sha, args)
@@ -58,8 +58,10 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log):
         try:
             command(args, log=log).check_returncode()
             stack.callback(remove_worktree, path)
-            command(["git", "sparse-checkout", "set", "packages", "examples/two-person",
-                     "scripts", "workers/recording"], cwd=path, log=log).check_returncode()
+            paths = ["packages", "examples/two-person", "scripts", "workers/recording"]
+            if revision_tests:
+                paths.append("tests/browser")
+            command(["git", "sparse-checkout", "set", *paths], cwd=path, log=log).check_returncode()
             command(["git", "checkout", "--detach", sha], cwd=path, log=log).check_returncode()
 
             modules = path / "node_modules"
@@ -78,7 +80,7 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log):
                 dev_files.append("turn.log")
             for name in dev_files:
                 (dev / name).symlink_to(ROOT / ".dev" / name)
-            for name in ("fleet-secret", "turn-secret"):
+            for name in ("fleet-secret", "turn-secret", "backend-alpha.json"):
                 (dev / "data" / name).symlink_to(DATA / name)
 
             for argv, cwd in [
@@ -211,7 +213,7 @@ def host_heartbeat(log):
             log.write(f"HOST_HEARTBEAT_GAP {start / 1e6:.3f} {end / 1e6:.3f}\n")
 
 
-def run(sha, case, label, env, logdir):
+def run(sha, case, label, env, logdir, *, test_root=ROOT):
     args = ["node_modules/.bin/playwright", "test", "-c", "scripts/renewal-ab.config.ts",
             "-g", TESTS[case], "--output", str(Path(env["TMPDIR"]) / "test-results")]
     public_env = [f"{name}={env[name]}" for name in (
@@ -226,7 +228,7 @@ def run(sha, case, label, env, logdir):
         try:
             heartbeat = host_heartbeat(log) if env.get("SEAMLESS_TRACE") == "1" else nullcontext()
             with heartbeat:
-                code = command(args, env=env, log=log).returncode
+                code = command(args, cwd=test_root, env=env, log=log).returncode
         finally:
             log.write(f"EXIT: {code}\n")
             host_load(log, "after")
@@ -242,12 +244,16 @@ def main():
     parser.add_argument("--case", choices=TESTS, action="append")
     parser.add_argument("--mode", choices=["fair", "historical"], default="fair",
                         help="historical runs A on the existing live stack, then B on scratch")
+    parser.add_argument("--revision-tests", action="store_true",
+                        help="use each revision's observer and test config when qualifying a test fix")
     parser.add_argument("--label", required=True)
     args = parser.parse_args()
     if args.runs < 1 or not args.label.replace("-", "").isalnum():
         parser.error("Use positive repeats and an alphanumeric or hyphenated label")
     revisions = [git("rev-parse", "--verify", rev+"^{commit}") for rev in (args.a, args.b)]
     if args.mode == "historical":
+        if args.revision_tests:
+            parser.error("--revision-tests requires the fair mode")
         app_diff = command(["git", "diff", "--quiet", revisions[0], "--",
                             "packages", "apps", "examples/two-person", "workers"])
         if app_diff.returncode:
@@ -290,7 +296,8 @@ def main():
             scratch = Path(tempfile.mkdtemp(prefix="renewal-ab-", dir=ROOT / ".dev"))
             stack.callback(remove_scratch_dir, scratch)
             trees[sha] = scratch / "checkout"
-            prepare(trees[sha], sha, logdir, stack, observe_turn_log=args.mode == "fair")
+            prepare(trees[sha], sha, logdir, stack,
+                    observe_turn_log=args.mode == "fair", revision_tests=args.revision_tests)
 
         if args.mode == "historical":
             for i in range(1, args.runs + 1):
@@ -301,12 +308,13 @@ def main():
                     for case in cases:
                         run(revisions[1], case, f"{i:02d}-{case}-B", fixture_env, logdir)
         else:
-            for i in range(1, args.runs + 1):
-                for case in cases:
+            for case in cases:
+                for i in range(1, args.runs + 1):
                     for side, sha in zip("AB", revisions):
                         label = f"{i:02d}-{case}-{side}"
                         with scratch_gateway(trees[sha], env, label) as fixture_env:
-                            run(sha, case, label, fixture_env, logdir)
+                            run(sha, case, label, fixture_env, logdir,
+                                test_root=trees[sha] if args.revision_tests else ROOT)
 
 
 if __name__ == "__main__":

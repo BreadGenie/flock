@@ -30,6 +30,17 @@ export function installRenewalTrace() {
     }
   };
 
+  const sender = RTCRtpSender.prototype;
+  const replaceTrack = sender.replaceTrack;
+  sender.replaceTrack = function(track) {
+    const kind = this.track?.kind ?? track?.kind;
+    mark({event: 'replaceTrack:begin', kind, detach: track === null});
+    const work = replaceTrack.call(this, track);
+    void work.then(() => mark({event: 'replaceTrack:end', kind}),
+      () => mark({event: 'replaceTrack:error', kind}));
+    return work;
+  };
+
   // The handlers pass explicit descriptions for their offer/answer exchange.
   for (const method of ['setLocalDescription', 'setRemoteDescription'] as const) {
     const original = proto[method];

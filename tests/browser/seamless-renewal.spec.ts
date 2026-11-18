@@ -1,19 +1,20 @@
 import {test, expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
+import {startRenewalObserver} from './renewal-observer';
 
 const gateway = process.env.SEAMLESS_GATEWAY ?? 'http://127.0.0.1:7880';
 const demo = process.env.SEAMLESS_DEMO ?? 'http://127.0.0.1:7881';
 const traceEnabled = process.env.SEAMLESS_TRACE === '1';
 
-// Native receiver counters, sampled within each page so driver latency cannot
-// hide an interruption. Track replacement never resets a monitored baseline.
+// Observe video presentation and audio RTP progress within each browser page.
+// Track replacement never resets a monitored publication baseline.
 for(const reduced of [false,true])test(reduced?'permission reduction stops denied video immediately and preserves allowed media':'scheduled renewal preserves camera mic and screen across three renewals', async ({browser}) => {
   test.setTimeout(100000);
   const browsers: import('@playwright/test').Browser[]=[];
   const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
   const room='seamless-'+Date.now();let monitoring=false,reductionAcknowledged:number|undefined;
-  const phases: {peer:number;phase:string;at:number;id?:number;transport?:string}[]=[];
-  const phase=(peer:number,name:string,details?:{id?:number;transport?:string})=>
+  const phases: {peer:number;phase:string;at:number;id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null}[]=[];
+  const phase=(peer:number,name:string,details?:{id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null})=>
     phases.push({peer,phase:name,at:Date.now(),...details});
   const pages=[];const acknowledgements:number[][]=[[],[],[]];const removals:{id:string;at:number}[][]=[[],[],[]];const renewals=[0,0,0];const closed:string[][]=[[],[],[]];
   const trace=traceEnabled?await import('./renewal-trace'):undefined;
@@ -49,13 +50,14 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
       });
       await page.routeWebSocket('**/signal',socket=>{
         const server=socket.connectToServer();
-        const pending=new Map<number,{method:string;transport?:string}>();
+        const pending=new Map<number,{method:string;transport?:string;consumer?:string;producer?:string}>();
         socket.onMessage(raw=>{
           const m=JSON.parse(String(raw));
           if(m.method==='renew'||m.method==='restartIce'||(traceEnabled&&['requestKeyFrame','resume','consume','setConsumerPaused'].includes(m.method))) {
             const transport=m.data?.transportId;
-            pending.set(m.id,{method:m.method,transport});
-            phase(i,m.method+':request',{id:m.id,transport});
+            const details={transport,consumer:m.data?.consumerId,producer:m.data?.producerId};
+            pending.set(m.id,{method:m.method,...details});
+            phase(i,m.method+':request',{id:m.id,...details});
           }
           server.send(raw);
         });
@@ -63,13 +65,16 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
           const m=JSON.parse(String(raw)),request=pending.get(m.id);
           if(request){
             pending.delete(m.id);
-            phase(i,request.method+(m.error?':error':':response'),{id:m.id,transport:request.transport});
+            const {method,...details}=request;
+            phase(i,method+(m.error?':error':':response'),{id:m.id,...details});
             if(request.method==='renew'&&m.result){
               renewals[i]++;acknowledgements[i].push(Date.now());
               if(reduced&&i===0&&!m.result.actions.includes('publish_video'))reductionAcknowledged??=Date.now();
             }
           }
-          if(traceEnabled&&m.event==='consumerLayers')phase(i,'consumerLayers');
+          if(traceEnabled&&m.event==='consumerLayers')phase(i,'consumerLayers',{
+            producer:m.data.producerId,consumer:m.data.consumerId,spatial:m.data.layers?.spatialLayer??null,
+          });
           if(m.event==='producerClosed'){closed[i].push(m.data.id);removals[i].push({id:m.data.id,at:Date.now()});}
           socket.send(raw);
         });
@@ -84,54 +89,18 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
     const started=[...renewals];monitoring=true;
     const denied=reduced?before[0].producers.filter((p:any)=>p.kind==='video').map((p:any)=>p.id):[];
     if(trace) for(const p of pages)await p.evaluate(trace.startRenewalTrace);
-    for(const p of pages)await p.evaluate(({denied,traceEnabled})=>{
-      const w=window as any;w.gaps={};w.renewalClosed=[];
-      const c=w.jetbridge,old=c.onTrackClosed;c.onTrackClosed=(id:string)=>{w.renewalClosed.push(id);if(denied.includes(id))for(const s of Object.values(w.gaps) as any[])if(s.producerId===id)s.stopped=true;old?.(id);};
-      const recordGap=(s:any,now:number)=>{
-        const gap=now-s.last;
-        if(gap<=s.worst)return;
-        s.worst=gap;
-        s.worstSince=performance.timeOrigin+s.last;
-        s.worstAt=performance.timeOrigin+now;
-      };
-      w.monitor=setInterval(async()=>{
-        const now=performance.now();
-        const mark=traceEnabled?w.renewalTrace.mark:undefined;
-        for(const pc of w.peers)for(const receiver of pc.getReceivers()){
-          const element=[...document.querySelectorAll<HTMLMediaElement>('#remote video,#remote audio')].find(el=>(el.srcObject as MediaStream)?.getTracks().includes(receiver.track));
-          const publication=element&&c.getPublications().find((p:any)=>p.id===element.id);
-          if(!publication)continue;
-          const queryAt=mark?performance.timeOrigin+performance.now():undefined;
-          for(const r of (await receiver.getStats()).values())if(r.type==='inbound-rtp'){
-            mark?.({
-              event:'sample', producerId:element!.id, key:publication.connection+':'+publication.source,
-              sampleAt:performance.timeOrigin+now, queryAt, statsAt:r.timestamp,
-              packets:r.packetsReceived, lastPacketAt:r.lastPacketReceivedTimestamp,
-              frames:r.framesDecoded, samples:r.totalSamplesReceived, keyFrames:r.keyFramesDecoded,
-              dropped:r.framesDropped, lost:r.packetsLost, plis:r.pliCount, nacks:r.nackCount,
-              jitterTarget:r.jitterBufferTargetDelay,
-            });
-            const kind=receiver.track.kind,count=kind==='video'?r.framesDecoded:r.totalSamplesReceived;
-            w.counterFields??=Object.keys(r);
-            if(typeof count!=='number'||count===0)continue;
-            const key=publication.connection+':'+publication.source;
-            const s=w.gaps[key]??={kind,producerId:element.id,count,last:now,worst:0};
-            if(count!==s.count){recordGap(s,now);s.last=now;s.count=count;}
-          }
-        }
-        for(const s of Object.values(w.gaps) as any[])if(!s.stopped)recordGap(s,now);
-      },40);
-    },{denied,traceEnabled});
+    for(const p of pages)await p.evaluate(startRenewalObserver,denied);
     try { await expect.poll(()=>Math.min(...renewals.map((n,i)=>n-started[i])),{timeout:65000}).toBeGreaterThanOrEqual(3); } finally {
-      console.log('SEAMLESS_RENEWAL_OBSERVATION',JSON.stringify({renewals,started,phases,observations:await Promise.all(pages.map(p=>p.evaluate(()=>{const w=window as any;return {gaps:w.gaps,counterFields:w.counterFields,closed:w.renewalClosed,status:document.querySelector('#status')?.textContent};})))}));
+      console.log('SEAMLESS_RENEWAL_OBSERVATION',JSON.stringify({renewals,started,phases,observations:await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).renewalObservation())))}));
     }
     const after=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.mediaInventory())));
-    const proof=await Promise.all(pages.map(p=>p.evaluate(()=>{const w=window as any;clearInterval(w.monitor);return {gaps:w.gaps,counterFields:w.counterFields,closed:w.renewalClosed};})));
+    const proof=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finishRenewalObservation())));
     console.log('SEAMLESS_RENEWAL_PROOF',JSON.stringify({renewals,started,phases,before,after,proof,closed,acknowledgements,removals,reductionAcknowledged}));
     for(let i=0;i<pages.length;i++){
       const expectedClosed=i===0?[]:denied;
       expect(proof[i].closed.sort()).toEqual([...expectedClosed].sort());expect(closed[i].sort()).toEqual([...expectedClosed].sort());
       for(const key of ['producers','consumers','transports'])expect(after[i][key].map((v:any)=>v.id).sort()).toEqual(before[i][key].filter((v:any)=>!denied.includes(key==='consumers'?v.producerId:v.id)).map((v:any)=>v.id).sort());
+      expect(proof[i].sampleError).toBeUndefined();
       expect(Object.keys(proof[i].gaps)).toHaveLength(i===0?4:5);
       for(const gap of Object.values(proof[i].gaps) as any[])expect(gap.worst,JSON.stringify(gap)).toBeLessThanOrEqual(300);
     }
