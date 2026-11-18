@@ -2,6 +2,7 @@
 """Compare renewal on one browser at a time using the installed devbox stack."""
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ WORKERS = 7
 TESTS = {
     "scheduled": "scheduled renewal preserves",
     "reduction": "permission reduction stops",
+    "fallback": "a stalled high camera layer falls back",
 }
 
 
@@ -50,7 +52,7 @@ def host_load(log, label):
         raise RuntimeError("Less than 9 GiB disk free")
 
 
-def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests):
+def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worker):
     with (logdir / f"build-{sha[:12]}.log").open("x") as log:
         args = ["git", "worktree", "add", "--detach", "--no-checkout", str(path), sha]
         header(log, sha, args)
@@ -67,7 +69,11 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests):
             modules = path / "node_modules"
             modules.mkdir()
             for entry in NODE_MODULES.iterdir():
-                if entry.name != "@jetbridge":
+                if entry.name == "@jetbridge":
+                    continue
+                if entry.name == "mediasoup" and worker:
+                    install_worker(entry, modules / entry.name, worker)
+                else:
                     (modules / entry.name).symlink_to(entry)
             (modules / "@jetbridge").mkdir()
             for package in (path / "packages").iterdir():
@@ -75,7 +81,14 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests):
             dev = path / ".dev"
             dev.mkdir()
             (dev / "data").mkdir()
-            dev_files = ["turnserver.conf", "native-worker.sha256"]
+            dev_files = ["turnserver.conf"]
+            if worker:
+                with worker.open("rb") as binary:
+                    digest = file_digest(binary, "sha256").hexdigest()
+                (dev / "native-worker.sha256").write_text(digest + "\n")
+                log.write(f"NATIVE_WORKER_SHA256 {digest}\n")
+            else:
+                dev_files.append("native-worker.sha256")
             if observe_turn_log:
                 dev_files.append("turn.log")
             for name in dev_files:
@@ -94,6 +107,16 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests):
             code = 0
         finally:
             log.write(f"EXIT: {code}\n")
+
+
+def install_worker(installed, destination, binary):
+    # Keep module resolution and verifyNative() scoped to this worktree.
+    (destination / "node").mkdir(parents=True)
+    shutil.copytree(installed / "node/lib", destination / "node/lib")
+    shutil.copyfile(installed / "package.json", destination / "package.json")
+    release = destination / "worker/out/Release"
+    release.mkdir(parents=True)
+    (release / "mediasoup-worker").symlink_to(binary)
 
 
 def remove_scratch_dir(path):
@@ -170,6 +193,7 @@ def scratch_gateway(tree, env, label):
                   "turns:127.0.0.1:5349?transport=tcp",
     )
     fixture_env.pop("JETBRIDGE_PROCESSING_POOL", None)
+    fixture_env.pop("MEDIASOUP_WORKER_BIN", None)
     gateway = f"http://127.0.0.1:{GATEWAY_PORT}"
     demo = f"http://127.0.0.1:{DEMO_PORT}"
     # Service logs stay private, outside the evidence directory.
@@ -244,6 +268,8 @@ def main():
     parser.add_argument("--case", choices=TESTS, action="append")
     parser.add_argument("--mode", choices=["fair", "historical"], default="fair",
                         help="historical runs A on the existing live stack, then B on scratch")
+    parser.add_argument("--worker-a", type=Path)
+    parser.add_argument("--worker-b", type=Path)
     parser.add_argument("--revision-tests", action="store_true",
                         help="use each revision's observer and test config when qualifying a test fix")
     parser.add_argument("--label", required=True)
@@ -258,7 +284,10 @@ def main():
                             "packages", "apps", "examples/two-person", "workers"])
         if app_diff.returncode:
             parser.error("Historical A must match the application source deployed to the live stack")
-    cases = args.case or list(TESTS)
+    workers = [path.resolve(strict=True) if path else None for path in (args.worker_a, args.worker_b)]
+    if revisions[0] == revisions[1] and workers[0] != workers[1]:
+        parser.error("Distinct native binaries require distinct revision labels")
+    cases = args.case or ["scheduled", "reduction"]
     logdir = ARTIFACTS / args.label
     logdir.mkdir(parents=True)
     with ExitStack() as stack:
@@ -292,12 +321,14 @@ def main():
                 raise RuntimeError("Firefox audio sink did not start")
 
         trees = {}
+        native_for = dict(zip(revisions, workers))
         for sha in dict.fromkeys(revisions if args.mode == "fair" else revisions[1:]):
             scratch = Path(tempfile.mkdtemp(prefix="renewal-ab-", dir=ROOT / ".dev"))
             stack.callback(remove_scratch_dir, scratch)
             trees[sha] = scratch / "checkout"
             prepare(trees[sha], sha, logdir, stack,
-                    observe_turn_log=args.mode == "fair", revision_tests=args.revision_tests)
+                    observe_turn_log=args.mode == "fair", revision_tests=args.revision_tests,
+                    worker=native_for[sha])
 
         if args.mode == "historical":
             for i in range(1, args.runs + 1):
