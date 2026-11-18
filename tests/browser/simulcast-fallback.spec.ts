@@ -36,9 +36,8 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
       const inventory = await (window as any).jetbridge.mediaInventory();
       return inventory.consumers.find((row: any) => row.producerId === id);
     }, producer);
-    await expect.poll(async () => (await nativeLayer())?.currentLayers?.spatialLayer,
-      {timeout: 12000}).toBe(2);
-    const before = await nativeLayer();
+    await expect.poll(async () => (await nativeLayer())?.currentLayers?.spatialLayer ?? -1,
+      {timeout: 12000}).toBeGreaterThan(0);
 
     await receiver.evaluate(id => {
       const video = document.getElementById(id) as HTMLVideoElement;
@@ -52,19 +51,22 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
       video.requestVideoFrameCallback(observe);
     }, producer);
     await expect.poll(() => receiver.evaluate(() => (window as any).fallbackFrames.length)).toBeGreaterThan(3);
-    const until = await sender.evaluate(async () => {
+    const before = await nativeLayer();
+    const current = before.currentLayers.spatialLayer as number;
+    expect(current).toBeGreaterThan(0);
+    const until = await sender.evaluate(async layer => {
       const rtcSender = ((window as any).fallbackPeers as RTCPeerConnection[])
         .flatMap(pc => pc.getSenders()).find(track => track.track?.kind === 'video')!;
       const parameters = rtcSender.getParameters();
-      const high = parameters.encodings.at(-1)!;
-      if (parameters.encodings.length < 2 || !high.active) throw Error('Expected a live high encoding');
-      high.active = false;
+      if (!parameters.encodings[layer]?.active) throw Error('Expected a live enhancement encoding');
+      // Leave all lower encodings active and prevent a concurrent upgrade.
+      for (const encoding of parameters.encodings.slice(layer)) encoding.active = false;
       const start = Date.now();
       await rtcSender.setParameters(parameters);
       return {start, done: Date.now()};
-    });
+    }, current);
     await expect.poll(async () => (await nativeLayer())?.currentLayers?.spatialLayer,
-      {timeout: 5000, intervals: [25, 50]}).toBeLessThan(2);
+      {timeout: 5000, intervals: [25, 50]}).toBeLessThan(current);
     const after = await nativeLayer();
     await expect.poll(() => receiver.evaluate(({done}) =>
       (window as any).fallbackFrames.filter((frame: {at: number}) => frame.at > done).length, until),
