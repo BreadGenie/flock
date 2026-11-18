@@ -6,7 +6,7 @@ from time import perf_counter
 from pathlib import Path
 import frappe
 from jetbridge_control.authority import grants, enforcement, sessions
-from jetbridge_control.processing import runs
+from jetbridge_control.processing import runs, transcription
 from jetbridge_control.authority.operations import ControlError, digest
 
 def application(environ, start_response):
@@ -16,11 +16,16 @@ def application(environ, start_response):
     try:
         path=environ.get('PATH_INFO','')
         processing_action = path.removeprefix('/internal/v1/processing-') if path.startswith('/internal/v1/processing-') else None
+        capture_action = path.removeprefix('/internal/v1/transcription-') if path.startswith('/internal/v1/transcription-') else None
+        source_id = None
+        if capture_action and capture_action.startswith('source/'):
+            capture_action, source_id = capture_action.split('/', 1)
+        authenticated_worker = processing_action in runs.WORKER_ACTIONS or capture_action in transcription.WORKER_ACTIONS
         operator=None
         if path=='/operator/v1/usage-quarantine':
             from jetbridge_control.metering.quarantine import authenticate
             operator=authenticate(environ.get('HTTP_AUTHORIZATION',''))
-        elif processing_action not in runs.WORKER_ACTIONS:
+        elif not authenticated_worker:
             fleet = Path(os.environ['JETBRIDGE_DATA_DIR'], 'fleet-secret').read_text().strip()
             if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
                 raise ControlError('invalid_fleet_credentials')
@@ -29,10 +34,17 @@ def application(environ, start_response):
         if environ.get('REQUEST_METHOD') != 'POST':
             raise ControlError('invalid_request')
         length = int(environ.get('CONTENT_LENGTH') or 0)
-        if length > (131072 if path in ('/internal/v1/usage-checkpoints','/internal/v1/usage-retirement') else 16384):
+        maximum = 16384
+        if path in ('/internal/v1/usage-checkpoints', '/internal/v1/usage-retirement'):
+            maximum = 131072
+        if capture_action == 'checkpoint':
+            maximum = 65536
+        if capture_action == 'append':
+            maximum = 1_450_000
+        if not 0 <= length <= maximum:
             raise ControlError('invalid_request')
         b = json.loads(environ['wsgi.input'].read(length) or '{}')
-        if processing_action in runs.WORKER_ACTIONS:
+        if authenticated_worker:
             runs.authenticate_worker(environ.get('HTTP_AUTHORIZATION', ''),b)
         frappe.init(site='control.localhost', sites_path=os.getcwd())
         frappe.local.project_lock_ms = 0.0
@@ -47,6 +59,10 @@ def application(environ, start_response):
         if path == '/operator/v1/usage-quarantine':
             from jetbridge_control.metering.quarantine import quarantine
             result=quarantine(b,operator)
+        elif capture_action in ('artifact', 'ack'):
+            result = transcription.application(capture_action, grants.backend(b.get('backend_authorization')), b['request'])
+        elif capture_action is not None:
+            result = transcription.dispatch(capture_action, {**b, 'source': source_id} if source_id else b)
         elif processing_action is not None:
             result = runs.dispatch(processing_action, b)
         elif path == '/internal/v1/issue-grant':
@@ -116,7 +132,8 @@ def application(environ, start_response):
         if getattr(frappe.local, 'db', None):
             frappe.db.rollback()
         import traceback
-        traceback.print_exc()
+        if capture_action is None:
+            traceback.print_exc()
         status, result = '500 Internal Server Error', dict(code='control_unavailable')
     finally:
         lock_ms = getattr(frappe.local, 'project_lock_ms', 0.0)

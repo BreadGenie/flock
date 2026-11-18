@@ -64,7 +64,7 @@ def _checkpoint_values(b):
             raise ControlError('invalid_request')
     gid=digest([b['project'],b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
     seq=uint(b['sequence']); total=uint(b['cumulative'])
-    if seq==0 or b['leg_type'] not in ('direct','turn','duration','caption'): raise ControlError('invalid_counter')
+    if seq==0 or b['leg_type'] not in ('direct','turn','duration','caption','transcription'): raise ControlError('invalid_counter')
     return gid,seq,total
 
 
@@ -176,7 +176,7 @@ def accept(b, cache=None, persist=None, versions=None):
         return cache[key]
     write = persist or _append_checkpoint_document
     project=b['project']; gid,seq,total=_checkpoint_values(b)
-    unit={'duration':'connected_milliseconds','caption':'caption_audio_samples'}.get(b['leg_type'],'inner_transport_octets')
+    unit={'duration':'connected_milliseconds','caption':'caption_audio_samples','transcription':'transcription_audio_samples'}.get(b['leg_type'],'inner_transport_octets')
     def apply():
         start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
         if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
@@ -265,7 +265,12 @@ def revision(b, seal=False):
         result['connected_milliseconds']=str(milliseconds)
         caption_samples=sum(int(r.quantity) for r in rows if r.unit=='caption_audio_samples')
         result['caption_audio_samples']=str(caption_samples)
+        transcription_samples=sum(int(r.quantity) for r in rows if r.unit=='transcription_audio_samples')
+        if transcription_samples:
+            result['transcription_audio_samples']=str(transcription_samples)
         result['commercial_units']=dict(caption_audio_seconds=format(Decimal(caption_samples)/Decimal(24000),'f'),outbound_gb=format(Decimal(quantity)/Decimal(10**9),'f'),connection_minutes=format(Decimal(milliseconds)/Decimal(60000),'f'))
+        if transcription_samples:
+            result['commercial_units']['transcription_audio_seconds']=format(Decimal(transcription_samples)/Decimal(24000),'f')
         result['revision']=digest(result)
         insert('Usage Revision',digest([project,period,b['operation_id']]),project=project,period=period,sealed=int(seal),payload=canonical(result))
         return result

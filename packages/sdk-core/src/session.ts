@@ -1,3 +1,4 @@
+import type {TranscriptionState} from './index.js';
 import {CAPTIONS_OFF,type CaptionsState} from './captions.js';
 import { Call, DEFAULT_VISIBLE_CAMERA_LIMIT, JetbridgeError, type CallOptions, type State, type Source, type RemotePublication, type SharedStageState, type DailyState, type ReactionEmoji } from "./index.js";
 export interface Participant {
@@ -18,6 +19,7 @@ export interface MeetingSnapshot {
   readonly state: State;
   readonly roomData?:import("./room-data.js").RoomDataState;
   readonly captions:CaptionsState;
+  readonly transcription?:TranscriptionState;
   readonly daily:DailyState;
   readonly unreadChat:number;
   readonly recovery?: Parameters<NonNullable<Call['onRecoveryChange']>>[0];
@@ -33,7 +35,7 @@ export interface MeetingSnapshot {
   readonly processorError?:import("./index.js").ProcessorError;
   readonly error?: Error & { code?: string };
 }
-export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
+export type SessionCall = Partial<Pick<Call,'onCaptions'|'toggleCaptions'|'onTranscription'|'toggleTranscription'|'roomData'|'createPoll'|'votePoll'|'closePoll'|'pinChat'|'createProblemReport'>> & Pick<
   Call,
   | "moderateParticipant"
   | "onLobbyChanged" | "onAdmission" | "lobbySnapshot" | "decideLobby" | "admitAll" | "setRole"
@@ -99,11 +101,16 @@ export class MeetingSession {
     if(!this.call.toggleCaptions)throw new JetbridgeError('captions_unavailable','Caption processing is unavailable');
     return this.call.toggleCaptions(enabled);
   }
+  async toggleTranscription(enabled:boolean){
+    if(!this.call.toggleTranscription)throw new JetbridgeError('transcription_unavailable','Transcription is unavailable');
+    return this.call.toggleTranscription(enabled);
+  }
   get roomData(){if(!this.call.roomData)throw new JetbridgeError("unsupported_data","Room data unavailable");return this.call.roomData;}
   private readonly call: SessionCall;
   constructor(callOrOptions: SessionCall | CallOptions = new Call()) {
     const call = this.call = "state" in callOrOptions ? callOrOptions : new Call(callOrOptions);
     call.onCaptions=captions=>this.update({captions});
+    call.onTranscription=transcription=>this.update({transcription});
     if(call.roomData)call.roomData.onChange=roomData=>this.update({roomData});
     call.onProcessorError=processorError=>this.update({processorError});
     call.onLobbyChanged=()=>this.update({lobbyRevision:(this.snapshot.lobbyRevision??0)+1});
@@ -116,7 +123,7 @@ export class MeetingSession {
       this.update({
         state,
         ...(state === "closed"
-          ? { roomData:undefined, captions:CAPTIONS_OFF, admission:undefined, daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
+          ? { roomData:undefined, captions:CAPTIONS_OFF, transcription:undefined, admission:undefined, daily:{messages:[],hands:[],reactions:[],polls:[],pinned:null},unreadChat:0,participants: [], publications:[],localTracks: {}, remoteTracks: [], sharedStage: undefined, visibleCameraLimit: DEFAULT_VISIBLE_CAMERA_LIMIT }
           : {}),
       });
     call.onError = (error) => this.reportError(error);

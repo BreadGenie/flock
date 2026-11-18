@@ -124,3 +124,20 @@ test('full cursor capacity preserves deferred custody through delivery and recov
  assert.equal(recovered.health().pending,0);assert.equal(recovered.health().deferred,0);assert.equal(recovered.health().cursors.used,0);
  assert.throws(()=>recovered.append(sample),/metering_source_retired/);
 });
+
+test('a completed transcription source survives spool restart and handoff replay',async t=>{
+ const {spool,path}=fixture(t);
+ const source={...sample,leg_type:'transcription',cumulative:'24000'};
+ spool.complete(source);
+ spool.close();
+ const replacement=new Spool(path);t.after(()=>replacement.close());
+ replacement.recover();
+ replacement.complete(source);
+ const delivered:any[]=[];
+ await replacement.flushBatch(async rows=>{delivered.push(...rows);return accepted(rows);});
+ assert.deepEqual(delivered.map(row=>[row.sequence,row.cumulative,!!row.waived]),
+  [['1','24000',false],['2','24000',true]]);
+ await replacement.retire(approve);
+ replacement.complete(source);
+ assert.equal(replacement.health().pending,0);
+});

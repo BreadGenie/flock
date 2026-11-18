@@ -1,3 +1,4 @@
+export type TranscriptionState={capture:string;state:'capturing'|'stopped';started_ms:number;max_ms:number;reason?:string};
 import {applyCaptionEvent,CAPTIONS_OFF,type CaptionEvent,type CaptionsState} from './captions.js';
 export type {Caption,CaptionEvent,CaptionStatus,CaptionsState} from './captions.js';
 import {RoomDataClient} from "./room-data.js";
@@ -89,6 +90,15 @@ export interface DeviceStorage {
   set(source: "mic" | "camera", deviceId: string): void | Promise<void>;
 }
 export class Call {
+  transcription?:TranscriptionState;
+  onTranscription?: (state:TranscriptionState|undefined)=>void;
+  toggleTranscription(enabled:boolean):Promise<TranscriptionState|undefined>{
+    return this.request('toggleTranscription',{enabled});
+  }
+  private receiveTranscription(state:TranscriptionState|undefined){
+    this.transcription=state;
+    this.onTranscription?.(state);
+  }
   captions:CaptionsState=CAPTIONS_OFF;
   onCaption?: (event:CaptionEvent)=>void;
   onCaptions?: (state:CaptionsState)=>void;
@@ -773,6 +783,7 @@ export class Call {
         "Leave before connecting again",
       );
     this.receiveCaption({type:'subscription',enabled:false});
+    this.receiveTranscription(undefined);
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(!this.recovering)this.authorityRoute=undefined;
@@ -817,6 +828,7 @@ export class Call {
         if(this.admission)this.updateAdmission({...this.admission,role:m.data.role});
       } else if (m.event === "chat") {
         if(!this.daily.messages.some(row=>row.id===m.data.id))this.updateDaily({messages:[...this.daily.messages,m.data].slice(-100)});
+      } else if (m.event === "transcription") {this.receiveTranscription(m.data);
       } else if (m.event === "caption") {this.receiveCaption(m.data);
       } else if (m.event === "roomDataChanged") {void this.roomData.sync().catch(e=>this.reportError(e));
       } else if (m.event === "dailyActivity") {this.updateDaily(m.data);
@@ -966,6 +978,7 @@ export class Call {
         }
       }
       check();
+      this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
       this.roomData.reset();if(joined.actions?.includes("read_data"))await this.roomData.sync();
       if(options.session !== undefined && (joined.session!==options.session || joined.incarnation!==options.incarnation))
@@ -1689,6 +1702,7 @@ export class Call {
     this.releasePreview();
     this.releaseProcessing('camera');this.releaseProcessing('mic');
     this.receiveCaption({type:'subscription',enabled:false});
+    this.receiveTranscription(undefined);
     clearTimeout(this.reactionTimer);this.updateDaily({messages:[],hands:[],reactions:[],polls:[],pinned:null});
     this.sharedStage = undefined; this.visibleCameraLimit=DEFAULT_VISIBLE_CAMERA_LIMIT; this.onSharedStage?.(undefined);
     if(this.announced.size){this.announced.clear();this.onPublications?.(this.getPublications());}
