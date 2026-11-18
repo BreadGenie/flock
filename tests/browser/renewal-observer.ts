@@ -1,3 +1,12 @@
+type GapInterval = {
+  producerId: string;
+  since: number;
+  at: number;
+  previousRtp?: number;
+  nextRtp?: number;
+  progressDelta?: number;
+};
+
 type TrackGap = {
   kind: 'audio' | 'video';
   producerId: string;
@@ -7,11 +16,13 @@ type TrackGap = {
   worstSince?: number;
   worstAt?: number;
   stopped?: boolean;
+  intervals?: GapInterval[];
+  lastRtp?: number;
 };
 
 // Execute this observer inside the receiving browser. Presentation timestamps
 // measure video delivery even while native stats calls are blocked by SDP work.
-export function startRenewalObserver(denied: string[]) {
+export function startRenewalObserver({denied, collectIntervals}: {denied: string[]; collectIntervals: boolean}) {
   const w = window as any;
   const call = w.jetbridge;
   const gaps: Record<string, TrackGap> = {};
@@ -22,7 +33,11 @@ export function startRenewalObserver(denied: string[]) {
   let stopped = false;
   let sampleError: unknown;
 
-  const recordGap = (gap: TrackGap, now: number) => {
+  const recordGap = (gap: TrackGap, now: number, nextRtp?: number, progressDelta?: number) => {
+    if (collectIntervals && now - gap.last > 150) {
+      (gap.intervals ??= []).push({producerId: gap.producerId, since: performance.timeOrigin + gap.last,
+        at: performance.timeOrigin + now, previousRtp: gap.lastRtp, nextRtp, progressDelta});
+    }
     if (now - gap.last <= gap.worst) return;
     gap.worst = now - gap.last;
     gap.worstSince = performance.timeOrigin + gap.last;
@@ -32,12 +47,13 @@ export function startRenewalObserver(denied: string[]) {
     const publication = call.getPublications().find((p: any) => p.id === producerId);
     return publication && (publication.connection + ':' + publication.source);
   };
-  const progress = (key: string, producerId: string, kind: TrackGap['kind'], count: number, now: number) => {
-    const gap = gaps[key] ??= {kind, producerId, count, last: now, worst: 0};
+  const progress = (key: string, producerId: string, kind: TrackGap['kind'], count: number, now: number, rtp?: number) => {
+    const gap = gaps[key] ??= {kind, producerId, count, last: now, worst: 0, ...(collectIntervals ? {lastRtp: rtp} : {})};
     // Firefox can reset an audio counter for the same SSRC during negotiation.
     // A newer packet time still proves progress across that reset.
     if (gap.stopped || now <= gap.last || (producerId === gap.producerId && count === gap.count)) return;
-    recordGap(gap, now);
+    recordGap(gap, now, rtp, kind === 'video' && producerId === gap.producerId ? count - gap.count : undefined);
+    if (collectIntervals) gap.lastRtp = rtp;
     gap.producerId = producerId;
     gap.count = count;
     gap.last = now;
@@ -47,7 +63,7 @@ export function startRenewalObserver(denied: string[]) {
     if (callbacks.has(element)) return;
     const onFrame: VideoFrameRequestCallback = (_now, frame) => {
       const key = trackKey(element.id);
-      if (key) progress(key, element.id, 'video', frame.presentedFrames, frame.presentationTime);
+      if (key) progress(key, element.id, 'video', frame.presentedFrames, frame.presentationTime, collectIntervals ? frame.rtpTimestamp : undefined);
       if (!stopped && element.isConnected)
         callbacks.set(element, element.requestVideoFrameCallback(onFrame));
     };

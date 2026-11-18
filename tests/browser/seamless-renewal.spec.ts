@@ -4,11 +4,24 @@ import {startRenewalObserver} from './renewal-observer';
 
 const gateway = process.env.SEAMLESS_GATEWAY ?? 'http://127.0.0.1:7880';
 const demo = process.env.SEAMLESS_DEMO ?? 'http://127.0.0.1:7881';
+const collectIntervals = process.env.SEAMLESS_GAP_INTERVALS === '1';
+const controlDuration = Number(process.env.SEAMLESS_CONTROL_MS);
 const traceEnabled = process.env.SEAMLESS_TRACE === '1';
+
+const titles = {
+  scheduled: 'scheduled renewal preserves camera mic and screen across three renewals',
+  reduction: 'permission reduction stops denied video immediately and preserves allowed media',
+  control: 'no-renewal control preserves camera mic and screen',
+};
+const modes: (keyof typeof titles)[] = ['scheduled', 'reduction'];
+if (process.env.SEAMLESS_CONTROL_MS) modes.push('control');
 
 // Observe video presentation and audio RTP progress within each browser page.
 // Track replacement never resets a monitored publication baseline.
-for(const reduced of [false,true])test(reduced?'permission reduction stops denied video immediately and preserves allowed media':'scheduled renewal preserves camera mic and screen across three renewals', async ({browser}) => {
+for (const mode of modes) test(titles[mode], async ({browser}) => {
+  const reduced = mode === 'reduction';
+  const control = mode === 'control';
+  if (control && !(controlDuration > 0 && controlDuration <= 65000)) throw new Error('Invalid control duration');
   test.setTimeout(100000);
   const browsers: import('@playwright/test').Browser[]=[];
   const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
@@ -43,7 +56,7 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
       await page.route('**/join-token',async route=>{
         const data=route.request().postDataJSON();
         phase(i,'grant:request');
-        const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:24,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
+        const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:control?300:24,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
         const body=await response.text();
         phase(i,'grant:response');
         await route.fulfill({status:response.status,contentType:'application/json',body});
@@ -89,13 +102,22 @@ for(const reduced of [false,true])test(reduced?'permission reduction stops denie
     const started=[...renewals];monitoring=true;
     const denied=reduced?before[0].producers.filter((p:any)=>p.kind==='video').map((p:any)=>p.id):[];
     if(trace) for(const p of pages)await p.evaluate(trace.startRenewalTrace);
-    for(const p of pages)await p.evaluate(startRenewalObserver,denied);
-    try { await expect.poll(()=>Math.min(...renewals.map((n,i)=>n-started[i])),{timeout:65000}).toBeGreaterThanOrEqual(3); } finally {
+    for(const p of pages)await p.evaluate(startRenewalObserver,{denied,collectIntervals});
+    const waitStarted = performance.now();
+    try {
+      if (control) await new Promise(resolve => setTimeout(resolve, controlDuration));
+      else await expect.poll(()=>Math.min(...renewals.map((n,i)=>n-started[i])),{timeout:65000}).toBeGreaterThanOrEqual(3);
+    } finally {
+      if (collectIntervals) console.log(`SEAMLESS_WAIT_MS ${performance.now() - waitStarted}`);
       console.log('SEAMLESS_RENEWAL_OBSERVATION',JSON.stringify({renewals,started,phases,observations:await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).renewalObservation())))}));
     }
     const after=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.mediaInventory())));
     const proof=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finishRenewalObservation())));
     console.log('SEAMLESS_RENEWAL_PROOF',JSON.stringify({renewals,started,phases,before,after,proof,closed,acknowledgements,removals,reductionAcknowledged}));
+    if (control) {
+      expect(phases.filter(p => p.phase === 'grant:request')).toHaveLength(3);
+      expect(phases.filter(p => p.phase === 'renew:request')).toHaveLength(0);
+    }
     for(let i=0;i<pages.length;i++){
       const expectedClosed=i===0?[]:denied;
       expect(proof[i].closed.sort()).toEqual([...expectedClosed].sort());expect(closed[i].sort()).toEqual([...expectedClosed].sort());
