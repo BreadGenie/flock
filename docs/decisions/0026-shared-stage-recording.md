@@ -74,7 +74,9 @@ A deployment reserves twice the per-capture byte allowance, including space
 for source and finalization. The pilot defaults are one recording at a time,
 512 MiB per capture, a 4 GiB storage quota and a 9 GiB free-space floor.
 Recording workers share the local storage root with their Control deployment.
-Dev and pilot use different roots on the same host. Each worker has a two-CPU
+Dev and pilot use different roots on the same host. A filesystem lock admits
+one process per root. Only live runs hold the full reservation. Terminal
+runs count the bytes of the files still on disk. Each worker has a two-CPU
 quota and a 2 GiB memory ceiling. Source and uncommitted outputs are retained
 until successful or partial delivery acknowledgement. Failed sources expire
 after seven days. The published MP4 counts against retained storage until

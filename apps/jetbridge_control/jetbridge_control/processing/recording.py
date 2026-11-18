@@ -55,7 +55,7 @@ def admit(row, source, body, now):
         raise ControlError('invalid_recording_gateway')
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]
     active, reserved = frappe.db.sql("""select coalesce(sum(outcome is null),0),
-        coalesce(sum(if(cleaned=0,2*allowance,retained)),0) from jb_recording where realm=%s""", _realm())[0]
+        coalesce(sum(if(outcome is null,2*allowance,retained+source_bytes)),0) from jb_recording where realm=%s""", _realm())[0]
     if active >= min(workers, _limit('CAPACITY', 1)):
         raise ControlError('recording_capacity')
     allowance = _limit('CAPTURE_BYTES', 512 * 1024**2)
@@ -81,8 +81,11 @@ def admit(row, source, body, now):
 
 
 def _outcome(run, output, row, now, state, artifact=None):
-    frappe.db.sql('update jb_recording set outcome=%s,artifact=%s,retained=%s where run=%s',
-                  (state, json.dumps(artifact) if artifact else None, artifact['bytes'] if artifact else 0, run.id))
+    retained = artifact['bytes'] if artifact else 0
+    directory = _root() / output.capture
+    source_bytes = sum(path.stat().st_size for path in directory.iterdir() if path.is_file()) - retained if directory.exists() else 0
+    frappe.db.sql('update jb_recording set outcome=%s,artifact=%s,retained=%s,source_bytes=%s where run=%s',
+                  (state, json.dumps(artifact) if artifact else None, retained, source_bytes, run.id))
     frappe.db.sql('update jb_processing_run set state=%s,retry_at=%s where id=%s', (state, now, run.id))
     runs._audit(run, 'outcome_' + state, now)
     webhooks.emit(row.project, row.room, 'recording_completed', dict(
@@ -201,7 +204,7 @@ def _maintain(now):
                     path.unlink(missing_ok=True)
             if not keep:
                 directory.rmdir()
-        frappe.db.sql('update jb_recording set cleaned=1,retained=if(deleted=1,0,retained) where run=%s', output.run)
+        frappe.db.sql('update jb_recording set cleaned=1,source_bytes=0,retained=if(deleted=1,0,retained) where run=%s', output.run)
     active, partial, failed = frappe.db.sql("""select coalesce(sum(outcome is null),0),
         coalesce(sum(outcome='partial'),0),coalesce(sum(outcome='failed'),0) from jb_recording where realm=%s""", _realm())[0]
     workers = frappe.db.sql('select count(*) from jb_recording_worker where seen>%s and realm=%s', (now - WORKER_TTL, _realm()))[0][0]

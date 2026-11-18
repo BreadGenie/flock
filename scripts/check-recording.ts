@@ -21,6 +21,7 @@ const receiver=createServer(async(req,res)=>{
  events.push(JSON.parse(body.toString()));
  res.writeHead(200).end();
 });
+const restart=process.env.RECORDING_RESTART==='1';
 const browserName=process.env.RECORDING_BROWSER==='firefox'?'firefox':'chromium';
 const output=resolve(process.env.RECORDING_OUTPUT??'.dev/recording-proof');
 mkdirSync(output,{recursive:true});
@@ -130,7 +131,11 @@ try{
  await member.evaluate(()=>(window as any).recordingCheck.publish('mic'));
  await delay(8000);
  await late.evaluate(()=>(window as any).recordingCheck.publish('screen'));
- await delay(Math.max(0,30_000-(performance.now()-start)));
+ if(restart){
+  await delay(3500);
+  execFileSync('systemctl',['--user','kill','--signal=SIGKILL','--kill-whom=all','jetbridge-recording-dev.service']);
+  await delay(6500);
+ }else await delay(Math.max(0,30_000-(performance.now()-start)));
  await host.evaluate(()=>(window as any).recordingCheck.toggleCapture(false));
  const recordedSeconds=(performance.now()-start)/1000;
  const event=async(type:string)=>{
@@ -143,12 +148,18 @@ try{
   throw Error(type+' delivery timed out');
  };
  const video=await event('recording_completed');
- assert.equal(video.outcome,'complete');
+ assert.equal(video.outcome,restart?'partial':'complete');
  const scope={capture:capture.capture};
  const artifact=await post('/v1/recording/artifact',scope);
  const path=resolve(output,'recording.mp4');
  writeFileSync(path,Buffer.from(await artifact.arrayBuffer()));
- mediaProof(path,recordedSeconds);
+ if(restart){
+  const duration=Number(execFileSync('.dev/captions/bin/ffprobe',['-v','error','-show_entries',
+   'format=duration','-of','default=noprint_wrappers=1:nokey=1',path],{encoding:'utf8'}));
+  assert.ok(duration>=4&&duration<recordedSeconds-2);
+  assert.equal(events.filter(e=>e.capture===capture.capture&&e.type==='recording_completed').length,1);
+  console.log(JSON.stringify({workerRestart:true,partialDuration:duration,outcome:video.outcome}));
+ }else mediaProof(path,recordedSeconds);
  await post('/v1/recording/ack',scope);
  await post('/v1/recording/delete',scope);
  const transcript=await event('transcription_completed');

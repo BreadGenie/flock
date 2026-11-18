@@ -100,7 +100,8 @@ async function renderer(job:Job,segments:Segments){
   await page.addScriptTag({content:bundle});
   await page.evaluate(()=>window.jetbridgeCapture.start());
   return {
-   alive:async()=>connection.ws.readyState===WebSocket.OPEN&&!await page.evaluate(()=>window.jetbridgeCapture.failure()),
+   failure:async()=>connection.ws.readyState!==WebSocket.OPEN?'recorder_disconnected':
+    page.evaluate(()=>window.jetbridgeCapture.failure()).catch(()=> 'renderer_disconnected'),
    stop:()=>page.evaluate(()=>window.jetbridgeCapture.stop()),
    close:async()=>{connection.ws.terminate();await context.close();},
   };
@@ -139,10 +140,12 @@ async function work(job:Job){
    await call('ready',fence);
    tookMedia=true;
    while(status.live&&!stopping&&!abort.signal.aborted){
-    if(!await capture.alive().catch(()=>false)){
+    const failure=await capture.failure();
+    if(failure){
      // The gateway may observe host stop before our next status poll.
      await delay(500);
      partial=status.live;
+     if(partial)console.log('Recording collection interrupted ('+failure+')');
      break;
     }
     await delay(250);

@@ -13,7 +13,7 @@ declare global {
   jetbridgeRenderer?:Renderer;
   recorderRequest:(method:string,data?:unknown)=>Promise<any>;
   recorderSegment:(segment:string)=>Promise<void>;
-  jetbridgeCapture:{start:()=>Promise<void>;stop:()=>Promise<void>;failure:()=>boolean};
+  jetbridgeCapture:{start:()=>Promise<void>;stop:()=>Promise<void>;failure:()=>string|undefined};
  }
 }
 
@@ -29,7 +29,8 @@ const feeds=new Map<string,{consumer:types.Consumer;video?:HTMLVideoElement;audi
 const transports=new Map<string,{transport:types.Transport;device:Device}>();
 let snapshot:Snapshot|undefined;
 let recorder:MediaRecorder|undefined;
-let failed=false, stopping=false, refreshing:Promise<void>|undefined;
+let failed:string|undefined;
+let stopping=false;
 let writes=Promise.resolve();
 let pending=0;
 
@@ -160,28 +161,30 @@ window.jetbridgeCapture={
   const stream=canvas.captureStream(30);
   stream.addTrack(destination.stream.getAudioTracks()[0]);
   recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:550_000,audioBitsPerSecond:64_000});
-  recorder.addEventListener('error',()=>{failed=true;});
+  recorder.addEventListener('error',()=>{failed='media_recorder';});
   recorder.ondataavailable=({data})=>{
    if(!data.size||failed)return;
-   if(++pending>5){failed=true;return;}
+   if(++pending>5){failed='segment_backpressure';return;}
    writes=writes.then(async()=>{
     const bytes=new Uint8Array(await data.arrayBuffer());
     let binary='';
     for(let offset=0;offset<bytes.length;offset+=8192)binary+=String.fromCharCode(...bytes.subarray(offset,offset+8192));
     await window.recorderSegment(btoa(binary));
-   }).catch(()=>{failed=true;}).finally(()=>{pending--;});
+   }).catch(()=>{failed='segment_write';}).finally(()=>{pending--;});
   };
   recorder.start(1000);
   const render=()=>{
    if(stopping)return;
-   try{frame();}catch{failed=true;}
+   try{frame();}catch{failed='renderer_draw';}
    requestAnimationFrame(render);
   };
   requestAnimationFrame(render);
   const poll=()=>{
    if(!stopping&&!failed){
-    refreshing=refresh().catch(()=>{failed=true;});
-    void refreshing.then(()=>setTimeout(poll,300));
+    void refresh().catch(error=>{
+     failed=error instanceof Error&&['recording_fenced','renderer_timeout','renderer_disconnected','projection_version'].includes(error.message)
+      ? error.message : 'projection_update';
+    }).then(()=>setTimeout(poll,300));
    }
   };
   setTimeout(poll,300);
