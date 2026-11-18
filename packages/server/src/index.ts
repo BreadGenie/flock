@@ -1,5 +1,6 @@
 import {openCaptureDecoder} from './transcription/decoder.js';
 import {RtpTap} from './captions/rtp-tap.js';
+import {acceptRecorder} from './recording/receiver.js';
 import {TranscriptionCapture} from './transcription/capture.js';
 import {ProcessingGateway} from './captions/processing.js';
 import {CaptionRoom,type CaptionSource} from './captions/room.js';
@@ -14,9 +15,10 @@ import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
 import {udpBuffer,udpObservation} from "./udp.js";
-import { existsSync } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -412,6 +414,7 @@ export async function start(
     } catch (e) { console.error("Authority delivery pending", (e as Error).message); }
     finally { polling = false; }
   };
+  let recordingMetrics:Record<string,number>|undefined;
   let transcriptionMetrics:Record<string,number>|undefined;
   let transcriptionMaintenance:Promise<void>|undefined;
   const transcriptionTimer=setInterval(()=>{
@@ -422,6 +425,10 @@ export async function start(
       for(const row of rows)meter.completeProcessing(row);
       if(rows.length)await store.call('transcription-usage-ack',{sources:rows.map(row=>row.source_id)});
       transcriptionMetrics=await store.call('transcription-metrics',{});
+      recordingMetrics=await store.call('recording-maintain',{});
+      const video=await store.call<(Record<string,unknown>&{source_id:string})[]>('recording-usage',{});
+      for(const row of video)meter.completeProcessing(row);
+      if(video.length)await store.call('recording-usage-ack',{sources:video.map(row=>row.source_id)});
     })().catch(()=>{}).finally(()=>{transcriptionMaintenance=undefined;});
   },5000).unref();
   const delivery=setInterval(()=>{if(!polling)deliveryFlight=pollAuthority();},1000);
@@ -429,7 +436,7 @@ export async function start(
     res.setHeader("Content-Type", "application/json");
     try {
       if (req.url === "/health") {
-        res.end(JSON.stringify({ status: "ok", transcription:transcriptionMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        res.end(JSON.stringify({ status: "ok", transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
 
@@ -449,6 +456,25 @@ export async function start(
       if(req.method==='POST' && ['/v1/webhooks','/v1/rooms/ensure'].includes(url.pathname)){
         let body='';for await(const chunk of req){body+=chunk;if(body.length>8192)throw new AuthError('invalid_request','Body too large');}
         res.end(JSON.stringify(await store.call(url.pathname==='/v1/webhooks'?'webhook-configure':'ensure-room',{backend_authorization:req.headers.authorization,request:JSON.parse(body)})));return;
+      }
+      if(req.method==='POST' && ['/v1/recording/artifact','/v1/recording/ack','/v1/recording/delete','/v1/recording/delivery-status'].includes(url.pathname)){
+        let body='';for await(const chunk of req){body+=chunk;if(body.length>2048)throw new AuthError('invalid_request','Body too large');}
+        const request=JSON.parse(body), action=url.pathname.split('/').at(-1);
+        const result=await store.call<{attempt:string;bytes:number;state:string;duration_ms:number}>('recording-'+action,
+          {backend_authorization:req.headers.authorization,request});
+        res.setHeader('Cache-Control','no-store');
+        if(action==='artifact'){
+          const path=resolve(process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data'),'recordings',request.capture,result.attempt+'.mp4');
+          const stream=createReadStream(path);
+          await new Promise<void>((resolve,reject)=>{stream.once('open',()=>resolve());stream.once('error',reject);});
+          res.setHeader('Content-Type','video/mp4');
+          res.setHeader('Content-Disposition','attachment; filename="Recording.mp4"');
+          res.setHeader('Content-Length',result.bytes);
+          res.setHeader('X-Jetbridge-Recording-State',result.state);
+          res.setHeader('X-Jetbridge-Recording-Duration-Ms',result.duration_ms);
+          await pipeline(stream,res).catch(()=>{});
+        }else res.end(JSON.stringify(result));
+        return;
       }
       if(req.method==='POST' && ['/v1/transcription/artifact','/v1/transcription/ack'].includes(url.pathname)){
         let body='';for await(const chunk of req){body+=chunk;if(body.length>2048)throw new AuthError('invalid_request','Body too large');}
@@ -567,6 +593,16 @@ export async function start(
       };
     const transcription=new TranscriptionCapture({
       call:(action,body)=>store.call('transcription-'+action,{...body,project,room:roomId,session,gateway:captureGateway}),
+      videoReady:async run=>{
+        try{
+          const result=await store.call<{ready:boolean;outcome?:string}>('recording-status',{run,gateway:captureGateway});
+          if(result.outcome&&!result.ready)throw new AuthError('recording_unavailable','Recording renderer could not start');
+          return result.ready;
+        }catch(error){
+          if(error instanceof AuthError&&error.code==='control_unavailable')return false;
+          throw error;
+        }
+      },
       changed:state=>{for(const p of peers)if(dailyEligible(p))send(p.ws,{event:'transcription',data:state});},
       names:()=>[...new Set([...peers].filter(dailyEligible).map(p=>p.grant.display_name??p.grant.subject))].slice(0,100),
       sources:function*(){
@@ -654,7 +690,30 @@ export async function start(
     }
   };
   const reservations = new Map<string,number>();
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws,req) => {
+    const recorder=req.headers['x-jetbridge-recorder-run'];
+    if(recorder!==undefined){
+      const fields={run:recorder,attempt:req.headers['x-jetbridge-recorder-attempt'],
+        credential:req.headers['x-jetbridge-recorder-credential'],gateway:captureGateway};
+      acceptRecorder(ws,action=>store.call('recording-'+action,fields),grant=>{
+        const room=rooms.get(roomKey(grant.project,grant.room));
+        if(!room||room.session!==grant.session||!room.transcription.acceptsRecorder(grant.capture))return;
+        const peers=[...room.peers].filter(dailyEligible);
+        const stage=stageView(room);
+        const publications=peers.flatMap(peer=>[...peer.producers.values()].filter(producer=>!producer.closed&&!producer.paused&&
+          peer.grant.actions.includes(producer.kind==='audio'?'publish_audio':producer.appData.source==='screen'?'publish_screen':'publish_video'))
+          .map(producer=>({producer,shard:peer.shard,connection:peer.grant.connection,authority:peer.authority})));
+        const audible=publications.filter(p=>p.producer.kind==='audio');
+        const loudest=room.audio.rank(audible.map(p=>p.producer.id),performance.now())[0];
+        const selected=stage.active?stage.members:publications.filter(p=>p.producer.kind==='video'&&p.producer.appData.source!=='screen').map(p=>p.producer.id);
+        return {
+          members:peers.slice(0,25).map(p=>({connection:p.grant.connection,name:p.grant.display_name??p.grant.subject})),
+          spotlight:stage.spotlight, activeSpeaker:audible.find(p=>p.producer.id===loudest)?.connection??null,
+          stage:selected, publications:publications.filter(p=>p.producer.kind==='audio'||p.producer.appData.source==='screen'||selected.includes(p.producer.id)),
+        };
+      });
+      return;
+    }
     let peer: Peer | undefined, room: Room | undefined;
     const authDeadline = setTimeout(
       () => ws.close(4001, "join timeout"),
@@ -875,13 +934,17 @@ export async function start(
                 if (!peer!.grant.actions.includes(action)) throw new AuthError("action_denied",action);
               };
               switch (m.method) {
-                case 'toggleTranscription': {
+                case 'toggleCapture': case 'toggleTranscription': {
                   if(typeof b.enabled!=='boolean')throw new AuthError('invalid_request','Expected enabled boolean');
+                  if(m.method==='toggleCapture'&&b.enabled&&b.outputs===undefined)throw new AuthError('invalid_capture_request','Select capture outputs');
                   const actor=peer, activeRoom=room;
+                  const address=server.address();
                   result=await room.transcription.toggle(b.enabled,{
                     role:actor.grant.role,encrypted:actor.grant.e2ee_required,title:room.captionTitle,
                     authorized:()=>activeRoom.peers.has(actor)&&dailyEligible(actor)&&['host','cohost'].includes(actor.grant.role??''),
-                  });
+                    recording:address&&typeof address!=='string'?{recording_url:'ws://127.0.0.1:'+address.port+'/signal',
+                      connection:actor.grant.connection,generation:actor.shard.generation}:undefined,
+                  },m.method==='toggleCapture'?b.outputs:undefined);
                   break;
                 }
                 case 'toggleCaptions': {

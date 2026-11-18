@@ -1,4 +1,5 @@
-export type TranscriptionState={capture:string;state:'capturing'|'stopped';started_ms:number;max_ms:number;reason?:string};
+export type CaptureOutputs={video:boolean;transcription:boolean};
+export type TranscriptionState={outputs?:CaptureOutputs;transcription_interrupted?:boolean;video_interrupted?:boolean;capture:string;state:'capturing'|'stopped';started_ms:number;max_ms:number;reason?:string};
 import {applyCaptionEvent,CAPTIONS_OFF,type CaptionEvent,type CaptionsState} from './captions.js';
 export type {Caption,CaptionEvent,CaptionStatus,CaptionsState} from './captions.js';
 import {RoomDataClient} from "./room-data.js";
@@ -94,6 +95,9 @@ export class Call {
   onTranscription?: (state:TranscriptionState|undefined)=>void;
   toggleTranscription(enabled:boolean):Promise<TranscriptionState|undefined>{
     return this.request('toggleTranscription',{enabled});
+  }
+  toggleCapture(enabled:boolean,outputs?:CaptureOutputs):Promise<TranscriptionState|undefined>{
+    return this.request('toggleCapture',{enabled,outputs},15000);
   }
   private receiveTranscription(state:TranscriptionState|undefined){
     this.transcription=state;

@@ -1,0 +1,75 @@
+import {execFile} from 'node:child_process';
+import {appendFile,open,readFile,rename,rm,statfs} from 'node:fs/promises';
+import {dirname,join} from 'node:path';
+import {promisify} from 'node:util';
+
+const execute=promisify(execFile);
+
+export class Segments {
+ readonly source:string;
+ readonly index:string;
+ private bytes=0;
+ private count=0;
+
+ constructor(directory:string,private allowance:number,private floor:number){
+  this.source=join(directory,'source.webm');
+  this.index=join(directory,'segments.jsonl');
+ }
+
+ async write(encoded:string){
+  const data=Buffer.from(encoded,'base64');
+  const disk=await statfs(dirname(this.source));
+  if(!data.length||data.length>2*1024**2||this.bytes+data.length>this.allowance
+   ||disk.bavail*disk.bsize-data.length<this.floor+this.allowance)throw Error('recording_budget');
+  const media=await open(this.source,'a',0o600);
+  try{await media.writeFile(data);await media.datasync();}finally{await media.close();}
+  this.bytes+=data.length;
+  await appendFile(this.index,JSON.stringify({segment:++this.count,bytes:this.bytes,at:Date.now()})+'\n',{mode:0o600,flush:true});
+  if(this.count===1){
+   for(const path of [dirname(this.source),dirname(dirname(this.source))]){
+    const dir=await open(path,'r');
+    try{await dir.sync();}finally{await dir.close();}
+   }
+  }
+ }
+
+ /** Remove uncommitted tail bytes before remuxing a lost attempt. */
+ async recover(){
+  const index=await readFile(this.index,'utf8').catch(()=> '');
+  const rows=index.split('\n').slice(0,-1);
+  if(!rows.length)return false;
+  const last=JSON.parse(rows.at(-1)!);
+  const media=await open(this.source,'r+');
+  try{
+   if((await media.stat()).size<last.bytes)throw Error('recording_source_lost');
+   await media.truncate(last.bytes);
+   await media.datasync();
+  }finally{await media.close();}
+  return true;
+ }
+}
+
+export async function finalize(source:string,target:string,tools:{ffmpeg:string;ffprobe:string},allowance:number,signal?:AbortSignal){
+ const temporary=target+'.tmp';
+ try{
+  await execute(tools.ffmpeg,['-hide_banner','-v','error','-nostdin','-y','-threads','2',
+   '-i',source,'-map','0:v:0','-map','0:a:0','-c:v','libx264','-preset','ultrafast','-b:v','550k',
+   '-maxrate','650k','-bufsize','1300k','-pix_fmt','yuv420p','-threads','2','-c:a','aac','-b:a','64k',
+   '-r','30','-fs',String(allowance),'-movflags','+faststart','-f','mp4',temporary],{timeout:3_600_000,signal});
+  const {stdout}=await execute(tools.ffprobe,['-v','error','-show_streams','-show_format','-of','json',temporary],{timeout:15000,signal});
+  const probe=JSON.parse(stdout);
+  const video=probe.streams.find((s:{codec_name:string})=>s.codec_name==='h264');
+  const sound=probe.streams.find((s:{codec_name:string})=>s.codec_name==='aac');
+  const duration=Math.round(Number(probe.format.duration)*1000);
+  if(!video||video.width!==1280||video.height!==720||video.r_frame_rate!=='30/1'||!sound||!Number.isSafeInteger(duration)||duration<=0)
+   throw Error('invalid_composition');
+  const file=await open(temporary,'r+');
+  try{await file.datasync();}finally{await file.close();}
+  await rename(temporary,target);
+  const directory=await open(dirname(target),'r');
+  try{await directory.sync();}finally{await directory.close();}
+  return duration;
+ }finally{
+  await rm(temporary,{force:true});
+ }
+}

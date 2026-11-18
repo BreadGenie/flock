@@ -1,0 +1,199 @@
+import {Device,type types} from 'mediasoup-client';
+
+type Member={connection:string;name:string};
+type Publication={id:string;connection:string;shard:string;kind:'audio'|'video';source:string};
+type Snapshot={version:1;revision:number;observedMs:number;members:Member[];stage:string[];
+ spotlight:string|null;activeSpeaker:string|null;publications:Publication[]};
+type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
+
+/** Application renderer contract v1. Draw a frame synchronously to the supplied canvas. */
+type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
+declare global {
+ interface Window {
+  jetbridgeRenderer?:Renderer;
+  recorderRequest:(method:string,data?:unknown)=>Promise<any>;
+  recorderSegment:(segment:string)=>Promise<void>;
+  jetbridgeCapture:{start:()=>Promise<void>;stop:()=>Promise<void>;failure:()=>boolean};
+ }
+}
+
+const canvas=document.querySelector('canvas')??document.body.appendChild(document.createElement('canvas'));
+canvas.width=1280;
+canvas.height=720;
+const context=canvas.getContext('2d',{alpha:false})!;
+const audio=new AudioContext({sampleRate:48000});
+const mix=audio.createDynamicsCompressor();
+const destination=audio.createMediaStreamDestination();
+mix.connect(destination);
+const feeds=new Map<string,{consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement}>();
+const transports=new Map<string,{transport:types.Transport;device:Device}>();
+let snapshot:Snapshot|undefined;
+let recorder:MediaRecorder|undefined;
+let failed=false, stopping=false, refreshing:Promise<void>|undefined;
+let writes=Promise.resolve();
+let pending=0;
+
+function drawTile(member:Member,video:HTMLVideoElement|undefined,x:number,y:number,width:number,height:number,highlight:boolean){
+ context.fillStyle=highlight?'#496bfa':'#28364e';
+ context.fillRect(x,y,width,height);
+ if(video?.readyState&&video.videoWidth){
+  const scale=Math.min((width-4)/video.videoWidth,(height-4)/video.videoHeight);
+  const w=scale*video.videoWidth,h=scale*video.videoHeight;
+  context.drawImage(video,x+(width-w)/2,y+(height-h)/2,w,h);
+ }else{
+  context.fillStyle='#d5dcf1';
+  context.font='38px system-ui';
+  context.textAlign='center';
+  context.fillText(member.name.slice(0,1).toUpperCase(),x+width/2,y+height/2);
+ }
+ context.fillStyle='#0e1629';
+ context.fillRect(x+2,y+height-30,width-4,28);
+ context.textAlign='left';
+ context.font='16px system-ui';
+ context.fillStyle='#fff';
+ context.fillText(member.name,x+10,y+height-10,width-20);
+}
+
+function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame){
+ ctx.fillStyle='#111827';
+ ctx.fillRect(0,0,1280,720);
+ const shares=state.publications.filter(p=>p.source==='screen'&&p.kind==='video');
+ const camera=new Map(state.publications.filter(p=>state.stage.includes(p.id)).map(p=>[p.connection,p.id]));
+ const priority=[...new Set([state.spotlight,...state.stage].filter(Boolean))];
+ const order=(member:Member)=>{const i=priority.indexOf(camera.get(member.connection)??'');return i<0?priority.length:i;};
+ const members=[...state.members].sort((a,b)=>order(a)-order(b));
+ if(shares.length){
+  const share=shares[0];
+  const owner=members.find(m=>m.connection===share.connection);
+  drawTile({connection:share.connection,name:(owner?.name??'Participant')+' · Screen share'},videos.get(share.id),12,12,978,696,false);
+ }
+ const visible=members.slice(0,shares.length?6:25);
+ if(!visible.length)return;
+ const columns=shares.length?1:Math.ceil(Math.sqrt(visible.length));
+ const rows=Math.ceil(visible.length/columns);
+ const x=shares.length?1000:12;
+ const w=(1268-x)/columns,h=696/rows;
+ visible.forEach((member,i)=>drawTile(member,videos.get(camera.get(member.connection)??''),x+(i%columns)*w,
+  12+Math.floor(i/columns)*h,w-8,h-8,state.activeSpeaker===member.connection));
+}
+
+function frame(){
+ if(!snapshot)return;
+ const videos=new Map<string,HTMLVideoElement>();
+ for(const [id,feed] of feeds)if(feed.video)videos.set(id,feed.video);
+ const renderer=window.jetbridgeRenderer;
+ if(renderer&&renderer.version!==1)throw Error('renderer_version');
+ if(renderer)renderer.draw(context,{snapshot,videos});
+ else drawDefault(context,{snapshot,videos});
+}
+
+async function attach(publication:Publication){
+ let receiver=transports.get(publication.shard);
+ if(!receiver){
+  const {routerRtpCapabilities,...parameters}=await window.recorderRequest('transport',{publication:publication.id});
+  const device=new Device();
+  await device.load({routerRtpCapabilities});
+  const transport=device.createRecvTransport(parameters);
+  transport.on('connect',({dtlsParameters},ok,error)=>{
+   void window.recorderRequest('connect',{transport:transport.id,dtlsParameters}).then(ok,error);
+  });
+  receiver={device,transport};
+  transports.set(publication.shard,receiver);
+ }
+ const {device,transport}=receiver;
+ const options=await window.recorderRequest('consume',{transport:transport.id,publication:publication.id,rtpCapabilities:device.recvRtpCapabilities});
+ const consumer=await transport.consume(options);
+ const stream=new MediaStream([consumer.track]);
+ const feed:{consumer:types.Consumer;video?:HTMLVideoElement;audio?:MediaStreamAudioSourceNode;player?:HTMLAudioElement}={consumer};
+ if(publication.kind==='audio'){
+  // Chromium starts the remote audio playout pipeline when a media element
+  // consumes the track. Route the same track into the capture mix.
+  const player=document.createElement('audio');
+  player.volume=0;
+  player.srcObject=stream;
+  void player.play().catch(()=>{});
+  feed.player=player;
+  feed.audio=audio.createMediaStreamSource(stream);
+  feed.audio.connect(mix);
+ }else{
+  feed.video=document.createElement('video');
+  feed.video.muted=true;
+  feed.video.playsInline=true;
+  feed.video.srcObject=stream;
+  void feed.video.play().catch(()=>{});
+ }
+ feeds.set(publication.id,feed);
+ await window.recorderRequest('resume',{consumer:consumer.id});
+}
+
+async function refresh(){
+ const next:Snapshot=await window.recorderRequest('snapshot');
+ if(next.version!==1||next.revision<=(snapshot?.revision??0))throw Error('projection_version');
+ const live=new Set(next.publications.map(p=>p.id));
+ for(const [id,feed] of feeds)if(!live.has(id)){
+  feed.audio?.disconnect();
+  if(feed.video)feed.video.srcObject=null;
+  if(feed.player)feed.player.srcObject=null;
+  feed.consumer.close();
+  feeds.delete(id);
+  await window.recorderRequest('release',{consumer:feed.consumer.id});
+ }
+ // Device initialization and DTLS are serialized per renderer so one shard
+ // cannot accidentally get two concurrent receive transports.
+ for(const publication of next.publications)if(!feeds.has(publication.id))await attach(publication);
+ snapshot=next;
+}
+
+window.jetbridgeCapture={
+ async start(){
+  await audio.resume();
+  await refresh();
+  const initial=[...feeds.values()].flatMap(f=>f.video?[f.video]:[]);
+  const deadline=performance.now()+2800;
+  while(initial.some(video=>video.readyState<2)){
+   if(performance.now()>deadline)throw Error('projection_timeout');
+   await new Promise(resolve=>setTimeout(resolve,30));
+  }
+  frame();
+  await new Promise(requestAnimationFrame);
+  frame();
+  const stream=canvas.captureStream(30);
+  stream.addTrack(destination.stream.getAudioTracks()[0]);
+  recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:550_000,audioBitsPerSecond:64_000});
+  recorder.addEventListener('error',()=>{failed=true;});
+  recorder.ondataavailable=({data})=>{
+   if(!data.size||failed)return;
+   if(++pending>5){failed=true;return;}
+   writes=writes.then(async()=>{
+    const bytes=new Uint8Array(await data.arrayBuffer());
+    let binary='';
+    for(let offset=0;offset<bytes.length;offset+=8192)binary+=String.fromCharCode(...bytes.subarray(offset,offset+8192));
+    await window.recorderSegment(btoa(binary));
+   }).catch(()=>{failed=true;}).finally(()=>{pending--;});
+  };
+  recorder.start(1000);
+  const render=()=>{
+   if(stopping)return;
+   try{frame();}catch{failed=true;}
+   requestAnimationFrame(render);
+  };
+  requestAnimationFrame(render);
+  const poll=()=>{
+   if(!stopping&&!failed){
+    refreshing=refresh().catch(()=>{failed=true;});
+    void refreshing.then(()=>setTimeout(poll,300));
+   }
+  };
+  setTimeout(poll,300);
+ },
+ async stop(){
+  stopping=true;
+  if(recorder&&recorder.state!=='inactive'){
+   const complete=new Promise<void>(resolve=>recorder!.addEventListener('stop',()=>resolve(),{once:true}));
+   recorder.stop();
+   await complete;
+  }
+  await writes;
+ },
+ failure:()=>failed,
+};
