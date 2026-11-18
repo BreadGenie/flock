@@ -271,6 +271,6 @@ def application(action, project, body):
                       (runs.milliseconds(), row.id))
         return dict(acknowledged=True)
     if action == 'delete' and output.acknowledged is not None:
-        frappe.db.sql('update jb_recording set deleted=1 where capture=%s', row.id)
+        frappe.db.sql('update jb_recording set deleted=1,artifact=null where capture=%s', row.id)
         return dict(deleted=True)
     raise ControlError('not_found')
