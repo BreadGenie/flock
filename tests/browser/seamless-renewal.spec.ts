@@ -140,6 +140,9 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
             await sender.setParameters(parameters);
           }, injectionLayer);
           await injected;
+          // Keep the grant request in flight until native inactivity can
+          // trigger a downswitch. Renewal otherwise reapplies sender demand.
+          await new Promise(resolve => setTimeout(resolve, 2000));
         }
         const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:control?300:24,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
         const body=await response.text();
