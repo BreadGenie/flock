@@ -11,6 +11,7 @@ const pipes=await Promise.all(routers.map(r=>r.createPipeTransport({listenInfo:{
 for(const t of [...sources,endpoint,...pipes])await deadlines(t,bootMs()+120000,bootMs()+60000);
 const config=(t:mediasoup.types.WebRtcTransport)=>({id:t.id,iceParameters:t.iceParameters,iceCandidates:t.iceCandidates,dtlsParameters:t.dtlsParameters});
 const publications:mediasoup.types.Producer[]=[];
+let targetPipeClosedAt:number|undefined;
 const paths:{source:mediasoup.types.Producer;pipe:mediasoup.types.Consumer;remote:mediasoup.types.Producer;consumer:mediasoup.types.Consumer}[]=[];
 async function bounds(path:typeof paths[number],kind:string,until:number,fault?:string){
  const future=bootMs()+45000;
@@ -45,6 +46,7 @@ process.on('message',(message:any)=>{void (async()=>{
   }
   case 'resume':for(const p of paths)await p.consumer.resume();result={ok:true};break;
   case 'arm':{
+   paths[0].pipe.observer.once('close',()=>{targetPipeClosedAt=bootMs();});
    let deadline:number;
    if(b.kind==='revocation'){
     paths[0].source.close();paths[0].pipe.close();paths[0].remote.close();paths[0].consumer.close();
@@ -52,6 +54,7 @@ process.on('message',(message:any)=>{void (async()=>{
    }else{deadline=bootMs()+2000;await bounds(paths[0],b.kind,deadline,b.fault);} 
    await Promise.all(workers.map(w=>w.dump()));result={deadline};break;
   }
+  case 'targetPipeClosedAt':result=targetPipeClosedAt;break;
   case 'close':await close();if(process.send)process.send({id:message.id,result:{ok:true}},()=>process.exit(0));else process.exit(0);return;
   default:throw Error('Unknown fixture command');
  }
