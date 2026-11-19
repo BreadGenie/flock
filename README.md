@@ -67,11 +67,12 @@ Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its
 
 The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
 
-The Linux x64 install downloads the pinned worker and matching Node bindings
+The Linux x64 install keeps the upstream npm bindings and downloads the pinned Worker
 from the private mediasoup fork. Use GitHub CLI authentication with read access
 to the repository. For an offline install, cache the verified assets in
 `.dev/mediasoup-release/<tag>` or set `JETBRIDGE_MEDIASOUP_RELEASE_DIR` to the
-directory containing them. The installer checks both digests before installing.
+directory containing them. The installer checks the Worker digest before installing. The gateway supervisor
+uses Linux pidfds and requires Python 3.13 or later.
 
 To build from source offline, prepare a clean checkout of the fork at the
 commit in `scripts/mediasoup-release.json` while you have network access. Run

@@ -543,10 +543,10 @@ mediasoup-client@3.18.8:
     sdp-transform "^3.0.0"
     supports-color "^10.2.2"
 
-mediasoup@3.31.0:
-  version "3.31.0"
-  resolved "https://registry.yarnpkg.com/mediasoup/-/mediasoup-3.31.0.tgz#5297f829a6710dc9c00cb27e8c0eae3d26b4778b"
-  integrity sha512-q0Vuw2ID+kxmgG7BtNcGVvkWxyUI2iAdVkgxLi/xOHsPaMYMijNiKfmjf5gd31Bhb58DeL9i5uclgmTH+V6m+Q==
+mediasoup@3.32.2:
+  version "3.32.2"
+  resolved "https://registry.yarnpkg.com/mediasoup/-/mediasoup-3.32.2.tgz#62f91349353487589a95733825d34412e95493a6"
+  integrity sha512-VAcQDpWBjoWLrRMrN2AlVxuPzgdOwPOwBN1Gw0/MuWohe8R42kkD8V99SNqO1SjjrDjuqAgeJ9aMi8k4FoSFVA==
   dependencies:
     debug "^4.4.3"
     flatbuffers "^25.9.23"
