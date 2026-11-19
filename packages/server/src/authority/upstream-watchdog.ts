@@ -89,7 +89,9 @@ export async function superviseWorker(worker: types.Worker, bootMs: () => number
 }
 
 export function armUpstreamResource(transport: types.Transport, deadline: number, stream = transport.id) {
-  const registration = tracked.get(transport)?.get(stream);
-  if (!registration) throw new Error('Upstream deadline resource is unavailable or closed');
+  const resources = tracked.get(transport);
+  if (!resources) throw new Error('Upstream deadline resource is not registered');
+  const registration = resources.get(stream);
+  if (!registration) throw new Error('jetbridge_deadline_expired');
   return registration.arm(Math.floor(deadline));
 }
