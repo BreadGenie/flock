@@ -15,6 +15,7 @@ def after_migrate():
         ('Connection Intent', ['project', 'connection_id']),
         ('Usage Generation', ['project', 'source_id', 'boot_id', 'execution_generation', 'leg_type']),
         ('Usage Sequence', ['generation', 'sequence']),
+        ('Usage Finalization', ['project', 'period']),
         ('Usage Ledger Entry', ['usage_generation', 'sequence']),
     ]:
         frappe.db.add_unique(doctype, fields)
@@ -25,6 +26,8 @@ def after_migrate():
         ('Usage Ledger Entry', ['project', 'session']),
         ('Usage Ledger Entry', ['project', 'connection', 'leg_type', 'disposition', 'window_end']),
         ('Usage Revision', ['project', 'period', 'sealed']),
+        ('Usage Finalization', ['archived_at', 'hold', 'effective_finalized_at']),
+        ('Usage Evidence Archive', ['project', 'session']),
         ('Usage Quarantine Receipt', ['project', 'connection']),
         ('Usage Quarantine Receipt', ['project', 'session']),
         ('Outbox', ['delivered_at', 'topic']),
