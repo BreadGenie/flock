@@ -1,4 +1,4 @@
-// Native public-media fixture; the parent observes UDP while this controller stops.
+// The parent observes the gateway closing individual resources over the UDP path.
 import * as mediasoup from 'mediasoup';
 import {once} from 'node:events';
 import {bootMs,deadlines,streamDeadlines,createAuthorityWorker} from '../../packages/server/src/authority/native.js';

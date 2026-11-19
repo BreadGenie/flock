@@ -120,7 +120,10 @@ export async function start(
     ownCleanup(connectionReleases);
   };
   let pool:ExecutionPool;
-  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??125),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onFailure:async shards=>{
+  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??125),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
+    console.error('Media authority supervisor unavailable');
+    for(const room of [...rooms.values()])for(const peer of [...room.peers])expire(peer,room,'replacement_unavailable');
+  },onFailure:async shards=>{
     for(const room of [...rooms.values()])for(const shard of shards)if(room.shards.has(shard)){
       room.shards.delete(shard);
       for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room);peer.ws.close(1012,'worker_replaced');}
@@ -438,7 +441,8 @@ export async function start(
     res.setHeader("Content-Type", "application/json");
     try {
       if (req.url === "/health") {
-        res.end(JSON.stringify({ status: "ok", transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        if(!pool.authorityAvailable)res.statusCode=503;
+        res.end(JSON.stringify({ status: pool.authorityAvailable?"ok":"authority_unavailable", transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
 
@@ -746,6 +750,7 @@ export async function start(
               clearTimeout(authDeadline);clearTimeout(lobbyTimer);
               lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number((result as any).expires_at)*1000)-Date.now()));
             } else if (m.method === "join") {
+              pool.assertAuthority();
               if (peer) throw new AuthError("invalid_state", "Already joined");
 
               if (b.protocol !== 1)
@@ -803,6 +808,7 @@ export async function start(
                 const g = await store.call<Grant>("admit", { token: b.token, project: b.project, room: b.room, protocol: b.protocol, generation: home.shard.generation, operation_id: randomUUID() }, timing=>{scaleTiming.admit=timing;});
                 admitted=g;
                 clearTimeout(lobbyTimer);lobbyGrant=undefined;
+                pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 if(b.initialReceiverDemand!==undefined&&!g.actions.includes('subscribe'))throw new AuthError('action_denied','Initial receiver intent requires subscribe');
                 key = roomKey(g.project, g.room);
@@ -851,6 +857,7 @@ export async function start(
                 // A rejected join releases its activation in the catch handler.
                 if (room.peers.size >= participantLimit) throw new AuthError("room_full",`Room is full (maximum ${participantLimit} participants)`);
 
+                pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
                 peer = {
                   shard:home.shard,releaseHome:home.release,drained:()=>queue,
@@ -914,7 +921,9 @@ export async function start(
             } else {
               if (!peer || !room || !room.peers.has(peer))
                 throw new AuthError("not_joined", "Join first");
-              if (peer.grant.exp <= Date.now() / 1000)
+              pool.assertAuthority();
+              if(bootMs()>=peer.shard.lease)throw new AuthError('lease_expired','Execution lease expired');
+              if (bootMs()>=peer.authority || peer.grant.exp <= Date.now() / 1000)
                 throw new AuthError("grant_expired", "Grant expired");
               // All resources resolve through the authenticated connection; client scope never selects a room.
               if (b.project !== undefined || b.room !== undefined)
@@ -1006,6 +1015,7 @@ export async function start(
                 case "renew": {
                   const before = bootMs();
                   const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
+                  pool.assertAuthority();
                   if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
                   // Apply the new policy before extending any native deadline.
                   // A reduced grant cannot borrow its old authority's streams.
@@ -1035,6 +1045,7 @@ export async function start(
                   for (const {transport} of peer.transports.values()) await deadlines(transport,next,peer.shard.lease);
                   peer.grant = g; peer.authority = next;
                   if(peer.producers.size)await refreshOrigins(room,peer);
+                  pool.assertAuthority();
                   meter.renew(g.connection,g.exp,g.jti);
                   clearTimeout(peer.timer);
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
@@ -1064,7 +1075,7 @@ export async function start(
                     enableUdp: true,
                     enableTcp: options.testRtcTcp??false,
                   });
-                  await deadlines(t,peer.authority,peer.shard.lease);
+                  try{await deadlines(t,peer.authority,peer.shard.lease);}catch(error){t.close();throw error;}
                   meter.track(t, {project:peer.grant.project,connection:peer.grant.connection,execution_generation:peer.shard.generation,jti:peer.grant.jti,exp:peer.grant.exp});
                   peer.transports.set(t.id, {
                     transport: t,

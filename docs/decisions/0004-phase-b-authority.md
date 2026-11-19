@@ -55,8 +55,7 @@ router close plus channel barrier permits trusted fleet retirement; unexpected
 process loss does not. Retired generations cannot renew. The control fleet
 bearer is trusted and private; it is not a production signed lease validator.
 
-The installation and binding build described below were superseded by
-[decision 0027](0027-mediasoup-fork.md). The native expiry contract still applies.
+The mechanism below records the original design. [Decision 0029](0029-gateway-media-authority.md) supersedes its native expiry contract. [Decision 0027](0027-mediasoup-fork.md) covers Worker installation.
 
 ## Native mechanism and qualification boundary
 

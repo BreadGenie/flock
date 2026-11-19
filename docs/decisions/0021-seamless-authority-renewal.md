@@ -1,6 +1,8 @@
 # 0021 — Preserve authorized media across authority renewal
 
 2026-11-17. Amends decision 0004's transport reconstruction contract.
+[Decision 0029](0029-gateway-media-authority.md) moves deadline enforcement to
+the gateway and its supervisor.
 The previous renewal ended every Publication Activation and receive track even
 when permissions were unchanged, interrupting otherwise healthy calls.
 

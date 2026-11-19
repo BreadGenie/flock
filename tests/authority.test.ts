@@ -82,3 +82,38 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
   if(child && child.exitCode===null){const exited=once(child,'exit');child.kill('SIGTERM');await exited;}
  }
 });
+
+test('supervisor exit closes active authority and refuses admission with a fresh grant', {timeout:15000}, async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {once}=await import('node:events');
+ const children=()=>readFileSync(`/proc/self/task/${process.pid}/children`,'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
+ const existing=new Set(children());
+ const app=await start({port:0,rtcPort:50098});
+ const sockets:WebSocket[]=[];
+ const port=(app.server.address() as {port:number}).port;
+ const base='http://127.0.0.1:'+port;
+ const room='supervisor-'+randomUUID();
+ const mint=async(subject:string)=> (await fetch(base+'/v1/grants',{method:'POST',
+  headers:{authorization:`Bearer ${fixture.alpha.secret}`},
+  body:JSON.stringify({room,subject})})).json();
+ try{
+  const member=client(base.replace('http:','ws:')+'/signal');sockets.push(member.ws);
+  await member.ready;
+  assert.ok((await member.request('join',{...await mint('member'),protocol:1})).result);
+  assert.ok((await member.request('createTransport',{direction:'send'})).result);
+  const renewed=await member.request('renew',await mint('member'));
+  assert.equal(renewed.result?.renewed,true,renewed.error?.code+': '+renewed.error?.message);
+  const fresh=await mint('new-member');
+  const supervisor=children().find(pid=>!existing.has(pid)&&readFileSync(`/proc/${pid}/cmdline`,'utf8').includes('mediasoup-deadline-watchdog.py'));
+  assert.ok(supervisor);
+  const closed=once(member.ws,'close');
+  process.kill(supervisor,'SIGKILL');
+  const [code,reason]=await closed;
+  assert.equal(code,4003);
+  assert.equal(reason.toString(),'replacement_unavailable');
+  assert.equal((await fetch(base+'/health')).status,503);
+  const newcomer=client(base.replace('http:','ws:')+'/signal');sockets.push(newcomer.ws);
+  await newcomer.ready;
+  assert.equal((await newcomer.request('join',{...fresh,protocol:1})).error?.code,'replacement_unavailable');
+ }finally{for(const ws of sockets)ws.terminate();await app.close();}
+});
