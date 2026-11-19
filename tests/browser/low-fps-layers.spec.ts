@@ -5,6 +5,8 @@ type LayerChange = {at: number; receiver: number; consumer: string; producer: st
   spatial: number | null; temporal: number | null; revision: number};
 type SenderDemand = {at: number; producer: string; layer: number; revision: number};
 
+test.skip(!process.env.LAYER_FPS, 'Run under the paired low-fps harness');
+
 test('steady camera layer timing', async ({browser}) => {
   const fps = Number(process.env.LAYER_FPS);
   const canvasCamera = browser.browserType().name() === 'firefox';
