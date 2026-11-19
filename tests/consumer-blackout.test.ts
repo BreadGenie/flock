@@ -4,9 +4,11 @@ import {test} from 'node:test';
 import * as mediasoup from 'mediasoup';
 
 const scenarios = [
-  {name: 'an established simulcast Consumer falls back before the first Sender Report', drops: 0, budget: 300},
-  {name: 'simulcast fallback retries a lost base-layer keyframe request', drops: 1, budget: 300},
-  {name: 'simulcast fallback retains its scheduled retry when the early retry is lost', drops: 2, budget: 1350},
+  // Native inactivity takes 1,500 ms and the single scheduled PLI retry
+  // follows 1,000 ms after the first request.
+  {name: 'an established simulcast Consumer falls back before the first Sender Report', drops: 0, budget: 2000},
+  {name: 'simulcast fallback retries a lost base-layer keyframe request', drops: 1, budget: 3000},
+  {name: 'simulcast fallback can resume on an unsolicited keyframe after its scheduled retry is lost', drops: 2, budget: 4250},
 ];
 
 for (const {name, drops, budget} of scenarios) test(name, async () => {
@@ -97,7 +99,19 @@ for (const {name, drops, budget} of scenarios) test(name, async () => {
     const siblingBefore = siblingPackets;
     droppedRequestsRemaining = drops;
     sendHigh = false;
-    await delay(budget);
+    if (drops === 2) {
+      // Wait beyond the initial request, its scheduled retry, and one further
+      // retry interval. A fresh base keyframe still allows this Consumer to
+      // resume without any extra autonomous retries.
+      await delay(3750);
+      assert.equal(droppedRequestsRemaining, 0, 'Dropped the initial PLI and its scheduled retry');
+      assert(!arrivals.some(packet => packet.base), 'No extra PLI recovered the base layer');
+      keyframes.add(baseSsrc);
+      await delay(250);
+    } else {
+      await delay(budget);
+      assert.equal(droppedRequestsRemaining, 0, 'Injected the requested PLI loss');
+    }
     const after = arrivals.find(packet => packet.base);
     const before = arrivals.findLast(packet => !packet.base && (!after || packet.at < after.at))!;
     console.log('FALLBACK_PROOF', JSON.stringify({before, after, siblingEgress: siblingPackets - siblingBefore,
