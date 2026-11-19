@@ -77,7 +77,6 @@ export class ExecutionPool{
    const shard=await pending.catch(()=>undefined);
    if(shard?.worker===slot.worker){this.stopped.add(shard.generation);this.inventory.delete(shard);this.shards.delete(key);affected.push(shard);}
   }
-  await this.options.onFailure?.(affected);
   for(const shard of affected){
    let delay=250;
    while(this.authorityAvailable){
@@ -94,6 +93,7 @@ export class ExecutionPool{
     }
    }
   }
+  await this.options.onFailure?.(affected);
   if(!this.authorityAvailable)return;
   const replacement=await this.spawn(slot.port,index);
   if(!this.authorityAvailable){replacement.worker.close();return;}
