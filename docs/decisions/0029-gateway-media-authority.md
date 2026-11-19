@@ -34,12 +34,14 @@ authority and both leases, then resumed by the normal readiness protocol.
 ## Gateway pause and supervisor failure
 
 Each gateway owns one detached Python supervisor. The gateway sends a heartbeat
-every 25 ms and the earliest pending deadline whenever a Worker's minimum
+every 100 ms and the earliest pending deadline whenever a Worker's minimum
 changes. The supervisor uses a Linux boottime timerfd and Worker pidfds it
 opens after verifying parent PID and process start time. It sends SIGKILL to
-a Worker with an overdue close, or to the active Workers if 200 ms have
-elapsed since the last heartbeat. The 200 ms budget uses twice the
-100 ms conservative shift to allow eight heartbeat intervals under load. The
+a Worker with an overdue close, or to the active Workers if 1,000 ms have
+elapsed since the last heartbeat. The heartbeat cadence uses the
+100 ms conservative shift, and the timeout allows ten intervals. The
+one-second budget also matches the gateway authority poll interval. Shorter
+100 ms and 200 ms budgets caused Worker loss during responsive call workloads. The
 absolute deadline remains an independent cutoff, including when it falls
 before the heartbeat timeout. Late heartbeats or deadline updates cannot
 clear a missed bound. The supervisor drains queued messages in boottime

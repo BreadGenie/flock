@@ -68,7 +68,7 @@ test('a supervisor scheduling delay preserves a Worker when the gateway kept sen
   const supervisor=children().find(pid=>!existing.has(pid)&&readFileSync(`/proc/${pid}/cmdline`,'utf8').includes('mediasoup-deadline-watchdog.py'));
   assert.ok(supervisor);
   process.kill(supervisor,'SIGSTOP');paused=supervisor;
-  await new Promise(r=>setTimeout(r,225));
+  await new Promise(r=>setTimeout(r,1250));
   process.kill(supervisor,'SIGCONT');paused=undefined;
   await new Promise(r=>setTimeout(r,125));
   assert.equal(transport.closed,false);
@@ -105,4 +105,18 @@ test('Worker recovery retries a transient Control retirement timeout', {timeout:
   assert.equal(row.available,true);
   assert.notEqual(row.pid,original);
  }finally{await pool.close();}
+});
+
+test('a short gateway scheduling stall preserves live resources before their deadlines', {timeout:10000}, async()=>{
+ const worker=await createAuthorityWorker();
+ try{
+  const router=await worker.createRouter();
+  const transport=await router.createDirectTransport();
+  await deadlines(transport,bootMs()+3000,bootMs()+3000);
+  // Model a scheduling pause longer than the rejected 200 ms heartbeat
+  // budget while the independently scheduled supervisor remains active.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,350);
+  await worker.dump();
+  assert.equal(transport.closed,false);
+ }finally{worker.close();}
 });

@@ -34,13 +34,14 @@ test('RoomPipes authorizes each publication before creating its pipe stream',asy
 
 // The independent packet sender stays live through both responsive expiry and
 // a process pause. The sink checks the origin timestamps over UDP.
-const expiryCases:[string,string,number?,boolean?][]=[
+const expiryCases:[string,string,number?,('heartbeat'|'deadline')?][]=[
  ...[0,1,2,3].flatMap(i=>['authority','lease'].map((b):[string,string]=>[`transport-${i}`,b])),
  ...[0,1,2,3].flatMap(i=>['authority','sourceLease','destinationLease'].map((b):[string,string]=>[`stream-${i}`,b])),
  ['transport-1','lease',250],
- ['stream-1','authority',0,true],
+ ['stream-1','authority',0,'heartbeat'],
+ ['stream-1','authority',0,'deadline'],
 ];
-for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${pause?'SIGSTOP':'responsive'}: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
+for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${pause?'SIGSTOP '+pause:'responsive'}: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
  const {fork}=await import('node:child_process');
  const {once}=await import('node:events');
  const {readFileSync}=await import('node:fs');
@@ -70,7 +71,7 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   const positiveStarted=bootMs();
   while(packets<=5&&bootMs()-positiveStarted<3000)await wait(10);
   assert.ok(packets>5,'positive cross-Worker RTP control before short deadline');
-  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:700});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
+  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:700});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
   while(afterArm<=5&&bootMs()<armed.deadline-100)await wait(10);
   console.log('PIPE_POSITIVE_WINDOW',JSON.stringify({target,bound,armStarted,armReceived,positiveStarted,observed:bootMs(),deadline:armed.deadline,packets,afterArm,arrivedPackets,unaffected,lastPacket,lastOrigin,receiverDelay}));
   assert.ok(afterArm>5,'positive cross-Worker RTP control under short deadline');
@@ -79,17 +80,22 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   if(pause){child.kill('SIGSTOP');stopped=true;}
   // Drain the explicitly injected observation delay. Origin timestamps still
   // measure forwarding against the deadline or the last heartbeat window.
-  await wait(750+receiverDelay);
+  const cutoff=pause==='heartbeat'?pauseAt+1000:armed.deadline;
+  await wait(Math.max(0,cutoff+50+receiverDelay-bootMs()));
   const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(150);
   if(pause){
    assert.ok(unaffectedAtDeadline>5,'live neighbour had RTP before the gateway pause');
    assert.equal(unaffected,unaffectedAtDeadline,'unresponsive gateway must lose the Worker and its live neighbour');
-   assert.ok(lastOrigin<=pauseAt+200,'forwarding survived the supervisor heartbeat bound');
-   for(const pid of ready.workerPids){
+   assert.ok(lastOrigin<=cutoff,'forwarding survived the supervisor cutoff');
+   if(pause==='deadline')assert.ok(bootMs()<pauseAt+1000,'the independent deadline must fire before the heartbeat cutoff');
+   else assert.ok(bootMs()<armed.deadline,'the heartbeat must fire before the resource deadline');
+   for(const [index,pid] of ready.workerPids.entries()){
     let stat: string|undefined;
     try{stat=readFileSync(`/proc/${pid}/stat`,'utf8');}
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-    if(stat)assert.match(stat,/\) Z /,'the supervisor terminates the affected Worker while the gateway is stopped');
+    const terminated=!stat||/\) Z /.test(stat);
+    assert.equal(terminated,pause==='heartbeat'||index===0,
+     'only the Worker with a missed deadline dies while the heartbeat is within budget');
    }
   }
   else if(target.startsWith('stream'))assert.ok(unaffected>unaffectedAtDeadline+5,'unexpired publication on shared pipe stopped');

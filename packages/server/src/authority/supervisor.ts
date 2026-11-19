@@ -8,8 +8,8 @@ import {repoRoot} from '../paths.js';
 
 // /proc/uptime is CLOCK_BOOTTIME rounded down to a centisecond.
 export const bootMs = () => Math.round(Number(readFileSync('/proc/uptime','utf8').split(' ')[0])*1000);
-const heartbeatMs = 25;
-const heartbeatTimeoutMs = 200;
+const heartbeatMs = 100;
+const heartbeatTimeoutMs = 1000;
 const closeMarginMs = 75;
 const stopMarginMs = 20;
 const expired = () => new Error('jetbridge_deadline_expired');
