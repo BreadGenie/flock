@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Reduce low-fps Playwright logs to per-run counts and paired exact tests."""
 import argparse
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+import gzip
 import itertools
 import json
 from math import comb
@@ -34,26 +36,29 @@ def read_steady(lines, data):
         first, last = observed[0], observed[-1]
         width = max((row.get("width", 0) for _, row in observed), default=0)
         sent = counters(last[1])[0] - counters(first[1])[0]
-        last_progress, reference = first
+        first_frame = next(((at, row) for at, row in observed if counters(row)[0] > 0), None)
         run_stops = []
         worst = 0
-        for at, row in observed[1:]:
-            if counters(row) == counters(reference):
-                continue
-            worst = max(worst, at - last_progress)
-            if at - last_progress >= stop_ms:
-                run_stops.append((last_progress, at))
-            last_progress, reference = at, row
-        worst = max(worst, end - last_progress)
-        if end - last_progress >= stop_ms:
-            run_stops.append((last_progress, end))
+        if first_frame:
+            last_progress, reference = first_frame
+            for at, row in observed:
+                if at <= last_progress or counters(row) == counters(reference):
+                    continue
+                worst = max(worst, at - last_progress)
+                if at - last_progress >= stop_ms:
+                    run_stops.append((last_progress, at))
+                last_progress, reference = at, row
+            worst = max(worst, end - last_progress)
+            if end - last_progress >= stop_ms:
+                run_stops.append((last_progress, end))
         stops.extend((lo, hi, ssrc) for lo, hi in run_stops)
         senders.append({
             "ssrc": ssrc, "width": width, "rid": first[1].get("rid"),
             "first": counters(first[1]), "last": counters(last[1]), "fps": round(sent * 1000 / (last[0] - first[0]), 2),
-            "worst_progress_ms": round(worst, 1), "stops": len(run_stops),
+            "initial_silence_ms": round(first_frame[0] - start, 1) if first_frame else None,
+            "worst_progress_ms": round(worst, 1) if first_frame else None, "stops": len(run_stops),
         })
-    senders.sort(key=lambda s: s["width"])
+    senders.sort(key=lambda s: (s["rid"] is None, s["rid"] or "", s["width"]))
     known = {row["id"]: (row["currentLayers"]["spatialLayer"],
                          row["currentLayers"]["temporalLayer"]) for row in data["initial"]}
     changes = Counter()
@@ -97,19 +102,36 @@ def read_steady(lines, data):
 def read_renewal(traces):
     stops = []
     coverage = []
+    publishers = []
     for peer, rows in enumerate(traces):
         groups = defaultdict(list)
         demand = []
         parameters = []
+        # Chromium attaches the mediaSourceId only to the base simulcast
+        # report. This fixture has one RID-bearing video sender per PC.
+        cameras = {row["pc"]: row["producerId"] for row in rows
+                   if row["event"] == "outbound" and row.get("source") == "camera" and row.get("producerId")}
         for row in rows:
             if row["event"] == "senderDemand":
                 demand.append(row)
             elif row["event"] == "cameraEncodings":
                 parameters.append(row)
-            elif row["event"] == "outbound" and row.get("source") == "camera" and row.get("rid"):
-                groups[row["rid"]].append(row)
-        layers = sorted(groups.values(), key=lambda items: max(row.get("width", 0) for row in items))
+            elif row["event"] == "outbound" and row.get("kind") == "video" and row.get("rid"):
+                producer = cameras.get(row["pc"])
+                if producer:
+                    groups[row["rid"]].append({**row, "producerId": producer})
+        layers = sorted(groups.values(), key=lambda items: items[0]["rid"])
         coverage.append({layer[0]["rid"]: len(layer) for layer in layers})
+        publishers.append({
+            "peer": peer,
+            "layers": [{
+                "rid": layer[0]["rid"], "ssrc": layer[0]["ssrc"],
+                "frames": [layer[0].get("frames"), layer[-1].get("frames")],
+                "packets": [layer[0].get("packets"), layer[-1].get("packets")],
+                "quality_reasons": dict(Counter(row.get("qualityLimitationReason", "unreported") for row in layer)),
+            } for layer in layers],
+            "demand": demand, "parameters": parameters,
+        })
         if len(layers) < 2:
             continue
         top = layers[-1]
@@ -118,28 +140,36 @@ def read_renewal(traces):
         plateau = []
 
         def classify(end, resumed):
-            if end["at"] - last["at"] < 500:
+            if not last.get("frames") or end["at"] - last["at"] < 500:
                 return
-            lower_progress = any(len({row.get("packets") for row in layer
+            lower_progress = any(len({row.get("frames") for row in layer
                                       if last["at"] <= row["at"] <= end["at"]}) > 1 for layer in lower)
-            if not lower_progress:
-                return
             reasons = Counter(row.get("qualityLimitationReason", "unreported") for row in plateau)
             producer = last.get("producerId")
             relevant_demand = [row for row in demand if row["at"] <= end["at"]]
             before = [row for row in relevant_demand if row["at"] <= last["at"] - 500]
             nearby_demand = before[-1:] + [row for row in relevant_demand if row["at"] > last["at"] - 500]
-            top_disabled = any(any(pid == producer and value["layer"] < len(layers) - 1
-                                   for pid, value in row["demand"]) for row in nearby_demand)
             relevant_parameters = [row for row in parameters
                                    if row["producerId"] == producer and row["at"] <= end["at"]]
             before = [row for row in relevant_parameters if row["at"] <= last["at"] - 500]
             nearby_parameters = before[-1:] + [row for row in relevant_parameters if row["at"] > last["at"] - 500]
-            cause = ("Jetbridge demand" if top_disabled else
+            onset_demand = [row for row in nearby_demand if row["at"] <= last["at"] + 80]
+            onset_parameters = [row for row in nearby_parameters if row["at"] <= last["at"] + 80]
+            requested_lower = bool(onset_demand) and any(
+                pid == producer and value["layer"] < len(layers) - 1 for pid, value in onset_demand[-1]["demand"]
+            )
+            top_disabled = bool(onset_parameters) and any(
+                encoding.get("rid") == last["rid"] and not encoding["active"]
+                for encoding in onset_parameters[-1]["encodings"]
+            )
+            cause = ("Jetbridge demand" if requested_lower and top_disabled else
                      "CPU" if reasons["cpu"] > sum(reasons.values()) / 2 else
                      "bandwidth" if reasons["bandwidth"] > sum(reasons.values()) / 2 else "unknown")
             stops.append({
-                "peer": peer, "rid": last["rid"], "ssrc": last["ssrc"], "at": round(last["at"], 1),
+                "peer": peer, "rid": last["rid"], "ssrc": last["ssrc"],
+                "producer": last.get("producerId"), "at": round(last["at"], 1),
+                "lower_frames_advanced": lower_progress,
+                "lower_ssrcs": [layer[0]["ssrc"] for layer in lower],
                 "ms": round(end["at"] - last["at"], 1), "resumed": resumed,
                 "frames": last.get("framesSent", last.get("frames")), "packets": last.get("packets"),
                 "reasons": dict(reasons), "cause": cause, "demand": nearby_demand, "parameters": nearby_parameters,
@@ -155,7 +185,53 @@ def read_renewal(traces):
             plateau = []
         if plateau:
             classify(plateau[-1], False)
-    return dict(coverage=coverage, stops=stops)
+    return dict(coverage=coverage, publishers=publishers, stops=stops)
+
+
+def native_renewal(path, stops):
+    if not path.is_file():
+        return {"complete": False}
+    count = 0
+    watched = {ssrc: [] for stop in stops for ssrc in [stop["ssrc"], *stop["lower_ssrcs"]]}
+    markers = {ssrc: [] for ssrc in watched}
+    with gzip.open(path, "rt") as stream:
+        clock, mono, wall = stream.readline().strip().split(",")
+        offset = float(wall) - float(mono)
+        complete = False
+        for row in stream:
+            fields = row.strip().split(",")
+            if fields[0] == "end":
+                complete = clock == "clock" and fields[1:] == ["0", "0", "0"]
+            if fields[:2] != ["rtp", "in"] or fields[9] != "0" or int(fields[10]) <= 0:
+                continue
+            count += 1
+            ssrc = int(fields[5])
+            if ssrc in watched:
+                at = float(fields[4]) + offset
+                watched[ssrc].append(at)
+                if fields[8] == "1":
+                    markers[ssrc].append(at)
+    for packets in itertools.chain(watched.values(), markers.values()):
+        packets.sort()
+    for stop in stops:
+        packets = watched[stop["ssrc"]]
+        at = stop["at"]
+        before = bisect_right(packets, at)
+        after = bisect_left(packets, at + stop["ms"])
+        # Inspect frame boundaries on all encodings. Lower-layer packet
+        # activity alone (padding or another packet from the same frame)
+        # does not establish that the lower layers remained live.
+        windows = {}
+        for ssrc in [stop["ssrc"], *stop["lower_ssrcs"]]:
+            frames = markers[ssrc]
+            begin = bisect_left(frames, at - 100)
+            end = bisect_right(frames, at + stop["ms"] + 100)
+            windows[ssrc] = frames[begin:end]
+        stop["native_ingress"] = {
+            "packets_during": after - before, "last_before": packets[before - 1] if before else None,
+            "first_after": packets[after] if after < len(packets) else None, "frame_markers": windows,
+        }
+    return {"complete": complete, "ingress_packets": count}
 
 
 def sign(a, b):
@@ -178,14 +254,18 @@ def main():
                 continue
             browser, case, fps, repeat, arm = parts
             lines = path.read_text().splitlines()
-            result = {"type": "run", "run": path.stem,
-                      "host": next((row.removeprefix("HOST: ") for row in lines if row.startswith("HOST: ")), None),
-                      "sha": next((row.removeprefix("SHA: ") for row in lines if row.startswith("SHA: ")), None),
-                      "command": next((row.removeprefix("COMMAND: ") for row in lines if row.startswith("COMMAND: ")), None),
-                      "exit": next((int(row.split()[-1]) for row in lines if row.startswith("EXIT: ")), None),
-                      "launch_cpu": next((row for row in lines[lines.index(next(
-                          (item for item in lines if item.startswith("HOST_LOAD browser-launch")), lines[0])):]
-                                          if row.startswith("/proc/pressure/cpu")), None)}
+
+            def raw(field):
+                return next((row.removeprefix(field) for row in lines if row.startswith(field)), None)
+
+            launch = next((i for i, row in enumerate(lines) if row.startswith("HOST_LOAD browser-launch")), len(lines))
+            exit_code = raw("EXIT: ")
+            result = {
+                "type": "run", "run": path.stem, "host": raw("HOST: "), "sha": raw("SHA: "),
+                "command": raw("COMMAND: "), "exit": int(exit_code) if exit_code is not None else None,
+                "native_sha256": raw("NATIVE_WORKER_SHA256 "), "native_commit": raw("NATIVE_COMMIT "),
+                "launch_cpu": next((row for row in lines[launch:] if row.startswith("/proc/pressure/cpu")), None),
+            }
             if case == "steady":
                 data = payload(lines, "LOW_FPS_DATA")
                 if data:
@@ -198,6 +278,7 @@ def main():
                 trace = payload(lines, "SEAMLESS_RENEWAL_TRACE")
                 if trace:
                     result.update(read_renewal(trace[0]))
+                    result["native"] = native_renewal(path.with_suffix(".rtp.csv.gz"), result["stops"])
             print(json.dumps(result))
             groups[browser, case, fps][repeat, arm] = result
 
@@ -211,7 +292,8 @@ def main():
                     if arm != first or (repeat, second) not in samples:
                         continue
                     a, b = (samples[repeat, arm].get(metric) for arm in (first, second))
-                    if a is not None and b is not None:
+                    valid = case != "steady" or all(samples[repeat, arm]["exit"] == 0 for arm in (first, second))
+                    if valid and a is not None and b is not None:
                         pairs.append((a, b))
                 if not pairs:
                     continue
