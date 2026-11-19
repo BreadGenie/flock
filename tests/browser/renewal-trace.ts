@@ -98,11 +98,30 @@ export function startRenewalTrace() {
   // One stats request per PC and one poll in flight. Sender and ICE observations
   // run independently of the existing receiver continuity sampler.
   const lastReports = new Map<string, number>();
+  let lastDemand: string | undefined;
+  const lastParameters = new Map<string, string>();
   const poll = async () => {
     try {
+      const demand = [...w.jetbridge.senderDemand.entries()];
+      const demandKey = JSON.stringify(demand);
+      if (demandKey !== lastDemand) {
+        lastDemand = demandKey;
+        mark({event: 'senderDemand', demand});
+      }
       for (const pc of w.peers as RTCPeerConnection[]) {
         const index = identify(pc);
         const tracks = Object.entries(w.jetbridge.localTracks()) as [string, MediaStreamTrack][];
+        const cameras = [...w.jetbridge.publications.entries()]
+          .filter(([source, producer]) => source === 'camera' && pc.getSenders().includes(producer.rtpSender)) as
+          [string, {id: string; track: MediaStreamTrack; rtpSender: RTCRtpSender}][];
+        for (const [, camera] of cameras) {
+          const encodings = camera.rtpSender.getParameters().encodings.map(({rid, active}) => ({rid, active}));
+          const key = JSON.stringify(encodings);
+          if (lastParameters.get(camera.id) !== key) {
+            lastParameters.set(camera.id, key);
+            mark({event: 'cameraEncodings', producerId: camera.id, encodings});
+          }
+        }
         const stats = await pc.getStats();
         for (const row of stats.values()) {
           const key = index + ':' + row.id;
@@ -116,12 +135,16 @@ export function startRenewalTrace() {
               bytesSent: pair?.bytesSent, bytesReceived: pair?.bytesReceived,
             });
           } else if (row.type === 'outbound-rtp') {
+            if (/rtx$/i.test(stats.get(row.codecId)?.mimeType ?? '')) continue;
             const source = stats.get(row.mediaSourceId);
+            const camera = cameras.find(([, producer]) => producer.track.id === source?.trackIdentifier)?.[1];
             mark({
               event: 'outbound', pc: index, statsAt: row.timestamp,
               source: tracks.find(([, track]) => track.id === source?.trackIdentifier)?.[0],
-              kind: row.kind ?? row.mediaType, ssrc: row.ssrc, rid: row.rid,
-              packets: row.packetsSent, frames: row.framesEncoded,
+              producerId: camera?.id, kind: row.kind ?? row.mediaType, ssrc: row.ssrc, rid: row.rid,
+              packets: row.packetsSent, frames: row.framesEncoded, framesSent: row.framesSent,
+              width: row.frameWidth, height: row.frameHeight, targetBitrate: row.targetBitrate,
+              qualityLimitationReason: row.qualityLimitationReason,
               keyFrames: row.keyFramesEncoded, sourceFrames: source?.frames,
               active: row.active, plis: row.pliCount, nacks: row.nackCount,
             });

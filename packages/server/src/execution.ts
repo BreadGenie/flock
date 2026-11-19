@@ -4,7 +4,7 @@ import {AuthError} from './auth.js';
 import {availableParallelism} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import * as mediasoup from 'mediasoup';
-import {bootMs,verifyNative} from './authority/native.js';
+import {bootMs,createAuthorityWorker} from './authority/native.js';
 import {udpObservation} from './udp.js';
 type Store={call<T=any>(method:string,body:unknown):Promise<T>};
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:mediasoup.types.AudioLevelObserver;lease:number;index:number;participants:number};
@@ -44,7 +44,7 @@ export class ExecutionPool{
   }catch(error){await pool.close();throw error;}
  }
  private async spawn(port:number,index:number){
-  const worker=await mediasoup.createJetbridgeWorker(verifyNative(),{rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'});
+  const worker=await createAuthorityWorker({rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'});
   try{
    const started=readFileSync(`/proc/${worker.pid}/stat`,'utf8').split(') ')[1].split(' ')[19];
    const rtc=await worker.createWebRtcServer({listenInfos:[...(this.options.tcp?[{protocol:'tcp' as const,ip:'127.0.0.1',port}]:[]),{protocol:'udp',ip:process.env.RTC_LISTEN_IP??'127.0.0.1',announcedAddress:process.env.RTC_ANNOUNCED_IP??'127.0.0.1',port,recvBufferSize:this.options.receive,sendBufferSize:this.options.send}]});
