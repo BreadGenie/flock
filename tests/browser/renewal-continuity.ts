@@ -215,10 +215,11 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
     // Exclude open tails and any browser gap that does not line up with the
     // native frame gap. This leaves downstream decoder and compositor stalls.
     layerStop(gap: BrowserGap) {
-      if (gap.progressDelta !== 1) return;
+      if (!gap.progressDelta || gap.progressDelta < 1) return;
       const frameGap = frameInterval(gap);
       const nativeGap = markerGaps.find(row =>
-        Math.abs(row.since - frameGap.since) <= 120 && Math.abs(row.at - frameGap.at) <= 120);
+        Math.abs(row.since - frameGap.since) <= 120 && Math.abs(row.at - frameGap.at) <= 120 &&
+        Math.abs(elapsed(row) - elapsed(gap)) <= 120);
       return nativeGap && senderLayerStop(nativeGap);
     },
     nativeGaps: [...outbound, ...(markerGaps === outbound ? [] : markerGaps)]
