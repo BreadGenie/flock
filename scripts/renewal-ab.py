@@ -391,14 +391,16 @@ def main():
     if args.spec_gateway and (not args.revision_tests or args.mode != "fair" or args.split_cpus or
                               "fallback" in cases and not args.paired_control):
         parser.error("--spec-gateway requires fair revision tests with the continuity spec")
-    if (args.stall_trace or args.split_cpus) and not args.paired_control:
-        parser.error("--stall-trace and --split-cpus require --paired-control")
+    if args.split_cpus and not args.paired_control:
+        parser.error("--split-cpus requires --paired-control")
+    if args.stall_trace and not (args.paired_control or args.with_controls and args.spec_gateway):
+        parser.error("--stall-trace requires paired controls and a trace-capable gateway")
     cpus = sorted(os.sched_getaffinity(0)) if args.split_cpus else []
     if args.split_cpus and len(cpus) < 2:
         parser.error("--split-cpus requires two or more allowed CPUs")
     gateway_cpu = cpus[-1] if cpus else None
     browser_cpus = ",".join(map(str, cpus[:-1])) if cpus else None
-    logdir = (args.artifacts or (STALL_RUNS if args.paired_control else ARTIFACTS)) / args.label
+    logdir = (args.artifacts.resolve() if args.artifacts else STALL_RUNS if args.paired_control else ARTIFACTS) / args.label
     logdir.mkdir(parents=True)
     with ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="jetbridge-renewal-", dir="/dev/shm"))
@@ -475,14 +477,24 @@ def main():
                     for side, sha in zip("AB", revisions):
                         label = f"{i:02d}-{case}-{side}"
                         test_root = trees[sha] if args.revision_tests else ROOT
-                        with scratch_gateway(trees[sha], env, label, spec_gateway=args.spec_gateway) as (fixture_env, _):
-                            run(sha, case, label, fixture_env, logdir, test_root=test_root)
+                        duration = None
+                        samples = [(case, label)]
                         if args.with_controls:
-                            duration = observation_duration(logdir / f"{label}.log")
-                            control = f"{i:02d}-{case}-control-{side}"
-                            with scratch_gateway(trees[sha], env, control, spec_gateway=args.spec_gateway) as (fixture_env, _):
-                                fixture_env["SEAMLESS_CONTROL_MS"] = str(duration)
-                                run(sha, "control", control, fixture_env, logdir, test_root=test_root)
+                            samples.append(("control", f"{i:02d}-{case}-control-{side}"))
+                        for sample, name in samples:
+                            packet_file = logdir / f"{name}.rtp.csv.gz" if args.stall_trace else None
+                            with scratch_gateway(trees[sha], env, name, spec_gateway=args.spec_gateway,
+                                                 packet_file=packet_file) as (fixture_env, _):
+                                if duration is not None:
+                                    fixture_env["SEAMLESS_CONTROL_MS"] = str(duration)
+                                run(sha, sample, name, fixture_env, logdir, test_root=test_root)
+                            if args.with_controls and sample != "control":
+                                try:
+                                    duration = observation_duration(logdir / f"{name}.log")
+                                except RuntimeError as error:
+                                    # Preserve startup failures and continue the remaining pairs.
+                                    print(error, flush=True)
+                                    break
 
 
 if __name__ == "__main__":
