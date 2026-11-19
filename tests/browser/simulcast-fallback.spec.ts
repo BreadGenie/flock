@@ -70,15 +70,16 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
     await expect.poll(async () => (await nativeLayer())?.currentLayers?.spatialLayer,
       {timeout: 5000, intervals: [25, 50]}).toBeLessThan(current);
     const after = await nativeLayer();
-    await expect.poll(() => receiver.evaluate(({done}) =>
-      (window as any).fallbackFrames.filter((frame: {at: number}) => frame.at > done).length, until),
+    const switchedAt = Date.now();
+    await expect.poll(() => receiver.evaluate(at =>
+      (window as any).fallbackFrames.filter((frame: {at: number}) => frame.at > at).length, switchedAt),
     {timeout: 5000}).toBeGreaterThan(5);
     const frames = await receiver.evaluate(() => (window as any).fallbackFrames as {at: number}[]);
     const first = frames.findLastIndex(frame => frame.at <= until.start);
     expect(first).toBeGreaterThanOrEqual(0);
     const transition = frames.slice(first);
     const worst = Math.max(...transition.slice(1).map((frame, i) => frame.at - transition[i].at));
-    console.log('SIMULCAST_FALLBACK_PROOF', JSON.stringify({until, before, after, worst, frames: transition}));
+    console.log('SIMULCAST_FALLBACK_PROOF', JSON.stringify({until, switchedAt, before, after, worst, frames: transition}));
     expect(after.id).toBe(before.id);
     expect(worst).toBeLessThanOrEqual(2000);
   } finally {
