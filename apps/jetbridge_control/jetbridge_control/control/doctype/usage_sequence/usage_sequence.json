@@ -23,6 +23,17 @@
       "label": "Request Digest",
       "fieldtype": "Data",
       "reqd": 1
+    },
+    {
+      "fieldname": "accepted_quantity",
+      "label": "Accepted Quantity",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "accepted_disposition",
+      "label": "Accepted Disposition",
+      "fieldtype": "Select",
+      "options": "measured\nwaived"
     }
   ],
   "permissions": [],

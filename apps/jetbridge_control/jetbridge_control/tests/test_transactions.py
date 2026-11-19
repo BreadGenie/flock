@@ -21,12 +21,12 @@ def test_duplicate_conflict_version_and_outbox():
     def policy():
         frappe.db.set_value('Project',pid,'status','restricted')
         return {'accepted':True}
-    request = {'kind':'restrict'}
+    request = {'kind':'remove_participant'}
     assert execute(pid,'one',request,0,policy) == {'accepted':True}
     assert execute(pid,'one',request,0,lambda: pytest.fail('reapplied')) == {'accepted':True}
     assert frappe.db.count('Outbox',{'project':pid}) == 1
     with pytest.raises(ControlError,match='operation_conflict'):
-        execute(pid,'one',{'kind':'other'},0,policy)
+        execute(pid,'one',{'kind':'issue_grant'},0,policy)
     with pytest.raises(ControlError,match='version_conflict'):
         execute(pid,'two',request,0,policy)
     frappe.db.commit()
@@ -55,7 +55,7 @@ def test_grant_consumption_intent_and_rollback(monkeypatch):
     assert frappe.db.get_value('Connection Intent',claims['connection'],'grant') == claims['jti']
     assert frappe.db.get_value('Grant',claims['jti'],'consumed_at')
     with pytest.raises(ControlError,match='grant_replayed'): consume(b)
-    assert frappe.db.count('Outbox',{'project':pid}) == 2
+    assert not frappe.db.count('Outbox',{'project':pid})
 
 def test_policy_and_outbox_rollback():
     pid='test-'+uuid.uuid4().hex
@@ -64,7 +64,7 @@ def test_policy_and_outbox_rollback():
     def fail():
         frappe.db.set_value('Project',pid,'status','restricted')
         raise RuntimeError('policy failure')
-    with pytest.raises(RuntimeError): execute(pid,'op',{'kind':'restrict'},0,fail)
+    with pytest.raises(RuntimeError): execute(pid,'op',{'kind':'remove_participant'},0,fail)
     frappe.db.rollback(save_point='before_command')
     assert frappe.db.get_value('Project',pid,'status') == 'active'
     assert not frappe.db.count('Operation',{'project':pid})
@@ -83,7 +83,7 @@ def test_outbox_failure_rolls_back_policy_and_operation(monkeypatch):
     def policy():
         frappe.db.set_value('Project',pid,'status','restricted')
         return {'accepted':True}
-    with pytest.raises(RuntimeError): execute(pid,'op',{'kind':'restrict'},0,policy)
+    with pytest.raises(RuntimeError): execute(pid,'op',{'kind':'remove_participant'},0,policy)
     frappe.db.rollback(save_point='before_outbox')
     assert frappe.db.get_value('Project',pid,'status') == 'active'
     assert not frappe.db.count('Operation',{'project':pid})
@@ -97,4 +97,4 @@ def test_consume_operation_replay():
     first=consume(b)
     assert consume(b) == first
     assert frappe.db.count('Connection Intent',{'project':pid}) == 1
-    assert frappe.db.count('Outbox',{'project':pid}) == 2
+    assert not frappe.db.count('Outbox',{'project':pid})

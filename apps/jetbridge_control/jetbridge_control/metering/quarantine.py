@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 import frappe
 from frappe.utils import get_datetime
-from jetbridge_control.authority.operations import ControlError, digest, execute, insert
+from jetbridge_control.authority.operations import ControlError, digest, insert, lock
+from jetbridge_control.metering import receipts
 
 
 def authenticate(authorization):
@@ -34,9 +35,10 @@ def quarantine(request,operator):
     gid=digest([b['project'],b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
     ledger.uint(b['sequence'])
     identity=digest([gid,b['sequence']])
-    op='usage-'+identity
     payload_digest=hashlib.sha256(raw.encode()).hexdigest()
-    def apply():
+    version = lock(b['project'])
+    prior = receipts.replay(b, identity, receipts.load((identity,)).get(identity))
+    if prior is None:
         # Validate the rejection against real control, then discard all attempted
         # policy writes. This callback runs under the same Project lock.
         frappe.db.savepoint('quarantine_validation')
@@ -71,14 +73,12 @@ def quarantine(request,operator):
                checkpoint_identity=identity,payload=raw,payload_digest=payload_digest,request_digest=digest(b),
                recovery_evidence=json.dumps(recovery,sort_keys=True) if recovery is not None else None,
                rejection_reason=rejected,operator_identity=operator,operator_reason=reason,periods=json.dumps(periods))
-        return dict(accepted=True,receipt=identity,quantity='0',disposition='quarantined')
-    # Same identity and digest discipline as ordinary checkpoint acceptance.
-    result=execute(b['project'],op,dict(kind='usage_checkpoint',payload=b),None,apply)
+        frappe.db.set_value('Project', b['project'], 'resource_version', version + 1)
     receipt=frappe.db.get_value('Usage Quarantine Receipt',identity,['payload_digest','operator_identity','operator_reason','recovery_evidence'],as_dict=True)
     if not receipt: raise ControlError('checkpoint_already_accepted')
     if receipt.payload_digest!=payload_digest or receipt.operator_identity!=operator or receipt.operator_reason!=reason or json.loads(receipt.recovery_evidence or 'null')!=recovery:
         raise ControlError('quarantine_conflict')
-    return result
+    return receipts.quarantined(identity)
 
 
 def visible(project,period=None,session=None):

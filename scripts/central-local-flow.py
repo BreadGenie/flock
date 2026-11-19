@@ -42,7 +42,12 @@ try:
         hashed=hashlib.sha256(credential['secret'].encode()).hexdigest()
         assert frappe.db.get_value('Backend Credential',hashed,'project')==project
         assert not frappe.db.exists('Site Project',dict(project=project))
-        if project in pending_projects(ROOT/'.dev'):
+        # This fixture issues credentials only for the live local gateway.
+        # Check both live gateway data directories, without opening spools
+        # retained from unrelated browser fixtures.
+        gateway_data = Path(os.environ.get('JETBRIDGE_DATA_DIR', ROOT / '.dev/data'))
+        pilot_data = ROOT / '.dev/suite-pilot/data'
+        if any(project in pending_projects(path) for path in (gateway_data, pilot_data)):
             print('retained_pending');sys.exit(0)
         delete_project_rows(project);frappe.db.commit();path.unlink()
         print('cleaned')

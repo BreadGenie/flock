@@ -8,18 +8,19 @@ import json
 import frappe
 from frappe.utils import get_datetime
 from jetbridge_control.authority.operations import ControlError, canonical, digest, execute, insert, lock as lock_project
+from jetbridge_control.metering import receipts
 
 
 def _append_checkpoint_document(kind, name, **fields):
     """Insert validated internal checkpoint rows, without generic Desk lifecycle.
 
-    These five schemas have no creation hooks. All scope, authority, immutability,
-    identity and counter validation is performed by accept/execute under the
+    These schemas have no creation hooks. All scope, authority, immutability,
+    identity and counter validation is performed by accept under the
     Project lock. db_insert still supplies audit fields and enforces unique keys;
     it neither ignores duplicates nor commits. Public revision/receipt creation
     continues through the ordinary document API.
     """
-    if kind not in ('Usage Generation', 'Usage Sequence', 'Usage Ledger Entry', 'Operation', 'Outbox'):
+    if kind not in ('Usage Generation', 'Usage Sequence', 'Usage Ledger Entry'):
         raise ValueError('unsupported_checkpoint_document')
     doc = frappe.get_doc(dict(doctype=kind, name=name, **fields))
     doc.db_insert()
@@ -68,49 +69,6 @@ def _checkpoint_values(b):
     return gid,seq,total
 
 
-class _BatchVersions:
-    """One held Project lock, with the same final per-operation version count.
-
-    Nothing outside this transaction can observe intermediate version writes.
-    All other execute callers retain their ordinary lock/write implementation.
-    """
-    def __init__(self, project):
-        self.project=project; self.version=None; self.advances=0; self.operations=None
-
-    def lock(self, project):
-        if project!=self.project: raise ValueError('mixed_project_transaction')
-        if self.version is None: self.version=lock_project(project)
-        return self.version
-
-    def prepare_operations(self, checkpoints):
-        # The held Project lock serializes all operation writers. Locking reads
-        # still matter if authentication established an older DB read view.
-        names=[]
-        for checkpoint in checkpoints:
-            try: gid,_,_=_checkpoint_values(checkpoint)
-            except (ControlError,KeyError,TypeError,ValueError): continue
-            names.append(digest([self.project,'usage-'+digest([gid,checkpoint['sequence']])]))
-        names=list(dict.fromkeys(names)); self.operations={}
-        if names:
-            marks=','.join(['%s']*len(names))
-            for row in frappe.db.sql(f"SELECT name,request_digest,result FROM `tabOperation` WHERE name IN ({marks}) FOR UPDATE",tuple(names),as_dict=True):
-                self.operations[row.name]=[row]
-
-    def operation(self, identity):
-        if self.operations is None: raise ValueError('unprepared_operation_projection')
-        return self.operations.get(identity,[])
-
-    def remember_operation(self, identity, fields):
-        self.operations[identity]=[frappe._dict(request_digest=fields['request_digest'],result=fields['result'])]
-
-    def advance(self, project):
-        if project!=self.project or self.version is None: raise ValueError('unlocked_project_transaction')
-        self.version+=1; self.advances+=1
-
-    def flush(self):
-        if self.advances: frappe.db.set_value('Project',self.project,'resource_version',self.version)
-
-
 def _prefetch(checkpoints, cache):
     """Bounded, request-local reads under the already held Project lock.
 
@@ -122,6 +80,8 @@ def _prefetch(checkpoints, cache):
         try: gid,_,_=_checkpoint_values(b)
         except (ControlError,KeyError,TypeError,ValueError): continue
         candidates.append(b); gids.append(gid)
+    identities = tuple(dict.fromkeys(digest([gid, b['sequence']]) for gid, b in zip(gids, candidates)))
+    cache['receipts'] = receipts.load(identities)
     gids=list(dict.fromkeys(gids)); names=list({b['connection'] for b in candidates})
     def rows(kind, names, fields):
         return frappe.get_all(kind,filters=dict(name=['in',names]),fields=fields) if names else []
@@ -167,83 +127,98 @@ def _prefetch(checkpoints, cache):
                 cache[('intervals',row.connection)].append(row)
 
 
-def accept(b, cache=None, persist=None, versions=None):
+def accept(b):
+    values = _checkpoint_values(b)
+    version = lock_project(b['project'])
+    result, written = _accept(b, values, {}, _append_checkpoint_document)
+    if written:
+        frappe.db.set_value('Project', b['project'], 'resource_version', version + 1)
+    return result
+
+
+def _accept(b, values, cache, write):
     # Request-local projections live only while this batch holds the Project
     # lock. Never share them between requests or across a rejected savepoint.
-    cache = {} if cache is None else cache
     def cached(key, load):
         if key not in cache: cache[key] = load()
         return cache[key]
-    write = persist or _append_checkpoint_document
-    project=b['project']; gid,seq,total=_checkpoint_values(b)
+    project=b['project']; gid,seq,total=values
+    identity = digest([gid, b['sequence']])
+    projected = cache.get('receipts')
+    existing = (receipts.load((identity,)) if projected is None else projected).get(identity)
+    result = receipts.replay(b, identity, existing)
+    if result is not None:
+        return result, False
     unit={'duration':'connected_milliseconds','caption':'caption_audio_samples','transcription':'transcription_audio_samples','recording':'recording_milliseconds'}.get(b['leg_type'],'inner_transport_octets')
-    def apply():
-        start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
-        if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
-        period=end.strftime('%Y-%m')
-        duration=b['leg_type']=='duration'
-        if duration: _duration_observations(b,start,end)
-        connection=cached(('connection',b['connection']),lambda:frappe.get_doc('Connection Intent',b['connection']))
-        session=cached(('session',connection.session),lambda:frappe.get_doc('Session',connection.session))
-        assignment=cached(('assignment',connection.session,b['execution_generation']),lambda:frappe.db.exists('Execution Assignment',digest([project,connection.session,b['execution_generation']])))
-        if connection.project!=project or connection.generation!=b['execution_generation'] or not assignment or session.project!=project:
-            raise ControlError('scope_mismatch')
-        if end>get_datetime(connection.expires_at): raise ControlError('outside_authority')
-        if cached(('generation',gid),lambda:frappe.db.exists('Usage Generation',gid)):
-            g=cached(('generation_doc',gid),lambda:frappe.get_doc('Usage Generation',gid))
-            if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
+    start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
+    if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
+    period=end.strftime('%Y-%m')
+    duration=b['leg_type']=='duration'
+    if duration: _duration_observations(b,start,end)
+    connection=cached(('connection',b['connection']),lambda:frappe.get_doc('Connection Intent',b['connection']))
+    session=cached(('session',connection.session),lambda:frappe.get_doc('Session',connection.session))
+    assignment=cached(('assignment',connection.session,b['execution_generation']),lambda:frappe.db.exists('Execution Assignment',digest([project,connection.session,b['execution_generation']])))
+    if connection.project!=project or connection.generation!=b['execution_generation'] or not assignment or session.project!=project:
+        raise ControlError('scope_mismatch')
+    if end>get_datetime(connection.expires_at): raise ControlError('outside_authority')
+    if cached(('generation',gid),lambda:frappe.db.exists('Usage Generation',gid)):
+        g=cached(('generation_doc',gid),lambda:frappe.get_doc('Usage Generation',gid))
+        if g.connection!=connection.name or g.session!=session.name: raise ControlError('scope_mismatch')
+    else:
+        generation=write('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
+        cache[('generation',gid)]=True
+        cache[('generation_doc',gid)]=generation
+        cache[('previous',gid)]=[]
+    rows=cached(('previous',gid),lambda:frappe.db.sql("""SELECT sequence,cumulative,window_end,disposition,reason FROM `tabUsage Ledger Entry`
+        WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1""", (gid,), as_dict=True))
+    previous=rows[0] if rows else None
+    quantity=total
+    if previous:
+        if previous.disposition=='waived' and previous.reason in ('gateway_restart','unprovable_close_tail'):
+            raise ControlError('source_closed')
+        if seq<int(previous.sequence): quantity=0
+        elif total<int(previous.cumulative): raise ControlError('counter_reset_requires_generation')
         else:
-            generation=write('Usage Generation',gid,project=project,session=session.name,connection=connection.name,source_id=b['source_id'],boot_id=b['boot_id'],execution_generation=b['execution_generation'],leg_type=b['leg_type'])
-            cache[('generation',gid)]=True
-            cache[('generation_doc',gid)]=generation
-            cache[('previous',gid)]=[]
-        rows=cached(('previous',gid),lambda:frappe.db.sql("""SELECT sequence,cumulative,window_end,disposition,reason FROM `tabUsage Ledger Entry`
-            WHERE usage_generation=%s ORDER BY CAST(sequence AS UNSIGNED) DESC LIMIT 1""", (gid,), as_dict=True))
-        previous=rows[0] if rows else None
-        quantity=total
-        if previous:
-            if previous.disposition=='waived' and previous.reason in ('gateway_restart','unprovable_close_tail'):
-                raise ControlError('source_closed')
-            if seq<int(previous.sequence): quantity=0
-            elif total<int(previous.cumulative): raise ControlError('counter_reset_requires_generation')
-            else:
-                quantity=total-int(previous.cumulative)
-                if end<get_datetime(previous.window_end): raise ControlError('reversed_window')
-        if duration:
-            # Serialized by Project: union all established transport/reconnect
-            # intervals for this logical Participant Connection, across sources.
-            intervals=cache.get(('intervals',connection.name))
-            if intervals is None:
-                intervals=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,connection=connection.name,leg_type='duration',disposition='measured',window_start=['<',end],window_end=['>',start]),fields=['window_start','window_end'])
-            intervals=[*intervals,*cache.get(('pending_intervals',connection.name),[])]
-            covered=sorted((max(start,get_datetime(r.window_start)),min(end,get_datetime(r.window_end))) for r in intervals if get_datetime(r.window_start)<end and get_datetime(r.window_end)>start)
-            cursor=start; quantity=0
-            for lo,hi in covered:
-                if lo>cursor: quantity+=(lo-cursor)//timedelta(milliseconds=1)
-                cursor=max(cursor,hi)
-            quantity+=max(0,(end-cursor)//timedelta(milliseconds=1))
-        # A quarantined prefix is unprovable forever, including later cumulative
-        # checkpoints. Use it only as an exclusion floor, never as ledger usage.
-        quarantined=cached(('quarantine',connection.name),lambda:frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project,connection=connection.name),fields=['payload']))
-        floors=[json.loads(r.payload) for r in quarantined]
-        floors=[r for r in floors if digest([r['project'],r['source_id'],r['boot_id'],r['execution_generation'],r['leg_type']])==gid]
-        if floors:
-            floor_sequence=max(int(r['sequence']) for r in floors)
-            floor_cumulative=max(int(r['cumulative']) for r in floors)
-            if seq<floor_sequence: quantity=0
-            elif total<floor_cumulative: raise ControlError('counter_reset_requires_generation')
-            else: quantity=min(quantity,total-floor_cumulative)
-        waived=b.get('waived',False) or bool(cached(('seals',period),lambda:_seals(project,period)))
-        reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
-        if waived: quantity=0
-        identity=digest([gid,b['sequence']])
-        write('Usage Sequence',identity,generation=gid,sequence=b['sequence'],request_digest=digest(b))
-        write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit=unit,window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
-        if not previous or seq>int(previous.sequence):
-            cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end,disposition='waived' if waived else 'measured',reason=reason)]
-        return dict(accepted=True,entry=identity,quantity=str(quantity),disposition='waived' if waived else 'measured')
-    return execute(project,'usage-'+digest([gid,b['sequence']]),dict(kind='usage_checkpoint',payload=b),None,apply,persist=write,versions=versions)
-
+            quantity=total-int(previous.cumulative)
+            if end<get_datetime(previous.window_end): raise ControlError('reversed_window')
+    if duration:
+        # Serialized by Project: union all established transport/reconnect
+        # intervals for this logical Participant Connection, across sources.
+        intervals=cache.get(('intervals',connection.name))
+        if intervals is None:
+            intervals=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,connection=connection.name,leg_type='duration',disposition='measured',window_start=['<',end],window_end=['>',start]),fields=['window_start','window_end'])
+        intervals=[*intervals,*cache.get(('pending_intervals',connection.name),[])]
+        covered=sorted((max(start,get_datetime(r.window_start)),min(end,get_datetime(r.window_end))) for r in intervals if get_datetime(r.window_start)<end and get_datetime(r.window_end)>start)
+        cursor=start; quantity=0
+        for lo,hi in covered:
+            if lo>cursor: quantity+=(lo-cursor)//timedelta(milliseconds=1)
+            cursor=max(cursor,hi)
+        quantity+=max(0,(end-cursor)//timedelta(milliseconds=1))
+    # A quarantined prefix is unprovable forever, including later cumulative
+    # checkpoints. Use it only as an exclusion floor, never as ledger usage.
+    quarantined=cached(('quarantine',connection.name),lambda:frappe.get_all('Usage Quarantine Receipt',filters=dict(project=project,connection=connection.name),fields=['payload']))
+    floors=[json.loads(r.payload) for r in quarantined]
+    floors=[r for r in floors if digest([r['project'],r['source_id'],r['boot_id'],r['execution_generation'],r['leg_type']])==gid]
+    if floors:
+        floor_sequence=max(int(r['sequence']) for r in floors)
+        floor_cumulative=max(int(r['cumulative']) for r in floors)
+        if seq<floor_sequence: quantity=0
+        elif total<floor_cumulative: raise ControlError('counter_reset_requires_generation')
+        else: quantity=min(quantity,total-floor_cumulative)
+    waived=b.get('waived',False) or bool(cached(('seals',period),lambda:_seals(project,period)))
+    reason=b.get('reason','unprovable_tail') if b.get('waived') else 'late_after_seal' if waived else ''
+    if waived: quantity=0
+    request_digest = digest(b)
+    disposition = 'waived' if waived else 'measured'
+    result = receipts.accepted(identity, str(quantity), disposition)
+    write('Usage Sequence', identity, generation=gid, sequence=b['sequence'],
+          request_digest=request_digest, accepted_quantity=str(quantity), accepted_disposition=disposition)
+    write('Usage Ledger Entry',identity,project=project,session=session.name,connection=connection.name,leg_type=b['leg_type'],execution_generation=b['execution_generation'],usage_generation=gid,sequence=b['sequence'],quantity=str(quantity),cumulative=b['cumulative'],unit=unit,window_start=start,window_end=end,period=period,disposition='waived' if waived else 'measured',reason=reason)
+    if not previous or seq>int(previous.sequence):
+        cache[('previous',gid)]=[frappe._dict(sequence=b['sequence'],cumulative=b['cumulative'],window_end=end,disposition='waived' if waived else 'measured',reason=reason)]
+    if projected is not None:
+        projected[identity] = (request_digest, result)
+    return result, True
 
 def revision(b, seal=False):
     project=b['project']; period=_period(b['period'])
@@ -302,40 +277,40 @@ def accept_batch(b):
         any(not isinstance(row,dict) or not isinstance(row.get('project'),str) for row in checkpoints) or
         len({row['project'] for row in checkpoints})!=1):
         raise ControlError('invalid_request')
-    results=[]; cache={}; pending={}; versions=_BatchVersions(checkpoints[0]['project'])
+    results=[]; cache={}; pending={}; advances=0
+    project = checkpoints[0]['project']
     try:
         _checkpoint_values(checkpoints[0])
-        versions.lock(checkpoints[0]['project'])
+        version = lock_project(project)
     except ControlError as error:
         return dict(results=[],error=dict(code=error.code))
-    versions.prepare_operations(checkpoints)
     _prefetch(checkpoints,cache)
     def write(kind, name, **fields):
-        # Generations exist before validating later rows. Operations are visible
-        # immediately through the locked request-local projection, including
-        # changed-payload duplicates; their storage is grouped at finish().
+        # Generations exist before validating later rows. The receipt and ledger
+        # inserts are grouped at finish() and projected during validation.
         if kind=='Usage Generation':
             return _append_checkpoint_document(kind,name,**fields)
         doc=frappe.get_doc(dict(doctype=kind,name=name,**fields))
         doc.creation=doc.modified=frappe.utils.now()
         doc.owner=doc.modified_by=frappe.session.user
         pending.setdefault(kind,[]).append(doc.get_valid_dict(convert_dates_to_str=True,ignore_virtual=True))
-        if kind=='Operation': versions.remember_operation(name,fields)
         if kind=='Usage Ledger Entry' and fields['leg_type']=='duration' and fields['disposition']=='measured':
             cache.setdefault(('pending_intervals',fields['connection']),[]).append(frappe._dict(window_start=fields['window_start'],window_end=fields['window_end']))
         return doc
     def finish(error=None):
-        # All rows are still in the same transaction as their Operation. A bulk
-        # insert/storage failure aborts the HTTP request; no receipt escapes.
+        # A storage failure aborts the HTTP request before any receipt escapes.
         for kind,rows in pending.items():
             fields=tuple(rows[0])
             frappe.db.bulk_insert(kind,fields=fields,values=[tuple(row.get(key) for key in fields) for row in rows])
-        versions.flush()
+        if advances:
+            frappe.db.set_value('Project', project, 'resource_version', version + advances)
         return dict(results=results,**(dict(error=dict(code=error.code)) if error else {}))
     for checkpoint in checkpoints:
         frappe.db.savepoint('checkpoint_acceptance')
         try:
-            results.append(accept(checkpoint,cache,persist=write,versions=versions))
+            result, written = _accept(checkpoint, _checkpoint_values(checkpoint), cache, write)
+            advances += written
+            results.append(result)
         except ControlError as error:
             frappe.db.rollback(save_point='checkpoint_acceptance')
             return finish(error)
@@ -346,6 +321,8 @@ def evidence(b):
     """Private fleet diagnostic export; no backend or participant exposure."""
     if frappe.db.get_value('Session',b['session'],'project')!=b['project']: raise ControlError('scope_mismatch')
     rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),fields=['leg_type','quantity','disposition','usage_generation','sequence','cumulative','window_end'])
+    archived = frappe.get_all('Usage Evidence Archive', filters=dict(project=b['project'], session=b['session']), pluck='payload')
+    rows.extend(frappe._dict(json.loads(payload)) for payload in archived)
     latest={}
     for row in rows:
         key=row.usage_generation

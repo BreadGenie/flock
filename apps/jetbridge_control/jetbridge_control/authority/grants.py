@@ -139,7 +139,7 @@ def admit(b):
     The gateway reserves placement first, then admits with that placement's
     execution generation in one transaction and one HTTP round trip. Grant
     single-use rides the Grant row lock; lifecycle/ban fencing rides the Room
-    lock shared with ensure/end/moderate; idempotency and outbox atomicity ride
+    lock shared with ensure/end/moderate; receipt atomicity and idempotency ride
     execute_fast; metering and quarantine stores are untouched.
     """
     token = b.get('token')

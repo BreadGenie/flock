@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timezone
 import frappe
 from frappe.utils import get_datetime, now_datetime
+from .delivery import ENFORCEMENT_TOPICS
 from .operations import ControlError, execute, execute_fast, digest, insert, lock_room, lock_session
 from .grants import name, allowed
 from . import sessions, endpoints
@@ -157,14 +158,13 @@ def pending(b):
             else:
                 clauses.append("(project=%s and JSON_VALUE(payload,'$.session')=%s)")
                 values.extend([row['project'], row['session']])
-        # Topic is selective; millions of usage checkpoints intentionally remain
-        # undelivered here. MariaDB's rowid filter can otherwise drop topic from
-        # the range and scan every undelivered checkpoint for a tiny project.
-        rows=frappe.db.sql("""select name,payload from `tabOutbox` FORCE INDEX (delivered_at_topic_index) where delivered_at is null
-            and topic in ('remove_participant','ban_subject','end_room','end_session','spotlight','close_endpoint')
-            and ("""+' or '.join(clauses)+") order by creation asc limit 100", values, as_dict=True)
+        # Force the compound index so the pending poll always bounds by topic.
+        topics = ','.join(['%s'] * len(ENFORCEMENT_TOPICS))
+        rows=frappe.db.sql(f"""select name,payload from `tabOutbox` FORCE INDEX (delivered_at_topic_index) where delivered_at is null
+            and topic in ({topics})
+            and ("""+' or '.join(clauses)+") order by creation asc limit 100", [*ENFORCEMENT_TOPICS, *values], as_dict=True)
     else:
-        rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',['remove_participant','ban_subject','end_room','end_session','spotlight','close_endpoint']]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
+        rows=frappe.get_all('Outbox',filters={'delivered_at':['is','not set'],'topic':['in',ENFORCEMENT_TOPICS]},fields=['name','payload'],order_by='creation asc',limit_page_length=100)
     return [dict(id=r.name,payload=json.loads(r.payload)) for r in rows]
 
 def receipt(b):

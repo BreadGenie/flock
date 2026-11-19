@@ -1,0 +1,51 @@
+{
+  "doctype": "DocType",
+  "name": "Usage Finalization",
+  "module": "Control",
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "fields": [
+    {
+      "fieldname": "project",
+      "label": "Project",
+      "fieldtype": "Link",
+      "options": "Project",
+      "reqd": 1
+    },
+    {
+      "fieldname": "period",
+      "label": "Period",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "effective_finalized_at",
+      "label": "Effective Finalized At",
+      "fieldtype": "Datetime",
+      "reqd": 1
+    },
+    {
+      "fieldname": "evidence_reference",
+      "label": "Evidence Reference",
+      "fieldtype": "Data",
+      "reqd": 1
+    },
+    {
+      "fieldname": "hold",
+      "label": "Hold",
+      "fieldtype": "Check"
+    },
+    {
+      "fieldname": "archive_cursor",
+      "label": "Archive Cursor",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "archived_at",
+      "label": "Archived At",
+      "fieldtype": "Datetime"
+    }
+  ],
+  "permissions": [],
+  "track_changes": 0
+}

@@ -41,7 +41,10 @@ def test_batch_commits_only_accepted_prefix_and_cannot_pass_uncommitted_quaranti
     first = request('usage-checkpoints', batch)
     assert len(first['results']) == 1 and first['results'][0]['quantity'] == '100'
     assert first['error']['code'] == 'ambiguous_window'
+    # The gateway lost the HTTP response after the prefix committed.
     assert request('usage-checkpoints', batch) == first
+    assert not frappe.db.count('Operation', {'project': b['project'], 'operation_id': ['like', 'usage-%']})
+    assert not frappe.db.count('Outbox', {'project': b['project'], 'topic': 'usage_checkpoint'})
     view = lambda: request('usage-evidence', dict(project=b['project'], session=session))
     assert view()['direct'] == '100' and view()['watermarks'][0]['sequence'] == '1'
     receipt_request = dict(checkpoint=json.dumps(bad), reason='Unprovable historical window')
@@ -86,13 +89,13 @@ def test_batch_projection_handles_reordering_and_counter_reset_without_losing_pr
     assert accept_batch(dict(checkpoints=rows)) == result
 
 
-def test_checkpoint_storage_failure_rolls_back_operation_ledger_and_outbox(monkeypatch):
+def test_checkpoint_storage_failure_rolls_back_receipt_and_ledger(monkeypatch):
     from jetbridge_control.metering import ledger
     b = sample()
     frappe.db.savepoint('checkpoint_failure')
     write = frappe.db.bulk_insert
     def fail(kind, *args, **kwargs):
-        if kind == 'Outbox':
+        if kind == 'Usage Ledger Entry':
             raise RuntimeError('injected receipt storage failure')
         return write(kind, *args, **kwargs)
     monkeypatch.setattr(frappe.db, 'bulk_insert', fail)
@@ -138,8 +141,8 @@ def test_batch_preserves_project_version_fences_for_new_prefix_and_replays():
     assert len(result['results']) == 3 and result['error']['code'] == 'counter_reset_requires_generation'
     assert accept_batch(dict(checkpoints=[b, b, second, bad])) == result
     with pytest.raises(ControlError, match='version_conflict'):
-        execute(b['project'], 'wrong-version', dict(kind='version_probe'), initial+1, lambda: {})
-    assert execute(b['project'], 'right-version', dict(kind='version_probe'), initial+2, lambda: dict(accepted=True)) == dict(accepted=True)
+        execute(b['project'], 'wrong-version', dict(kind='issue_grant'), initial+1, lambda: {})
+    assert execute(b['project'], 'right-version', dict(kind='issue_grant'), initial+2, lambda: dict(accepted=True)) == dict(accepted=True)
 
 
 def test_prefetched_metadata_does_not_authorize_a_foreign_connection():
@@ -148,3 +151,45 @@ def test_prefetched_metadata_does_not_authorize_a_foreign_connection():
     result = accept_batch(dict(checkpoints=[b, {**b, 'sequence': '2', 'connection': other['connection']}]))
     assert len(result['results']) == 1 and result['results'][0]['quantity'] == '100'
     assert result['error']['code'] == 'scope_mismatch'
+
+
+def test_legacy_prefix_backfill_preserves_result_conflict_and_retirement():
+    from jetbridge_control.authority.operations import canonical, digest, insert
+    from jetbridge_control.metering import ledger, retention
+
+    b = sample()
+    tail = {**b, 'sequence': '2', 'waived': True, 'reason': 'unprovable_close_tail'}
+    first = ledger.accept_batch(dict(checkpoints=[b, tail]))
+    for checkpoint, result in zip([b, tail], first['results'], strict=True):
+        entry = result['entry']
+        operation_id = 'usage-' + entry
+        operation = digest([b['project'], operation_id])
+        # Reconstruct the pre-migration schema using its original digest and result.
+        frappe.db.set_value('Usage Sequence', entry, dict(accepted_quantity=None, accepted_disposition=None))
+        insert('Operation', operation, project=b['project'], operation_id=operation_id,
+               request_digest=digest([dict(kind='usage_checkpoint', payload=checkpoint), None]),
+               status='accepted', result=canonical(result))
+        insert('Outbox', operation, project=b['project'], operation=operation, topic='usage_checkpoint',
+               payload=canonical(result))
+    assert ledger.accept_batch(dict(checkpoints=[b, tail])) == first
+    from jetbridge_control.metering.migrations.checkpoint_receipts import copy_receipts
+    from jetbridge_control.benchmark_cleanup import delete_project_rows
+
+    frappe.db.commit()
+    try:
+        assert copy_receipts(project=b['project']) == 2
+        assert copy_receipts(project=b['project']) == 0
+        assert retention.expire_outbox(b['project'], 'usage_checkpoint', limit=10) == 2
+        assert not frappe.db.count('Operation', {'project': b['project'], 'operation_id': ['like', 'usage-%']})
+        assert ledger.accept_batch(dict(checkpoints=[b, tail])) == first
+        assert ledger.accept_batch(dict(checkpoints=[{**b, 'cumulative': '101'}])) == dict(
+            results=[], error=dict(code='operation_conflict'))
+        source = dict(identity=json.dumps([b[k] for k in ('project', 'source_id', 'boot_id',
+            'execution_generation', 'leg_type')]), sequence='2')
+        assert ledger.retirement(dict(sources=[source])) == dict(retired=[source])
+        assert ledger.accept_batch(dict(checkpoints=[{**tail, 'sequence': '3'}])) == dict(
+            results=[], error=dict(code='source_closed'))
+    finally:
+        frappe.db.rollback()
+        delete_project_rows(b['project'])
+        frappe.db.commit()

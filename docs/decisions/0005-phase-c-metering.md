@@ -1,5 +1,7 @@
 # 0005 — Phase C synthetic metering and explicit Central adapter
 
+Decision 0028 supersedes this decision’s checkpoint receipt, Outbox, and detailed-evidence retention implementation. See [decision 0028](0028-control-delivery-and-usage-retention.md).
+
 Development first slice, 2026-11-06, extending 0003/0004. Keep append-only evidence in MariaDB and retryable checkpoints in a gateway-owned SQLite WAL spool. Use a separate pinned coturn observation patch because this build has no Redis, Prometheus or database accounting backend and its stock chunk counters include incompatible layers. These are synthetic observations, not approval for paid metering or completion of Phase C's production exit gates.
 
 The module interfaces are private `usage-checkpoint`, `usage-revision`, `usage-seal`, and diagnostic `usage-evidence`, all behind protocol-1 fleet authentication. Acceptance calls the unchanged `authority.operations.execute`; its metering-owned callback writes Usage Generation, Usage Sequence and Usage Ledger Entry atomically with Operation and a `usage_checkpoint` outbox topic. Revisions/seals use `usage_revision`/`usage_seal` topics. No callback commits or contacts Central. The existing authority delivery poll excludes these topics.

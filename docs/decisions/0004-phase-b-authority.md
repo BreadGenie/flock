@@ -1,5 +1,7 @@
 # 0004 — Phase B local authority and native packet gates
 
+Decision 0028 limits new Outbox rows to the enforcement topics. Synchronous commands keep their accepted Operation receipt. See [decision 0028](0028-control-delivery-and-usage-retention.md).
+
 Development implementation, 2026-11-06. Extends 0003 additively. E2EE,
 Datum, metering, Suite and production Atlas qualification remain outside this slice.
 

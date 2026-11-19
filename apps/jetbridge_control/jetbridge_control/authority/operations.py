@@ -6,6 +6,8 @@ import json
 from time import perf_counter
 import frappe
 
+from .delivery import requires_delivery
+
 class ControlError(Exception):
     def __init__(self, code):
         self.code = code
@@ -82,8 +84,7 @@ def execute_fast(project, operation_id, request, apply, fence=None):
         insert('Operation', identity, project=project, operation_id=operation_id,
                request_digest=request_digest, expected_resource_version=None,
                status='accepted', result=canonical(result))
-        insert('Outbox', identity, project=project, operation=identity,
-               topic=request['kind'], payload=canonical(result))
+        _record_delivery(project, identity, request['kind'], result)
         if fence is not None:
             fence()
     except frappe.DuplicateEntryError:
@@ -96,15 +97,21 @@ def execute_fast(project, operation_id, request, apply, fence=None):
         return json.loads(rows[0].result)
     return result
 
-def execute(project, operation_id, request, expected_resource_version, apply, *, persist=None, versions=None):
+def _record_delivery(project, identity, topic, result):
+    if requires_delivery(topic):
+        insert('Outbox', identity, project=project, operation=identity,
+               topic=topic, payload=canonical(result))
+
+
+def execute(project, operation_id, request, expected_resource_version, apply):
     if not isinstance(operation_id, str) or not 1 <= len(operation_id) <= 80:
         raise ControlError('invalid_request')
     if expected_resource_version is not None and (type(expected_resource_version) is not int or expected_resource_version < 0):
         raise ControlError('invalid_request')
-    version = versions.lock(project) if versions else lock(project)
+    version = lock(project)
     identity = digest([project, operation_id])
     request_digest = digest([request, expected_resource_version])
-    rows = versions.operation(identity) if versions else frappe.db.sql('select request_digest, result from `tabOperation` where name=%s for update', identity, as_dict=True)
+    rows = frappe.db.sql('select request_digest, result from `tabOperation` where name=%s for update', identity, as_dict=True)
     existing = rows[0] if rows else None
     if existing:
         if existing.request_digest != request_digest:
@@ -113,12 +120,9 @@ def execute(project, operation_id, request, expected_resource_version, apply, *,
     if expected_resource_version is not None and version != expected_resource_version:
         raise ControlError('version_conflict')
     result = apply()
-    write = persist or insert
-    write('Operation', identity, project=project, operation_id=operation_id,
+    insert('Operation', identity, project=project, operation_id=operation_id,
            request_digest=request_digest, expected_resource_version=expected_resource_version,
            status='accepted', result=canonical(result))
-    write('Outbox', identity, project=project, operation=identity,
-           topic=request['kind'], payload=canonical(result))
-    if versions: versions.advance(project)
-    else: frappe.db.set_value('Project', project, 'resource_version', version + 1)
+    _record_delivery(project, identity, request['kind'], result)
+    frappe.db.set_value('Project', project, 'resource_version', version + 1)
     return result
