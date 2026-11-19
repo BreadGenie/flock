@@ -1,9 +1,8 @@
 // Native public-media fixture; the parent observes UDP while this controller stops.
 import * as mediasoup from 'mediasoup';
 import {once} from 'node:events';
-import {bootMs,deadlines,streamDeadlines,verifyNative} from '../../packages/server/src/authority/native.js';
-const workerBin=verifyNative();
-const workers=await Promise.all([mediasoup.createJetbridgeWorker(workerBin,{rtcMinPort:51000,rtcMaxPort:51999}),mediasoup.createJetbridgeWorker(workerBin,{rtcMinPort:51000,rtcMaxPort:51999})]);
+import {bootMs,deadlines,streamDeadlines,createAuthorityWorker} from '../../packages/server/src/authority/native.js';
+const workers=await Promise.all([createAuthorityWorker({rtcMinPort:51000,rtcMaxPort:51999}),createAuthorityWorker({rtcMinPort:51000,rtcMaxPort:51999})]);
 const codecs:mediasoup.types.RouterOptions['mediaCodecs']=[{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{},rtcpFeedback:[{type:'nack'},{type:'nack',parameter:'pli'},{type:'ccm',parameter:'fir'}]}];
 const routers=await Promise.all(workers.map(w=>w.createRouter({mediaCodecs:codecs})));
 const sources=await Promise.all([0,1].map(()=>routers[0].createWebRtcTransport({enableSctp:false,listenInfos:[{protocol:'udp',ip:'127.0.0.1'}]})));
