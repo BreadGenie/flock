@@ -2,8 +2,7 @@ import {nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import * as mediasoup from 'mediasoup';
-import {bootMs,deadlines} from '../packages/server/src/authority/native.js';
+import {bootMs,deadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
 test('native verification and gateway startup are independent of cwd',async()=>{
  const {spawn}=await import('node:child_process');
  const entry=new URL('../packages/server/dist/index.js',import.meta.url);
@@ -18,7 +17,7 @@ test('native verification and gateway startup are independent of cwd',async()=>{
 });
 test('endpoint Consumer origin bounds are terminal independently of its live receiving transport',async()=>{
  const {pipeStreamDeadlines}=await import('../packages/server/src/authority/native.js');
- const worker=await mediasoup.createJetbridgeWorker(mediasoup.workerBin);
+ const worker=await createAuthorityWorker();
  try{
   const router=await worker.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]});
   const source=await router.createDirectTransport();

@@ -88,7 +88,7 @@ export async function superviseWorker(worker: types.Worker, bootMs: () => number
   });
 }
 
-export function armUpstreamResource(transport: types.Transport, deadline: number, stream = transport.id) {
+export async function armUpstreamResource(transport: types.Transport, deadline: number, stream = transport.id) {
   const resources = tracked.get(transport);
   if (!resources) throw new Error('Upstream deadline resource is not registered');
   const registration = resources.get(stream);
