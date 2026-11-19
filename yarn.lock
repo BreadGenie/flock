@@ -500,7 +500,7 @@ gopd@^1.0.1:
   resolved "https://registry.yarnpkg.com/gopd/-/gopd-1.2.0.tgz#89f56b8217bdbc8802bd299df6d7f1081d7e51a1"
   integrity sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg==
 
-h264-profile-level-id@^2.3.2:
+h264-profile-level-id@^2.3.2, h264-profile-level-id@^2.3.3:
   version "2.3.3"
   resolved "https://registry.yarnpkg.com/h264-profile-level-id/-/h264-profile-level-id-2.3.3.tgz#1206e6c1a536a49e8b14b51ab147255a1e44695c"
   integrity sha512-rPd5gpyWuIfEbBiHC/f9I4wdeCpAhg0aWdYgjMRdVTqhJT22C6VrWTi4hpAAgJad1Vv8BJDEvrzAQTW7CxzmJw==
@@ -543,17 +543,17 @@ mediasoup-client@3.18.8:
     sdp-transform "^3.0.0"
     supports-color "^10.2.2"
 
-mediasoup@3.19.19:
-  version "3.19.19"
-  resolved "https://registry.yarnpkg.com/mediasoup/-/mediasoup-3.19.19.tgz#ce249627d0106b6e3721d69c919c3a2d24b8cc7f"
-  integrity sha512-rhaDxUEy+r54LlNBFNDowiWHNzoRTmFLN4PVWjarTrv7BRKq6qkNAkNadiMneo7vgV7YkRCMzfKy76XURP1fYw==
+mediasoup@3.31.0:
+  version "3.31.0"
+  resolved "https://registry.yarnpkg.com/mediasoup/-/mediasoup-3.31.0.tgz#5297f829a6710dc9c00cb27e8c0eae3d26b4778b"
+  integrity sha512-q0Vuw2ID+kxmgG7BtNcGVvkWxyUI2iAdVkgxLi/xOHsPaMYMijNiKfmjf5gd31Bhb58DeL9i5uclgmTH+V6m+Q==
   dependencies:
     debug "^4.4.3"
     flatbuffers "^25.9.23"
-    h264-profile-level-id "^2.3.2"
+    h264-profile-level-id "^2.3.3"
     node-fetch "^3.3.2"
-    supports-color "^10.2.2"
-    tar "^7.5.13"
+    supports-color "^11.0.0"
+    tar "^7.5.22"
 
 minipass@^7.0.4, minipass@^7.1.2:
   version "7.1.3"
@@ -700,10 +700,15 @@ supports-color@^10.2.2:
   resolved "https://registry.yarnpkg.com/supports-color/-/supports-color-10.2.2.tgz#466c2978cc5cd0052d542a0b576461c2b802ebb4"
   integrity sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==
 
-tar@^7.5.13:
-  version "7.5.22"
-  resolved "https://registry.yarnpkg.com/tar/-/tar-7.5.22.tgz#a696f998136e71487dc3f869a85bba2c67971ba9"
-  integrity sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==
+supports-color@^11.0.0:
+  version "11.0.0"
+  resolved "https://registry.yarnpkg.com/supports-color/-/supports-color-11.0.0.tgz#54f4096e9cac614c6f273dc764e697e3c2c3941d"
+  integrity sha512-/zyImLdxhdygBIaVX0xTlQhKaCDLCrm665aqHk8xqK/Pa6k61fL6gwQGQq1k31yNyz6x55PppQgF2DMyPQa5xw==
+
+tar@^7.5.22:
+  version "7.5.23"
+  resolved "https://registry.yarnpkg.com/tar/-/tar-7.5.23.tgz#5ff22a2b3bb122b4c412b81cb54102a80d153e80"
+  integrity sha512-lkukzdoGngZHJZXxW4S/E4Fp9ghTDlyZXrQGRNoJ/LXvDKcXUTq2sg5yQe74po7Voea6n/IN09+wE/QvJMiifA==
   dependencies:
     "@isaacs/fs-minipass" "^4.0.0"
     chownr "^3.0.0"

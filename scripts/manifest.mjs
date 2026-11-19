@@ -18,7 +18,8 @@ files.push(
   "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md", "docs/decisions/0005-phase-c-metering.md", "docs/phase-c-evidence.md",
   "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/probe-turn.py",
   "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
-  "scripts/install.sh", "scripts/build-mediasoup.sh", "scripts/apply-native-patches.py",
+  "scripts/install.sh", "scripts/fetch-mediasoup.sh", "scripts/mediasoup-release.json",
+  "docs/decisions/0027-mediasoup-fork.md",
   "scripts/check-stack.sh", "scripts/check-stack.mjs", "scripts/quarantine-checkpoint.py",
   "docs/decisions/0011-operator-quarantine-custody.md",
   "scripts/manifest.mjs", "scripts/central-local.sh", "scripts/central-local-seed.py", "scripts/central-local-flow.py",
@@ -51,6 +52,16 @@ const vite = JSON.parse(
   readFileSync("examples/two-person/node_modules/vite/package.json"),
 );
 dependencies.vite = { version: vite.version, license: vite.license };
+const mediasoupRelease = JSON.parse(readFileSync("scripts/mediasoup-release.json"));
+const workerPath = "node_modules/mediasoup/worker/out/Release/mediasoup-worker";
+const workerSha256 = sha(workerPath);
+const localWorker = process.env.JETBRIDGE_MEDIASOUP_LOCAL_BUILD === "1";
+const [workerCommit, expectedWorkerSha256] = localWorker
+  ? readFileSync(".dev/mediasoup-local-build", "utf8").trim().split(" ")
+  : [mediasoupRelease.commit, mediasoupRelease.worker.sha256];
+if (workerCommit !== mediasoupRelease.commit || workerSha256 !== expectedWorkerSha256) {
+  throw new Error("The installed mediasoup worker does not match its build pin");
+}
 const manifest = {
   release: "0.1.0-phase-d-frameworks",
   productionReady: false,
@@ -114,10 +125,11 @@ const manifest = {
       sha256: sha("artifacts/jetbridge-sdk-core-0.1.0.tgz"),
     },
     worker: {
-      version: "3.19.19",
+      version: mediasoupRelease.version,
       license: "ISC",
-      patches: readdirSync("native/mediasoup").filter(name => name.endsWith(".patch")).sort().map(name => "native/mediasoup/" + name),
-      sha256: sha("node_modules/mediasoup/worker/out/Release/mediasoup-worker"),
+      release: mediasoupRelease,
+      source: localWorker ? "local-build" : "release",
+      sha256: workerSha256,
     },
   },
   limits: [

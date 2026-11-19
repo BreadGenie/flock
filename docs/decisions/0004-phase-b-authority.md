@@ -53,6 +53,9 @@ router close plus channel barrier permits trusted fleet retirement; unexpected
 process loss does not. Retired generations cannot renew. The control fleet
 bearer is trusted and private; it is not a production signed lease validator.
 
+The installation and binding build described below were superseded by
+[decision 0027](0027-mediasoup-fork.md). The native expiry contract still applies.
+
 ## Native mechanism and qualification boundary
 
 `native/mediasoup/0001-native-deadlines.patch` targets mediasoup **3.19.19**, ISC.

@@ -67,7 +67,27 @@ Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its
 
 The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
 
-On this host, kernel 7 has no upstream 3.19.19 worker prebuild, and system Python lacks pip. `scripts/install.sh` uses available `uv` to seed a private `.dev/python` environment for mediasoup's source-build fallback. A C/C++ build toolchain is required; missing system dependencies must be reported, not installed with sudo. Native build logs remain in package manager output. No Suite binary is reused.
+The Linux x64 install downloads the pinned worker and matching Node bindings
+from the private mediasoup fork. Use GitHub CLI authentication with read access
+to the repository. For an offline install, cache the verified assets in
+`.dev/mediasoup-release/<tag>` or set `JETBRIDGE_MEDIASOUP_RELEASE_DIR` to the
+directory containing them. The installer checks both digests before installing.
+
+To build from source offline, prepare a clean checkout of the fork at the
+commit in `scripts/mediasoup-release.json` while you have network access. Run
+the fork's development build once to populate npm, Meson subprojects, and the
+worker's Python build tools. Retain those caches, the Jetbridge Yarn and demo
+npm caches, a pip-capable Python, and the C/C++ compiler. Then install and start
+the local stack with:
+
+```bash
+JETBRIDGE_MEDIASOUP_SOURCE=/path/to/mediasoup-fork PYTHON=/path/to/python ./scripts/install.sh
+JETBRIDGE_MEDIASOUP_LOCAL_BUILD=1 ./scripts/dev.sh start
+```
+
+Use the same local-build setting for tests that start a gateway. An ordinary
+install takes the release asset path and restores release-hash verification.
+See [decision 0027](docs/decisions/0027-mediasoup-fork.md) for the release policy.
 
 The control app issues opaque single-use grants using protocol 1. Backend `POST /v1/grants` derives project from its Bearer credential; `GET /v1/projects/:project/rooms/:room` requires a credential belonging to that project. Browser WebSocket `/signal` accepts a single-use grant in a `join` message, never in the URL. Every signaling resource resolves through the connection's authenticated room and ownership maps.
 

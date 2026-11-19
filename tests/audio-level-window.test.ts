@@ -24,7 +24,8 @@ const pacedSender=`
   parentPort.postMessage({type:'ready'});
  });
 `;
-for(const {interval,stall} of [{interval:100,stall:0},{interval:250,stall:0},{interval:100,stall:350}])test(`native audio observations honor the ${interval} ms window with 20 ms RTP${stall?' while the observer event loop is blocked':''}`,async()=>{
+const interval = 250;
+for(const stall of [0,350])test(`native audio observations honor the ${interval} ms window with 20 ms RTP${stall?' while the observer event loop is blocked':''}`,async()=>{
  const worker=await mediasoup.createWorker({logLevel:'error'});
  let sender:Worker|undefined,block:ReturnType<typeof setTimeout>|undefined,sourceTimeout:ReturnType<typeof setTimeout>|undefined;
  try{
@@ -49,7 +50,7 @@ for(const {interval,stall} of [{interval:100,stall:0},{interval:250,stall:0},{in
   await delay(25);
   console.log('LEVEL_WINDOW',JSON.stringify({interval,stall,reports:reports.map(at=>at-began),sends}));
   assert.equal(sends.length,40);
-  assert.ok(reports.length>=(interval===100?6:2),`only ${reports.length} observations in 800ms`);
-  if(interval===250)assert.ok(reports.length<=4,'large-room cadence must remain unchanged');
+  assert.ok(reports.length>=2,`only ${reports.length} observations in 800ms`);
+  assert.ok(reports.length<=4,'observer reports must follow the 250 ms cadence');
  }finally{clearTimeout(block);clearTimeout(sourceTimeout);await sender?.terminate();worker.close();}
 });

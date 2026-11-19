@@ -26,7 +26,7 @@ export class RtpTap {
   const cancelled=()=>tap.stopped||producer.closed||signal?.aborted;
   try{
    if(cancelled())throw Error('Audio tap cancelled');
-   const transport=await router.createDirectTransport({maxMessageSize:MAX_PACKET_BYTES});
+   const transport=await router.createDirectTransport({maxSendMessageSize:MAX_PACKET_BYTES,maxReceiveMessageSize:MAX_PACKET_BYTES});
    if(cancelled()){transport.close();throw Error('Audio tap cancelled');}
    tap.transport=transport;
    const consumer=await transport.consume({

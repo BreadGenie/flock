@@ -7,7 +7,7 @@ curl -fsS -H 'Host: central.jetbridge.localhost' http://127.0.0.1:8021/api/metho
 if ss -lntup | rg ':(7892|7893|7898|7899|50109)\b';then exit 1;fi
 printf '\nNO_OWNED_PROBE_LISTENERS\n'
 test ! -e .dev/firefox-fault-pulse.sock
-sha256sum native/mediasoup/*.patch node_modules/mediasoup/worker/out/Release/mediasoup-worker .dev/scale-batch-2/receivers
+sha256sum scripts/mediasoup-release.json node_modules/mediasoup/worker/out/Release/mediasoup-worker .dev/scale-batch-2/receivers
 git branch --show-current
 git rev-parse HEAD
 cat /proc/pressure/cpu /proc/pressure/memory
