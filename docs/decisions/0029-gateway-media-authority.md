@@ -33,20 +33,25 @@ authority and both leases, then resumed by the normal readiness protocol.
 
 ## Gateway pause and supervisor failure
 
-Each gateway owns one detached Python supervisor. The gateway sends a heartbeat
-every 100 ms and the earliest pending deadline whenever a Worker's minimum
-changes. The supervisor uses a Linux boottime timerfd and Worker pidfds it
-opens after verifying parent PID and process start time. It sends SIGKILL to
-a Worker with an overdue close, or to the active Workers if 1,000 ms have
-elapsed since the last heartbeat. The heartbeat cadence uses the
-100 ms conservative shift, and the timeout allows ten intervals. The
-one-second budget also matches the gateway authority poll interval. Shorter
-100 ms and 200 ms budgets caused Worker loss during responsive call workloads. The
-absolute deadline remains an independent cutoff, including when it falls
-before the heartbeat timeout. Late heartbeats or deadline updates cannot
-clear a missed bound. The supervisor drains queued messages in boottime
-send order before checking current time, so a late supervisor wakeup can
-still recognize timely gateway heartbeats and close confirmations.
+Each gateway owns one detached Python supervisor. A gateway thread handles
+the supervisor's pipe and sends a process heartbeat every 100 ms. The
+gateway event loop sends the earliest pending deadline whenever a Worker's
+minimum changes. The supervisor uses a Linux boottime timerfd and Worker
+pidfds, opened after verifying parent PID and process start time.
+
+The supervisor sends SIGKILL to a Worker with an overdue close, or to active
+Workers after 1,000 ms without a process heartbeat. The heartbeat cadence
+uses the 100 ms conservative shift, and the timeout allows ten intervals,
+matching the one-second authority poll interval. Gateway SIGSTOP pauses
+all its threads. If only the gateway event loop stalls, the supervisor
+still terminates the Worker with the first unconfirmed close. This lets
+live resources on other Workers survive event-loop scheduling gaps.
+
+The absolute deadline remains an independent cutoff, including when it
+falls before the heartbeat timeout. Late heartbeats or deadline updates
+cannot clear a missed bound. The supervisor drains queued messages in
+boottime send order before checking current time, so a late supervisor
+wakeup can still recognize timely heartbeats and close confirmations.
 
 These are local escalation times under normal Linux scheduling. Signal
 delivery, time the task is not scheduled, and already queued kernel or
@@ -67,7 +72,7 @@ publications. Idle Workers without pending deadlines survive a missed
 heartbeat. Recovery uses the existing independent Worker stop proof and
 retries a transient Control retirement failure before creating a replacement.
 
-If the supervisor exits or its pipe fails, the gateway latches authority
+If the supervisor exits, the heartbeat thread fails, or their pipe fails, the gateway latches authority
 unavailable, refuses admission and renewal, attempts to close its Workers
 and disconnects active participants. Health answers 503 until the gateway
 is restarted. Normal owned shutdown closes Workers and then joins the

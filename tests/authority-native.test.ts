@@ -1,6 +1,7 @@
 import {nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
+import {supervisorPids} from './fixtures/supervisor-process.js';
 import assert from 'node:assert/strict';
 import {bootMs,deadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
 test('native verification and gateway startup are independent of cwd',async()=>{
@@ -37,15 +38,11 @@ test('endpoint Consumer origin bounds are terminal independently of its live rec
  }finally{worker.close();}
 });
 test('loss of the supervisor closes its Worker and prevents further registration',async()=>{
- const {readFileSync}=await import('node:fs');
  const {once}=await import('node:events');
+ const existing=new Set(supervisorPids());
  const worker=await createAuthorityWorker();
  try{
-  const children=readFileSync(`/proc/self/task/${process.pid}/children`,'utf8').trim().split(/\s+/).filter(Boolean);
-  const supervisor=children.map(Number).find(pid=>{
-   try{return readFileSync(`/proc/${pid}/cmdline`,'utf8').includes('mediasoup-deadline-watchdog.py');}
-   catch{return false;}
-  });
+  const supervisor=supervisorPids().find(pid=>!existing.has(pid));
   assert.ok(supervisor,'a separate authority supervisor must be running');
   const closed=once(worker,'subprocessclose');
   process.kill(supervisor,'SIGKILL');
@@ -56,16 +53,14 @@ test('loss of the supervisor closes its Worker and prevents further registration
 });
 
 test('a supervisor scheduling delay preserves a Worker when the gateway kept sending heartbeats', {timeout:10000}, async()=>{
- const {readFileSync}=await import('node:fs');
- const children=()=>readFileSync(`/proc/self/task/${process.pid}/children`,'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
- const existing=new Set(children());
+ const existing=new Set(supervisorPids());
  const worker=await createAuthorityWorker();
  let paused:number|undefined;
  try{
   const router=await worker.createRouter();
   const transport=await router.createDirectTransport();
   await deadlines(transport,bootMs()+3000,bootMs()+3000);
-  const supervisor=children().find(pid=>!existing.has(pid)&&readFileSync(`/proc/${pid}/cmdline`,'utf8').includes('mediasoup-deadline-watchdog.py'));
+  const supervisor=supervisorPids().find(pid=>!existing.has(pid));
   assert.ok(supervisor);
   process.kill(supervisor,'SIGSTOP');paused=supervisor;
   await new Promise(r=>setTimeout(r,1250));
@@ -119,4 +114,25 @@ test('a short gateway scheduling stall preserves live resources before their dea
   await worker.dump();
   assert.equal(transport.closed,false);
  }finally{worker.close();}
+});
+
+test('a blocked gateway event loop loses only the Worker with an unconfirmed resource close', {timeout:10000}, async()=>{
+ const {AuthoritySupervisor}=await import('../packages/server/src/authority/supervisor.js');
+ const {once}=await import('node:events');
+ const supervisor=await AuthoritySupervisor.start();
+ const workers=await Promise.all([createAuthorityWorker({},supervisor),createAuthorityWorker({},supervisor)]);
+ try{
+  const transports=await Promise.all(workers.map(async worker=>(await worker.createRouter()).createDirectTransport()));
+  const now=bootMs();
+  await deadlines(transports[0],now+500,now+500);
+  await deadlines(transports[1],now+5000,now+5000);
+  const expired=once(workers[0],'subprocessclose');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1250);
+  await expired;
+  await workers[1].dump();
+  assert.equal(transports[1].closed,false);
+ }finally{
+  for(const worker of workers)worker.close();
+  await supervisor.close();
+ }
 });

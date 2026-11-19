@@ -1,7 +1,6 @@
-import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
+import {Worker} from 'node:worker_threads';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
-import {createInterface} from 'node:readline';
 import {resolve} from 'node:path';
 import type {types} from 'mediasoup';
 import {repoRoot} from '../paths.js';
@@ -23,34 +22,35 @@ const tracked = new WeakMap<types.Transport, {
 }>();
 
 export class AuthoritySupervisor {
-  private child: ChildProcessWithoutNullStreams;
+  private heartbeatThread: Worker;
   private sequence = 0;
   private pending = new Map<number, Reply>();
   private workers = new Set<types.Worker>();
-  private heartbeat?: NodeJS.Timeout;
   private failure?: Error;
   private closing = false;
   private exited: Promise<unknown>;
 
   private constructor(private onFailure?: () => void) {
-    this.child = spawn(process.env.JETBRIDGE_WATCHDOG_PYTHON ?? 'python3',
-      [resolve(repoRoot, 'scripts/mediasoup-deadline-watchdog.py'), String(process.pid), String(heartbeatTimeoutMs)],
-      {detached: true, stdio: ['pipe', 'pipe', 'pipe']});
-    this.child.stderr.pipe(process.stderr, {end: false});
-    this.exited = once(this.child, 'close').catch(() => {});
-    this.child.once('error', error => this.fail(error));
-    this.child.stdin.on('error', error => this.fail(error));
-    this.child.once('exit', () => this.fail(new Error('Media authority supervisor exited')));
-    createInterface({input: this.child.stdout}).on('line', line => {
-      try {
-        const {id, error} = JSON.parse(line);
-        const reply = this.pending.get(id);
-        this.pending.delete(id);
-        if (error) reply?.reject(new Error(error));
-        else reply?.resolve();
-      } catch (error) {
-        this.fail(new Error('Invalid media authority supervisor response', {cause: error}));
+    this.heartbeatThread = new Worker(resolve(repoRoot, 'scripts/mediasoup-gateway-heartbeat.cjs'), {
+      workerData: {
+        python: process.env.JETBRIDGE_WATCHDOG_PYTHON ?? 'python3',
+        script: resolve(repoRoot, 'scripts/mediasoup-deadline-watchdog.py'),
+        cadence: heartbeatMs,
+        timeout: heartbeatTimeoutMs,
+      },
+    });
+    this.exited = once(this.heartbeatThread, 'exit').catch(() => {});
+    this.heartbeatThread.once('error', error => this.fail(error));
+    this.heartbeatThread.once('exit', () => this.fail(new Error('Media authority heartbeat thread exited')));
+    this.heartbeatThread.on('message', ({id,error,fatal}) => {
+      if (fatal) {
+        this.fail(new Error(fatal));
+        return;
       }
+      const reply = this.pending.get(id);
+      this.pending.delete(id);
+      if (error) reply?.reject(new Error(error));
+      else reply?.resolve();
     });
   }
 
@@ -59,8 +59,6 @@ export class AuthoritySupervisor {
     const timeout = setTimeout(() => supervisor.fail(new Error('Media authority supervisor startup timed out')), 3000).unref();
     try {
       await new Promise<void>((resolve, reject) => supervisor.pending.set(0, {resolve, reject}));
-      supervisor.beat();
-      supervisor.heartbeat = setInterval(() => supervisor.beat(), heartbeatMs).unref();
       return supervisor;
     } catch (error) {
       await supervisor.close();
@@ -75,23 +73,18 @@ export class AuthoritySupervisor {
   private fail(error: Error) {
     if (!this.available) return;
     this.failure = error;
-    clearInterval(this.heartbeat);
     for (const reply of this.pending.values()) reply.reject(error);
     this.pending.clear();
-    this.child.stdin.destroy();
+    this.heartbeatThread.postMessage({close: true});
     for (const worker of this.workers) worker.close();
     this.onFailure?.();
-  }
-
-  private beat() {
-    if (this.available) this.child.stdin.write(JSON.stringify({sentAt: bootMs()}) + '\n');
   }
 
   private request(message: object) {
     if (!this.available) return Promise.reject(this.failure ?? expired());
     const id = ++this.sequence;
     const acknowledged = new Promise<void>((resolve, reject) => this.pending.set(id, {resolve, reject}));
-    this.child.stdin.write(JSON.stringify({...message, id, sentAt: bootMs()}) + '\n');
+    this.heartbeatThread.postMessage({...message, id});
     return acknowledged;
   }
 
@@ -196,8 +189,7 @@ export class AuthoritySupervisor {
   async close() {
     if (!this.closing) {
       this.closing = true;
-      clearInterval(this.heartbeat);
-      this.child.stdin.end();
+      this.heartbeatThread.postMessage({close: true});
     }
     await this.exited;
   }

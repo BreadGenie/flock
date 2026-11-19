@@ -1,6 +1,7 @@
 import {nodeControl} from './fixtures/node-control.js';
 const fixture=await nodeControl(import.meta.url);
 import {test} from 'node:test';
+import {supervisorPids} from './fixtures/supervisor-process.js';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
@@ -84,10 +85,8 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
 });
 
 test('supervisor exit closes active authority and refuses admission and renewal', {timeout:15000}, async()=>{
- const {readFileSync}=await import('node:fs');
  const {once}=await import('node:events');
- const children=()=>readFileSync(`/proc/self/task/${process.pid}/children`,'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
- const existing=new Set(children());
+ const existing=new Set(supervisorPids());
  const app=await start({port:0,rtcPort:50098});
  const sockets:WebSocket[]=[];
  const port=(app.server.address() as {port:number}).port;
@@ -104,7 +103,7 @@ test('supervisor exit closes active authority and refuses admission and renewal'
   const renewed=await member.request('renew',await mint('member'));
   assert.equal(renewed.result?.renewed,true,renewed.error?.code+': '+renewed.error?.message);
   const fresh=await mint('new-member');
-  const supervisor=children().find(pid=>!existing.has(pid)&&readFileSync(`/proc/${pid}/cmdline`,'utf8').includes('mediasoup-deadline-watchdog.py'));
+  const supervisor=supervisorPids().find(pid=>!existing.has(pid));
   assert.ok(supervisor);
   const closed=once(member.ws,'close');
   process.kill(supervisor,'SIGKILL');
