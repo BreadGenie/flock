@@ -127,7 +127,7 @@ export class AuthoritySupervisor {
       closed.add(key);
       if (confirming) return;
       confirming = true;
-      queueMicrotask(() => {
+      setImmediate(() => {
         confirming = false;
         const closing = [...closed];
         closed.clear();

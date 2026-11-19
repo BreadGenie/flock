@@ -40,6 +40,11 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
     const bytes=async()=>Promise.all(pages.map(page=>page.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).reduce((n:number,s:any)=>n+s.bytesReceived,0))));
     // SDK camera method names are verified by the ordinary browser suite.
     await expect.poll(async()=>Math.min(...await bytes())).toBeGreaterThan(0);
+    const initial=await bytes();
+    await expect.poll(async()=>(await bytes()).every((n,i)=>n>initial[i])).toBe(true);
+    const health=await (await fetch(server+'/health')).json();
+    const affectedPids:number[]=health.workers.filter((worker:any)=>worker.participants>=2).map((worker:any)=>worker.pid);
+    expect(affectedPids.length).toBeGreaterThan(0);
     const start=Date.now();
     signal('SIGSTOP'); stopped=true;
     const samples: {ms:number;bytes:number[]}[]=[];
@@ -51,7 +56,13 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
     const settled=samples.filter(s=>s.ms>bound+250);
     expect(settled.length).toBeGreaterThan(1);
     for(const sample of settled)expect(sample.bytes).toEqual(last.bytes);
-    console.log('SIGSTOP evidence',JSON.stringify({pid,ttl,bound,lastIncrease,final:last,samples}));
+    for(const workerPid of affectedPids){
+      let stat:string|undefined;
+      try{stat=readFileSync(`/proc/${workerPid}/stat`,'utf8');}
+      catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      if(stat)expect(stat).toMatch(/\) Z /);
+    }
+    console.log('SIGSTOP evidence',JSON.stringify({pid,affectedPids,ttl,bound,lastIncrease,final:last,samples}));
     expect(readFileSync(`/proc/${pid}/status`,'utf8')).toMatch(/State:\s+T/);
   } finally {
     if(stopped) signal('SIGCONT');

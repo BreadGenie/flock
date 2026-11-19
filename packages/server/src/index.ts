@@ -919,9 +919,9 @@ export async function start(
                 if(count)reservations.set(admissionKey,count);else reservations.delete(admissionKey);
               }
             } else {
+              pool.assertAuthority();
               if (!peer || !room || !room.peers.has(peer))
                 throw new AuthError("not_joined", "Join first");
-              pool.assertAuthority();
               if(bootMs()>=peer.shard.lease)throw new AuthError('lease_expired','Execution lease expired');
               if (bootMs()>=peer.authority || peer.grant.exp <= Date.now() / 1000)
                 throw new AuthError("grant_expired", "Grant expired");

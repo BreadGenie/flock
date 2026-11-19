@@ -83,7 +83,7 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
  }
 });
 
-test('supervisor exit closes active authority and refuses admission with a fresh grant', {timeout:15000}, async()=>{
+test('supervisor exit closes active authority and refuses admission and renewal', {timeout:15000}, async()=>{
  const {readFileSync}=await import('node:fs');
  const {once}=await import('node:events');
  const children=()=>readFileSync(`/proc/self/task/${process.pid}/children`,'utf8').trim().split(/\s+/).filter(Boolean).map(Number);
@@ -115,5 +115,6 @@ test('supervisor exit closes active authority and refuses admission with a fresh
   const newcomer=client(base.replace('http:','ws:')+'/signal');sockets.push(newcomer.ws);
   await newcomer.ready;
   assert.equal((await newcomer.request('join',{...fresh,protocol:1})).error?.code,'replacement_unavailable');
+  assert.equal((await newcomer.request('renew',fresh)).error?.code,'replacement_unavailable');
  }finally{for(const ws of sockets)ws.terminate();await app.close();}
 });
