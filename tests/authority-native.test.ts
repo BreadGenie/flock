@@ -28,5 +28,6 @@ test('endpoint Consumer origin bounds are terminal independently of its live rec
   await pipeStreamDeadlines(endpoint,consumer.id,bootMs()+200,bootMs()+5000,bootMs()+5000);
   await new Promise(r=>setTimeout(r,300));
   await assert.rejects(pipeStreamDeadlines(endpoint,consumer.id,bootMs()+5000,bootMs()+5000,bootMs()+5000),/jetbridge_deadline_expired/);
+  assert.equal(endpoint.closed,false, "The live receiving transport remains available");
  }finally{worker.close();}
 });
