@@ -7,6 +7,7 @@ type SenderDemand = {at: number; producer: string; layer: number; revision: numb
 
 test('steady camera layer timing', async ({browser}) => {
   const fps = Number(process.env.LAYER_FPS);
+  const canvasCamera = browser.browserType().name() === 'firefox';
   const durationMs = Number(process.env.LAYER_DURATION_MS ?? 120000);
   expect([5, 7.5, 10, 30]).toContain(fps);
   test.setTimeout(durationMs + 60000);
@@ -27,7 +28,7 @@ test('steady camera layer timing', async ({browser}) => {
       contexts.push(context);
       const page = await context.newPage();
       pages.push(page);
-      await page.addInitScript(() => {
+      await page.addInitScript(useCanvas => {
         const peers: RTCPeerConnection[] = [];
         (window as any).layerProbePeers = peers;
         const Native = window.RTCPeerConnection;
@@ -38,7 +39,35 @@ test('steady camera layer timing', async ({browser}) => {
             return pc;
           },
         });
-      });
+        if (!useCanvas) return;
+        // Gecko's fake webcam accepts applyConstraints without pacing its
+        // frames. Drive a real canvas capture track at the requested cadence.
+        const nativeCapture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = async constraints => {
+          if (!constraints?.video || constraints.audio) return nativeCapture(constraints);
+          const canvas = document.createElement('canvas');
+          canvas.width = 1280;
+          canvas.height = 720;
+          const context = canvas.getContext('2d')!;
+          const settings = {fps: 30, painted: 0};
+          (window as any).layerProbeCanvas = settings;
+          let due = performance.now();
+          const draw = () => {
+            const n = settings.painted++;
+            context.fillStyle = '#8a99ab';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            for (let i = 0; i < 12; i++) {
+              context.fillStyle = `hsl(${i * 30} 75% 45%)`;
+              context.fillRect(i * 110, (n * 7 + i * 97) % 600, 100, 120);
+            }
+            const now = performance.now();
+            due = Math.max(now, due) + 1000 / settings.fps;
+            setTimeout(draw, Math.max(0, due - performance.now()));
+          };
+          draw();
+          return canvas.captureStream(30);
+        };
+      }, canvasCamera && peer === 0);
       await page.route('**/join-token', async route => {
         const response = await fetch(gateway + '/v1/grants', {
           method: 'POST',
@@ -120,7 +149,9 @@ test('steady camera layer timing', async ({browser}) => {
         .flatMap(pc => pc.getSenders()).find(s => s.track?.kind === 'video')!;
       const track = sender.track!;
       const original = track.getSettings();
-      await track.applyConstraints({width: {ideal: original.width}, height: {ideal: original.height},
+      const canvas = (window as any).layerProbeCanvas;
+      if (canvas) canvas.fps = rate;
+      else await track.applyConstraints({width: {ideal: original.width}, height: {ideal: original.height},
         frameRate: {exact: rate}});
       const samples: object[] = [];
       const probe = {done: false, samples};
@@ -131,7 +162,7 @@ test('steady camera layer timing', async ({browser}) => {
         const streams = [...stats.values()].filter(row => row.type === 'outbound-rtp' &&
           (row.kind ?? row.mediaType) === 'video' && !/rtx$/i.test(stats.get(row.codecId)?.mimeType ?? ''));
         samples.push({
-          at: performance.timeOrigin + performance.now(), demand: (window as any).jetbridge.senderDemand.get(
+          at: performance.timeOrigin + performance.now(), painted: canvas?.painted, demand: (window as any).jetbridge.senderDemand.get(
             [...(window as any).jetbridge.publications.values()].find((p: any) => p.rtpSender === sender)?.id),
           parameters: encodings.map(e => ({rid: e.rid, active: e.active, scale: e.scaleResolutionDownBy})),
           streams: streams.map(r => ({rid: r.rid, ssrc: r.ssrc, at: r.timestamp, width: r.frameWidth,
@@ -157,7 +188,8 @@ test('steady camera layer timing', async ({browser}) => {
     const frames = await Promise.all(receivers.map(page => page.evaluate(() => (window as any).layerProbeFrames as number[])));
     const final = await Promise.all(receivers.map(inventory));
     console.log('LOW_FPS_DATA', JSON.stringify({
-      fps, camera: {original: camera.original.frameRate, constrained: camera.constrained.frameRate},
+      fps, camera: {source: canvasCamera ? 'canvas' : 'fake webcam',
+        original: camera.original.frameRate, constrained: camera.constrained.frameRate},
       durationMs, start, end, producer, initial, final, layers, demands, receiverChanges, samples, frames,
     }));
     expect(receiverChanges.filter(event => event.at >= start && event.at <= end)).toEqual([]);

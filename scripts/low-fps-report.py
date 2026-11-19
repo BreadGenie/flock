@@ -76,8 +76,13 @@ def read_steady(lines, data):
     frames = [[at for at in track if start <= at <= end] for track in data["frames"]]
     gaps = [b - a for track in frames for a, b in itertools.pairwise(track)]
     margins = [gap for gap in gaps if gap > 300]
+    paints = [s for s in data["samples"] if "painted" in s and start <= s["at"] <= end]
+    painted_fps = None
+    if len(paints) >= 2:
+        a, b = paints[0], paints[-1]
+        painted_fps = round((b["painted"] - a["painted"]) * 1000 / (b["at"] - a["at"]), 2)
     return dict(
-        fps=fps, camera=data["camera"], duration_ms=end - start, senders=senders,
+        fps=fps, camera=data["camera"], duration_ms=end - start, senders=senders, painted_fps=painted_fps,
         all_layer_changes=changes["all_layer_changes"], spatial_changes=changes["spatial_changes"],
         spatial_near_sender_stall=changes["spatial_near_sender_stall"],
         spatial_away_from_sender_stall=changes["spatial_changes"] - changes["spatial_near_sender_stall"],
