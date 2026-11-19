@@ -48,6 +48,17 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
   let injectionConsumer: string | undefined;
   let injectionLayer: number | undefined;
   const layerChanges = new Map<string, LayerChange[]>();
+  const layerFault = fault === 'layer-inside' || fault === 'layer-outside';
+  function stopEnhancement(page: Page, layer: number) {
+    return page.evaluate(async layer => {
+      const sender = (window as any).jetbridge.publications.get('camera').rtpSender as RTCRtpSender;
+      const parameters = sender.getParameters();
+      if (!parameters.encodings[layer]?.active || !parameters.encodings.slice(0, layer).some(e => e.active))
+        throw new Error('Layer-stop control requires an active enhancement and a live lower encoding');
+      for (const encoding of parameters.encodings.slice(layer)) encoding.active = false;
+      await sender.setParameters(parameters);
+    }, layer);
+  }
   const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
   const room='seamless-'+Date.now();let monitoring=false,reductionAcknowledged:number|undefined;
   const phases: {peer:number;phase:string;at:number;id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null}[]=[];
@@ -131,14 +142,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
           injected = inject[1](injectionConsumer, 400);
         }
         if (fault === 'layer-inside' && monitoring && i === 0 && injectionLayer !== undefined && !injected) {
-          injected = page.evaluate(async layer => {
-            const sender = (window as any).jetbridge.publications.get('camera').rtpSender as RTCRtpSender;
-            const parameters = sender.getParameters();
-            if (!parameters.encodings[layer]?.active || !parameters.encodings.slice(0, layer).some(e => e.active))
-              throw new Error('Layer-stop control requires an active enhancement and a live lower encoding');
-            for (const encoding of parameters.encodings.slice(layer)) encoding.active = false;
-            await sender.setParameters(parameters);
-          }, injectionLayer);
+          injected = stopEnhancement(page, injectionLayer);
           await injected;
           // Keep the grant request in flight until native inactivity can
           // trigger a downswitch. Renewal otherwise reapplies sender demand.
@@ -208,7 +212,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       await page.evaluate(async()=>{const c=(window as any).jetbridge;await c.publishMic();await c.publishCamera();if((document.querySelector('#subject') as HTMLInputElement).value==='p0')await c.publishScreen();});
     }
     for(const p of pages)await expect.poll(()=>p.evaluate(async()=>(await (window as any).jetbridge.inboundStats()).filter((s:any)=>s.kind==='video'?s.framesDecoded>0:s.totalAudioEnergy>0).length)).toBe(p===pages[0]?4:5);
-    if (fault === 'layer-inside') {
+    if (layerFault) {
       const producerId = await pages[0].evaluate(() => (window as any).jetbridge.publications.get('camera').id);
       await expect.poll(async () => {
         const inventory = await pages[1].evaluate(() => (window as any).jetbridge.mediaInventory());
@@ -236,6 +240,10 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       if (fault === 'outside' && control && injectionConsumer) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         injected = inject[1](injectionConsumer, 450);
+      }
+      if (fault === 'layer-outside' && control && injectionLayer !== undefined) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        injected = stopEnhancement(pages[0], injectionLayer);
       }
       if (control) await new Promise(resolve => setTimeout(resolve, controlDuration));
       else await expect.poll(()=>Math.min(...renewals.map((n,i)=>n-started[i])),{timeout:65000}).toBeGreaterThanOrEqual(3);
@@ -295,7 +303,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     if (!tracePath) console.log('SEAMLESS_STALL_TRACE unavailable (no capture on this fixture)');
     const browserViolations: object[] = [];
     const nativeViolations: object[] = [];
-    let matchedLayerStopInWindow = false;
+    let matchedLayerStop = false;
     for(let i=0;i<pages.length;i++){
       const expectedClosed=i===0?[]:denied;
       expect(proof[i].closed.sort()).toEqual([...expectedClosed].sort());expect(closed[i].sort()).toEqual([...expectedClosed].sort());
@@ -315,7 +323,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
           const entry = {peer: i, track, ...row, inWindow, class: layerStop ? 'sender-layer-stop' : observation.classification(row),
             ms: row.at - row.since, budget, layerStop};
           console.log('SEAMLESS_GAP', JSON.stringify(entry));
-          if (layerStop && inWindow && entry.ms > budget) matchedLayerStopInWindow = true;
+          if (layerStop && entry.ms > budget && inWindow === (fault === 'layer-inside')) matchedLayerStop = true;
           if (entry.ms > budget && (inWindow || !layerStop)) browserViolations.push(entry);
         }
         for (const row of observation.nativeGaps) {
@@ -327,8 +335,8 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
         }
       }
     }
-    if (fault === 'layer-inside')
-      expect(matchedLayerStopInWindow, 'Captured a proven sender layer stop exceeding the renewal window budget').toBe(true);
+    if (layerFault)
+      expect(matchedLayerStop, 'Captured a proven sender layer stop exceeding the applicable browser budget').toBe(true);
     expect(browserViolations, 'Browser gap exceeded its renewal window budget').toEqual([]);
     expect(nativeViolations, 'Egress-only native gap exceeded 300 ms').toEqual([]);
     if(reduced){
