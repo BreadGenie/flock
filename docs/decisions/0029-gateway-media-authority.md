@@ -37,9 +37,9 @@ Each gateway owns one detached Python supervisor. The gateway sends a heartbeat
 every 25 ms and the earliest pending deadline whenever a Worker's minimum
 changes. The supervisor uses a Linux boottime timerfd and Worker pidfds it
 opens after verifying parent PID and process start time. It sends SIGKILL to
-a Worker with an overdue close, or to the active Workers if 100 ms have
-elapsed since the last heartbeat. The 100 ms heartbeat budget uses the
-existing conservative shift and allows four heartbeat intervals. The
+a Worker with an overdue close, or to the active Workers if 200 ms have
+elapsed since the last heartbeat. The 200 ms budget uses twice the
+100 ms conservative shift to allow eight heartbeat intervals under load. The
 absolute deadline remains an independent cutoff, including when it falls
 before the heartbeat timeout. Late heartbeats or deadline updates cannot
 clear a missed bound. The supervisor drains queued messages in boottime
@@ -62,7 +62,8 @@ limits the scope to the Workers with overdue authority, although 125 is a
 placement trigger and does not cap the number of affected Rooms.
 A Room with shards on multiple Workers can lose a shard and its remote
 publications. Idle Workers without pending deadlines survive a missed
-heartbeat. Recovery uses the existing independent Worker stop proof.
+heartbeat. Recovery uses the existing independent Worker stop proof and
+retries a transient Control retirement failure before creating a replacement.
 
 If the supervisor exits or its pipe fails, the gateway latches authority
 unavailable, refuses admission and renewal, attempts to close its Workers

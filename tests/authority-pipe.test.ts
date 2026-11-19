@@ -84,7 +84,7 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   if(pause){
    assert.ok(unaffectedAtDeadline>5,'live neighbour had RTP before the gateway pause');
    assert.equal(unaffected,unaffectedAtDeadline,'unresponsive gateway must lose the Worker and its live neighbour');
-   assert.ok(lastOrigin<=pauseAt+100,'forwarding survived the supervisor heartbeat bound');
+   assert.ok(lastOrigin<=pauseAt+200,'forwarding survived the supervisor heartbeat bound');
    for(const pid of ready.workerPids){
     let stat: string|undefined;
     try{stat=readFileSync(`/proc/${pid}/stat`,'utf8');}

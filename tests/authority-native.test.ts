@@ -78,3 +78,31 @@ test('a supervisor scheduling delay preserves a Worker when the gateway kept sen
   worker.close();
  }
 });
+
+test('Worker recovery retries a transient Control retirement timeout', {timeout:10000}, async()=>{
+ const {ExecutionPool}=await import('../packages/server/src/execution.js');
+ let retirements=0;
+ const store={async call<T>(method:string):Promise<T>{
+  if(method==='retire'&&++retirements===1)throw new DOMException('Request timed out','TimeoutError');
+  return {execution_protocols:[2],execution_cohorts:true} as T;
+ }};
+ const pool=await ExecutionPool.create(store,{base:50095,count:1,fixture:true,receive:1048576,send:1048576});
+ try{
+  const {shard,release}=await pool.reserve('test','recovery');
+  const original=shard.worker.pid;
+  const {once}=await import('node:events');
+  const exited=once(shard.worker,'subprocessclose');
+  process.kill(original,'SIGKILL');
+  await exited;
+  release();
+  const until=bootMs()+2500;
+  let [row]=await pool.snapshot();
+  while((row.pid===original||!row.available)&&bootMs()<until){
+   await new Promise(r=>setTimeout(r,25));
+   [row]=await pool.snapshot();
+  }
+  assert.equal(retirements,2);
+  assert.equal(row.available,true);
+  assert.notEqual(row.pid,original);
+ }finally{await pool.close();}
+});

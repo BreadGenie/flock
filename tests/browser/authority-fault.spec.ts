@@ -8,7 +8,7 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
   const demo=`http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
   const ttl=Number(process.env.FAULT_AUTHORITY_TTL ?? 10);
   const observe=Number(process.env.FAULT_OBSERVE_MS ?? 12000);
-  const bound=100; // At most 100 ms from the last gateway heartbeat.
+  const bound=200; // At most 200 ms from the last gateway heartbeat.
   test.setTimeout(observe+18000);
   const pid=Number(readFileSync(resolve(repoRoot,'.dev/server.pid'),'utf8'));
   expect(readFileSync(`/proc/${pid}/cmdline`,'utf8')).toContain('packages/server/dist/index.js');

@@ -77,8 +77,23 @@ export class ExecutionPool{
    const shard=await pending.catch(()=>undefined);
    if(shard?.worker===slot.worker){this.stopped.add(shard.generation);this.inventory.delete(shard);this.shards.delete(key);affected.push(shard);}
   }
-  for(const shard of affected)await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
   await this.options.onFailure?.(affected);
+  for(const shard of affected){
+   let delay=250;
+   while(this.authorityAvailable){
+    try{
+     await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
+     break;
+    }catch(error){
+     // Retirement is idempotent after stop proof. A lost reply must not
+     // permanently disable the slot or let a new generation bypass fencing.
+     if(!(error instanceof TypeError)&&!(error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name))
+       &&!(error instanceof AuthError&&error.code==='control_unavailable'))throw error;
+     await new Promise(resolve=>setTimeout(resolve,delay));
+     delay=Math.min(delay*2,1000);
+    }
+   }
+  }
   if(!this.authorityAvailable)return;
   const replacement=await this.spawn(slot.port,index);
   if(!this.authorityAvailable){replacement.worker.close();return;}

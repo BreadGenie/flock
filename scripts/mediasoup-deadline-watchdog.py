@@ -40,6 +40,12 @@ def expire(now):
     for pid, (_, deadline) in list(workers.items()):
         if deadline is not None and (late or deadline <= now):
             remove(pid, kill=True)
+            try:
+                reason = 'heartbeat' if late else 'deadline'
+                os.write(sys.stderr.fileno(), (f'Media authority {reason} missed, Worker {pid} stopped '
+                                               f'at {now} ms (heartbeat={heartbeat}, deadline={deadline})\n').encode())
+            except OSError:
+                pass
 
 
 def accept(message):
@@ -86,6 +92,7 @@ with selectors.DefaultSelector() as selector:
     selector.register(sys.stdin, selectors.EVENT_READ, 'gateway')
     os.set_blocking(sys.stdin.fileno(), False)
     os.set_blocking(sys.stdout.fileno(), False)
+    os.set_blocking(sys.stderr.fileno(), False)
     try:
         reply({'id': 0})
         while True:
