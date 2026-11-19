@@ -2,9 +2,9 @@
 
 One `admit` control transaction replaces the consume+activate pair on the
 join path: one Grant row lock, one ban-fencing Room lock, one intent insert,
-one Operation/Outbox pair, one HTTP round trip. These tests prove the join
+one Operation receipt, one HTTP round trip. These tests prove the join
 invariants survive the merge: grant single-use, idempotent operation replay,
-outbox atomicity, ban fencing, live-assignment gating, and no metering or
+absence of synchronous delivery work, ban fencing, live-assignment gating, and no metering or
 quarantine writes on the join path.
 """
 import os
@@ -95,13 +95,12 @@ def test_concurrent_admits_keep_single_use_and_idempotency(admit_room):
     connect()
     try:
         assert frappe.db.count('Connection Intent', {'project': project, 'status': 'active'}) == 8
-        # 8 issues + 8 admits, each exactly one Operation/Outbox pair.
+        # 8 issues + 8 admits, each exactly one Operation receipt.
         assert frappe.db.count('Operation', {'project': project}) == 16
-        assert frappe.db.count('Outbox', {'project': project}) == 16
+        assert not frappe.db.count('Outbox', {'project': project})
         for op in op_ids:
             name = digest([project, op])
             assert frappe.db.exists('Operation', name)
-            assert frappe.db.exists('Outbox', name)
         # The join path writes no metering or quarantine records.
         assert frappe.db.count('Usage Ledger Entry', {'project': project}) == 0
         assert frappe.db.count('Usage Quarantine Receipt', {'project': project}) == 0

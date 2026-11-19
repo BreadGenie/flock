@@ -2,7 +2,7 @@
 
 These tests pass on the serialized project-lock implementation and must keep
 passing after the lock is narrowed: grant single-use, idempotent operation
-replay, outbox atomicity and ban/activation fencing under concurrent joins.
+replay, synchronous receipts and ban/activation fencing under concurrent joins.
 """
 import os
 import threading
@@ -79,7 +79,8 @@ def test_concurrent_consume_keeps_grant_single_use_and_idempotency(storm_room):
     connect()
     try:
         assert frappe.db.count('Connection Intent', {'project': project}) == 8
-        assert frappe.db.count('Outbox', {'project': project}) == 8 + 8
+        assert frappe.db.count('Operation', {'project': project}) == 8 + 8
+        assert not frappe.db.count('Outbox', {'project': project})
     finally:
         frappe.destroy()
     # Same token twice: grant single-use survives concurrency.
