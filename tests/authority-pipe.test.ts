@@ -2,10 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as mediasoup from 'mediasoup';
 import dgram from 'node:dgram';
-import {bootMs,deadlines,pipeStreamDeadlines} from '../packages/server/src/authority/native.js';
+import {bootMs,deadlines,pipeStreamDeadlines,verifyNative} from '../packages/server/src/authority/native.js';
 const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 test('pipe packet ingress and egress start fail closed',async()=>{
- const worker=await mediasoup.createWorker();
+ const worker=await mediasoup.createJetbridgeWorker(verifyNative());
  const sender=dgram.createSocket('udp4'),sink=dgram.createSocket('udp4');
  let timer:ReturnType<typeof setInterval>|undefined;
  try{

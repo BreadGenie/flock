@@ -3,31 +3,43 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { createJetbridgeWorker, version } from 'mediasoup';
+import type { types } from 'mediasoup';
+
 const require = createRequire(import.meta.url);
 const library = dirname(require.resolve('mediasoup'));
-const { SetDeadlinesRequest } = require(resolve(library,'fbs/transport/set-deadlines-request.js'));
-const fbs = require(resolve(library,'fbs/request.js'));
-// Linux CLOCK_BOOTTIME, same host as the child worker. Subtract one /proc tick
-// plus conservative scheduling/rounding margin. No absolute UTC in the worker.
+
+// Linux CLOCK_BOOTTIME, same host as the child worker.
 export const bootMs = () => Math.floor(Number(readFileSync('/proc/uptime','utf8').split(' ')[0])*1000);
-export function verifyNative() {
-  const path = resolve(library,'../../worker/out/Release/mediasoup-worker');
-  const expected = readFileSync(resolve(repoRoot,'.dev/native-worker.sha256'),'utf8').split(' ')[0];
-  if (createHash('sha256').update(readFileSync(path)).digest('hex') !== expected) throw new Error('Build pinned native deadlines with scripts/build-mediasoup.sh');
+
+export function verifyNative(): string {
+  const pin = JSON.parse(readFileSync(resolve(repoRoot, 'scripts/mediasoup-release.json'), 'utf8'));
+  if (version !== pin.version || typeof createJetbridgeWorker !== 'function') {
+    throw new Error('Install the pinned mediasoup Node bindings with scripts/install.sh');
+  }
+
+  const path = resolve(library, '../../worker/out/Release/mediasoup-worker');
+  let expected = pin.worker.sha256;
+  if (process.env.JETBRIDGE_MEDIASOUP_LOCAL_BUILD === '1') {
+    const [commit, digest] = readFileSync(resolve(repoRoot, '.dev/mediasoup-local-build'), 'utf8').trim().split(' ');
+    if (commit !== pin.commit) throw new Error('Local mediasoup build does not match the pinned fork commit');
+    expected = digest;
+  }
+  if (!/^[a-f0-9]{64}$/.test(expected) || createHash('sha256').update(readFileSync(path)).digest('hex') !== expected) {
+    throw new Error('Install the verified mediasoup worker with scripts/install.sh');
+  }
+  return path;
 }
-export async function deadlines(transport: any, authority: number, lease: number) {
-  const builder = transport.channel.bufferBuilder;
-  const offset = SetDeadlinesRequest.createSetDeadlinesRequest(builder, BigInt(Math.floor(authority)), BigInt(Math.floor(lease)), 0n, 0);
-  await transport.channel.request(fbs.Method.TRANSPORT_SET_DEADLINES, fbs.Body.Transport_SetDeadlinesRequest, offset, transport.id);
+
+const deadlineMs = (value: number) => BigInt(Math.floor(value));
+
+export function deadlines(transport: types.Transport, authority: number, lease: number) {
+  return transport.setJetbridgeDeadlines(deadlineMs(authority), deadlineMs(lease));
 }
 // A shared pipe's transport lease never grants a Publication authority. Each
 // representation is bounded by its origin authority and both owning executions.
-export async function streamDeadlines(transport: any, streamId: string, authority: number, sourceLease: number, destinationLease: number) {
-  const builder = transport.channel.bufferBuilder;
-  const id = builder.createString(streamId);
-  const offset = SetDeadlinesRequest.createSetDeadlinesRequest(builder,
-    BigInt(Math.floor(authority)), BigInt(Math.floor(sourceLease)), BigInt(Math.floor(destinationLease)), id);
-  await transport.channel.request(fbs.Method.TRANSPORT_SET_DEADLINES, fbs.Body.Transport_SetDeadlinesRequest, offset, transport.id);
+export function streamDeadlines(transport: types.Transport, streamId: string, authority: number, sourceLease: number, destinationLease: number) {
+  return transport.setJetbridgeDeadlines(deadlineMs(authority), deadlineMs(sourceLease), deadlineMs(destinationLease), streamId);
 }
 
 export const pipeStreamDeadlines = streamDeadlines;

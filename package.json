@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p packages/processing-protocol && tsc -p packages/live-speech && tsc -p packages/server && tsc -p packages/sdk-core && tsc -p packages/react && tsc -p packages/vue && tsc -p packages/react-ui && tsc -p packages/vue-ui && tsc -p workers/recording && node scripts/copy-ui-css.mjs",
     "pack:sdk": "npm pack ./packages/sdk-core --pack-destination artifacts",
-    "setup": "yarn build && yarn pack:sdk && npm --prefix examples/two-person ci && npm --prefix examples/two-person install --force --no-save --package-lock=false ./artifacts/jetbridge-sdk-core-0.1.0.tgz && npm --prefix examples/two-person run build",
+    "setup": "yarn build && yarn pack:sdk && node scripts/setup-example.mjs",
     "test": "tsx --test --test-reporter=tap tests/*.test.ts",
     "test:browser": "./scripts/check-stack.sh && playwright test",
     "test:packages": "node scripts/framework-examples.mjs && tsx --test --test-reporter=tap tests/session.test.ts tests/framework*.test.ts"

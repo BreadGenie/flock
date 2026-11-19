@@ -54,7 +54,7 @@ def host_load(log, label):
         raise RuntimeError("Less than 9 GiB disk free")
 
 
-def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worker):
+def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worker, mediasoup):
     with (logdir / f"build-{sha[:12]}.log").open("x") as log:
         args = ["git", "worktree", "add", "--detach", "--no-checkout", str(path), sha]
         header(log, sha, args)
@@ -73,8 +73,8 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worke
             for entry in NODE_MODULES.iterdir():
                 if entry.name == "@jetbridge":
                     continue
-                if entry.name == "mediasoup" and worker:
-                    install_worker(entry, modules / entry.name, worker)
+                if entry.name == "mediasoup" and (worker or mediasoup):
+                    install_worker(mediasoup or entry, modules / entry.name, worker)
                 else:
                     (modules / entry.name).symlink_to(entry)
             (modules / "@jetbridge").mkdir()
@@ -84,8 +84,9 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worke
             dev.mkdir()
             (dev / "data").mkdir()
             dev_files = ["turnserver.conf"]
-            if worker:
-                with worker.open("rb") as binary:
+            if worker or mediasoup:
+                native = worker or mediasoup / "worker/out/Release/mediasoup-worker"
+                with native.open("rb") as binary:
                     digest = file_digest(binary, "sha256").hexdigest()
                 (dev / "native-worker.sha256").write_text(f"{digest}  mediasoup-worker\n")
                 log.write(f"NATIVE_WORKER_SHA256 {digest}\n")
@@ -118,7 +119,7 @@ def install_worker(installed, destination, binary):
     shutil.copyfile(installed / "package.json", destination / "package.json")
     release = destination / "worker/out/Release"
     release.mkdir(parents=True)
-    (release / "mediasoup-worker").symlink_to(binary)
+    (release / "mediasoup-worker").symlink_to(binary or installed / "worker/out/Release/mediasoup-worker")
 
 
 def remove_scratch_dir(path):
@@ -324,6 +325,18 @@ def run(sha, case, label, env, logdir, *, test_root=ROOT, gateway_pid=None, brow
     return code
 
 
+def observation_duration(path):
+    times = {}
+    for line in path.read_text().splitlines():
+        if line.startswith(("SEAMLESS_WAIT_MS ", "SEAMLESS_OBSERVED_MS ")):
+            phase, elapsed = line.split()
+            times[phase] = round(float(elapsed))
+    duration = times.get("SEAMLESS_OBSERVED_MS", times.get("SEAMLESS_WAIT_MS"))
+    if duration is None:
+        raise RuntimeError(f"No observation duration in {path.name}")
+    return duration
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("a")
@@ -335,6 +348,12 @@ def main():
                         help="historical runs A on the existing live stack, then B on scratch")
     parser.add_argument("--worker-a", type=Path)
     parser.add_argument("--worker-b", type=Path)
+    parser.add_argument("--mediasoup-a", type=Path,
+                        help="use this baseline's installed mediasoup package, including its Worker and bindings")
+    parser.add_argument("--with-controls", action="store_true",
+                        help="match each renewal sample with a duration-matched no-renewal run on the same revision")
+    parser.add_argument("--artifacts", type=Path,
+                        help="write evidence logs under this directory")
     parser.add_argument("--revision-tests", action="store_true",
                         help="use each revision's observer and test config when qualifying a test fix")
     parser.add_argument("--paired-control", action="store_true",
@@ -361,20 +380,27 @@ def main():
     if revisions[0] == revisions[1] and workers[0] != workers[1]:
         parser.error("Distinct native binaries require distinct revision labels")
     cases = args.case or ["scheduled", "reduction"]
+    baseline = args.mediasoup_a.resolve(strict=True) if args.mediasoup_a else None
+    if baseline and (args.mode != "fair" or revisions[0] == revisions[1]):
+        parser.error("--mediasoup-a requires two different revisions in fair mode")
+    if args.with_controls and (args.paired_control or args.mode != "fair" or "fallback" in cases):
+        parser.error("--with-controls requires scheduled or reduction cases in fair mode")
     if args.paired_control and (args.mode != "fair" or revisions[0] != revisions[1] or
                                 args.case and any(case not in ("scheduled", "reduction") for case in args.case)):
         parser.error("--paired-control requires one revision in fair mode and scheduled or reduction cases")
     if args.spec_gateway and (not args.revision_tests or args.mode != "fair" or args.split_cpus or
                               "fallback" in cases and not args.paired_control):
         parser.error("--spec-gateway requires fair revision tests with the continuity spec")
-    if (args.stall_trace or args.split_cpus) and not args.paired_control:
-        parser.error("--stall-trace and --split-cpus require --paired-control")
+    if args.split_cpus and not args.paired_control:
+        parser.error("--split-cpus requires --paired-control")
+    if args.stall_trace and not (args.paired_control or args.with_controls and args.spec_gateway):
+        parser.error("--stall-trace requires paired controls and a trace-capable gateway")
     cpus = sorted(os.sched_getaffinity(0)) if args.split_cpus else []
     if args.split_cpus and len(cpus) < 2:
         parser.error("--split-cpus requires two or more allowed CPUs")
     gateway_cpu = cpus[-1] if cpus else None
     browser_cpus = ",".join(map(str, cpus[:-1])) if cpus else None
-    logdir = (STALL_RUNS if args.paired_control else ARTIFACTS) / args.label
+    logdir = (args.artifacts.resolve() if args.artifacts else STALL_RUNS if args.paired_control else ARTIFACTS) / args.label
     logdir.mkdir(parents=True)
     with ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="jetbridge-renewal-", dir="/dev/shm"))
@@ -415,7 +441,7 @@ def main():
             trees[sha] = scratch / "checkout"
             prepare(trees[sha], sha, logdir, stack,
                     observe_turn_log=args.mode == "fair", revision_tests=args.revision_tests,
-                    worker=native_for[sha])
+                    worker=native_for[sha], mediasoup=baseline if sha == revisions[0] else None)
 
         if args.mode == "historical":
             for i in range(1, args.runs + 1):
@@ -444,22 +470,31 @@ def main():
                         if packet_file and not packet_file.is_file():
                             raise RuntimeError(f"Missing RTP capture for {label}")
                         if case == scenario:
-                            times = {}
-                            for line in (logdir / f"{label}.log").read_text().splitlines():
-                                if line.startswith(("SEAMLESS_WAIT_MS ", "SEAMLESS_OBSERVED_MS ")):
-                                    phase, elapsed = line.split()
-                                    times[phase] = round(float(elapsed))
-                            duration = times.get("SEAMLESS_OBSERVED_MS", times.get("SEAMLESS_WAIT_MS"))
-                            if duration is None:
-                                raise RuntimeError(f"No observation duration for {label}")
+                            duration = observation_duration(logdir / f"{label}.log")
         else:
             for case in cases:
                 for i in range(1, args.runs + 1):
                     for side, sha in zip("AB", revisions):
                         label = f"{i:02d}-{case}-{side}"
-                        with scratch_gateway(trees[sha], env, label, spec_gateway=args.spec_gateway) as (fixture_env, _):
-                            run(sha, case, label, fixture_env, logdir,
-                                test_root=trees[sha] if args.revision_tests else ROOT)
+                        test_root = trees[sha] if args.revision_tests else ROOT
+                        duration = None
+                        samples = [(case, label)]
+                        if args.with_controls:
+                            samples.append(("control", f"{i:02d}-{case}-control-{side}"))
+                        for sample, name in samples:
+                            packet_file = logdir / f"{name}.rtp.csv.gz" if args.stall_trace else None
+                            with scratch_gateway(trees[sha], env, name, spec_gateway=args.spec_gateway,
+                                                 packet_file=packet_file) as (fixture_env, _):
+                                if duration is not None:
+                                    fixture_env["SEAMLESS_CONTROL_MS"] = str(duration)
+                                run(sha, sample, name, fixture_env, logdir, test_root=test_root)
+                            if args.with_controls and sample != "control":
+                                try:
+                                    duration = observation_duration(logdir / f"{name}.log")
+                                except RuntimeError as error:
+                                    # Preserve startup failures and continue the remaining pairs.
+                                    print(error, flush=True)
+                                    break
 
 
 if __name__ == "__main__":

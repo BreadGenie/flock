@@ -1,6 +1,7 @@
 import * as mediasoup from 'mediasoup';
-import {bootMs,deadlines,pipeStreamDeadlines} from '../../packages/server/src/authority/native.js';
-const workers=await Promise.all([mediasoup.createWorker(),mediasoup.createWorker()]);
+import {bootMs,deadlines,pipeStreamDeadlines,verifyNative} from '../../packages/server/src/authority/native.js';
+const workerBin=verifyNative();
+const workers=await Promise.all([mediasoup.createJetbridgeWorker(workerBin),mediasoup.createJetbridgeWorker(workerBin)]);
 const routers=await Promise.all(workers.map(w=>w.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]})));
 const transports=await Promise.all([routers[0],routers[0],routers[1],routers[1]].map(r=>r.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1'}})));
 const [input,source,destination,output]=transports;
