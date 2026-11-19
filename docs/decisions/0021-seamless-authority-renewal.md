@@ -72,7 +72,12 @@ request, or at the renewal request when no grant request is observed. End it
 500 ms after the existing transports finish ICE and report a selected pair in
 the connected or completed state. A gap can begin before that window or end
 after it. Its full duration counts when it overlaps the window. Outside all
-renewal windows, the tracked-gap budget is 1,000 ms.
+renewal windows, the tracked-gap budget is 1,000 ms. Record an outside-window
+presentation gap separately when sender packet counters for the consumed
+encoding stay flat, a lower encoding continues to send and the native trace
+confirms that the same Consumer switches down and resumes. The native frame
+gap must account for the presentation gap. An overlapping renewal window
+always retains its 300 ms budget, even for a proven sender layer stop.
 
 The development and test renewal fixture captures native Producer and Consumer
 RTP by default. An egress-only gap over 300 ms fails anywhere in the

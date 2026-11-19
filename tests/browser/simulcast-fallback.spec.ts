@@ -1,5 +1,7 @@
 import {expect, test} from '@playwright/test';
 
+// Keep the same Consumer and resume video on a live lower layer within
+// 2,000 ms, including upstream's 1,500 ms inactivity interval.
 test('a stalled high camera layer falls back while lower RTP stays live', async ({browser}) => {
   const context = await browser.newContext({
     permissions: browser.browserType().name() === 'firefox' ? [] : ['camera', 'microphone'],
@@ -78,7 +80,7 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
     const worst = Math.max(...transition.slice(1).map((frame, i) => frame.at - transition[i].at));
     console.log('SIMULCAST_FALLBACK_PROOF', JSON.stringify({until, before, after, worst, frames: transition}));
     expect(after.id).toBe(before.id);
-    expect(worst).toBeLessThanOrEqual(300);
+    expect(worst).toBeLessThanOrEqual(2000);
   } finally {
     await context.close();
   }

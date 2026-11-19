@@ -2,9 +2,52 @@ import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 
 type Interval = {since: number; at: number};
-type Packet = {at: number; timestamp: number; marker: boolean};
+type Packet = {at: number; ssrc: number; timestamp: number; marker: boolean};
 type Trace = {packets: Map<string, Packet[]>};
 type Classification = 'ingress' | 'egress-only' | 'downstream' | 'unavailable';
+type BrowserGap = Interval & {previousRtp?: number; nextRtp?: number; progressDelta?: number};
+
+export type LayerChange = {at: number; spatial: number | null};
+export type EncodingSample = {
+  at: number;
+  encodings: {layer: number; ssrc: number; packets: number}[];
+};
+
+export function observeSenderEncodings() {
+  const w = window as any;
+  const samples: Record<string, EncodingSample[]> = {};
+  let stopped = false;
+  let timer: number;
+  const poll = async () => {
+    try {
+      const camera = w.jetbridge.publications.get('camera') as
+        {id: string; rtpSender?: RTCRtpSender} | undefined;
+      const sender = camera?.rtpSender;
+      if (!camera || !sender) return;
+      const parameters = sender.getParameters().encodings;
+      const at = Date.now();
+      const stats = await sender.getStats();
+      const encodings: EncodingSample['encodings'] = [];
+      for (const row of stats.values()) {
+        if (row.type !== 'outbound-rtp' || /rtx$/i.test(stats.get(row.codecId)?.mimeType ?? '')) continue;
+        const layer = parameters.findIndex(({rid}) => rid !== undefined && rid === row.rid);
+        if (layer >= 0 && Number.isFinite(row.ssrc) && Number.isFinite(row.packetsSent))
+          encodings.push({layer, ssrc: row.ssrc, packets: row.packetsSent});
+      }
+      if (encodings.length) (samples[camera.id] ??= []).push({at, encodings});
+    } catch {
+      // A missing sample cannot establish that an encoding stopped.
+    } finally {
+      if (!stopped) timer = window.setTimeout(poll, 80);
+    }
+  };
+  w.finishSenderEncodings = () => {
+    stopped = true;
+    clearTimeout(timer);
+    return samples;
+  };
+  void poll();
+}
 
 export type IceRestart = {started: number; completed?: number; pc: number};
 
@@ -65,9 +108,9 @@ export function readStallTrace(path: string): Trace {
   const offset = Number(epoch) - Number(mono);
   const packets = new Map<string, Packet[]>();
   for (const row of rows) {
-    const [type, , id, , at, , timestamp, , marker, rtx, payload] = row.split(',');
+    const [type, , id, , at, ssrc, timestamp, , marker, rtx, payload] = row.split(',');
     if (type !== 'rtp' || rtx !== '0' || Number(payload) <= 0) continue;
-    const packet = {at: Number(at) + offset, timestamp: Number(timestamp), marker: marker === '1'};
+    const packet = {at: Number(at) + offset, ssrc: Number(ssrc), timestamp: Number(timestamp), marker: marker === '1'};
     const prior = packets.get(id);
     if (prior) prior.push(packet);
     else packets.set(id, [packet]);
@@ -98,11 +141,11 @@ function largestOverlap(gaps: Interval[], interval: Interval) {
 }
 
 export function observeTrack(trace: Trace | undefined, producerId: string, consumerId: string | undefined,
-  kind: 'audio' | 'video', lifetime: Interval) {
+  kind: 'audio' | 'video', lifetime: Interval, samples: EncodingSample[] = [], layers: LayerChange[] = []) {
   const ingress = trace?.packets.get(producerId);
   const egress = consumerId && trace?.packets.get(consumerId);
   if (!ingress?.length || !egress || !egress.length) {
-    return {available: false, classification: (_gap: Interval): Classification => 'unavailable', nativeGaps: []};
+    return {available: false, classification: (_gap: Interval): Classification => 'unavailable', layerStop: (_gap: BrowserGap) => undefined, nativeGaps: []};
   }
 
   const inbound = packetGaps(ingress, lifetime, false);
@@ -114,18 +157,73 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
     return Math.max(largestOverlap(outbound, gap), largestOverlap(markerGaps, gap)) >= elapsed(gap) * 0.6
       ? 'egress-only' : 'downstream';
   };
+  const frameInterval = (gap: BrowserGap) => {
+    // Match the browser's RTP frame identifiers when available. Otherwise
+    // use its observed interval with a small presentation-lead estimate.
+    const since = gap.previousRtp === undefined ? undefined :
+      egress.findLast(packet => packet.marker && packet.timestamp === gap.previousRtp && packet.at <= gap.since);
+    const at = gap.nextRtp === undefined ? undefined :
+      egress.find(packet => packet.marker && packet.timestamp === gap.nextRtp && packet.at > (since?.at ?? gap.since - 70));
+    return {since: since?.at ?? gap.since - (kind === 'video' ? 70 : 0),
+      at: at?.at ?? gap.at - (kind === 'video' ? 70 : 0)};
+  };
+
+  const senderLayerStop = (gap: Interval) => {
+    if (kind !== 'video' || elapsed(gap) <= 300) return;
+    // The native layerschange notification follows the downswitch keyframe.
+    // Allow for delivery of the notification and the first complete frame.
+    const high = layers.findLast(change => change.at <= gap.since && change.spatial !== null)?.spatial;
+    if (high == null) return;
+    const downswitch = layers.find(change => change.at > gap.since &&
+      change.spatial !== null && change.spatial !== high);
+    if (!downswitch || downswitch.spatial == null || downswitch.spatial >= high ||
+        Math.abs(downswitch.at - gap.at) > 150) return;
+    const low = downswitch.spatial;
+
+    // Two endpoint samples and all intervening samples must identify the
+    // same SSRC and packet count for the upper encoding. Require the exact
+    // fallback encoding to progress in both sender stats and native ingress.
+    const flatFrom = gap.since + 150;
+    const flatTo = gap.at - 100;
+    if (flatTo <= flatFrom) return;
+    const first = samples.findLastIndex(sample => sample.at <= flatFrom);
+    const last = samples.findIndex(sample => sample.at >= flatTo);
+    if (first < 0 || last <= first || samples[first].at < gap.since - 100 ||
+        samples[last].at > gap.at + 150) return;
+    const upper = samples[first].encodings.find(row => row.layer === high);
+    const lower = samples[first].encodings.find(row => row.layer === low);
+    if (!upper || !lower) return;
+    const encoding = (sample: EncodingSample, layer: number, ssrc: number) =>
+      sample.encodings.find(row => row.ssrc === ssrc && row.layer === layer);
+    for (let i = first + 1; i <= last; i++) {
+      if (samples[i].at - samples[i - 1].at > 250 ||
+          encoding(samples[i], high, upper.ssrc)?.packets !== upper.packets ||
+          !encoding(samples[i], low, lower.ssrc)) return;
+    }
+    if (encoding(samples[last], low, lower.ssrc)!.packets <= lower.packets) return;
+    const lastUpper = ingress.findLast(packet => packet.ssrc === upper.ssrc && packet.at <= gap.at);
+    if (!lastUpper || Math.abs(lastUpper.at - gap.since) > 120) return;
+    const lowerPackets = ingress.filter(packet => packet.ssrc === lower.ssrc);
+    if (packetGaps(lowerPackets, gap, false).some(interval => elapsed(interval) > 300)) return;
+    return {from: high, to: low, upperSsrc: upper.ssrc, lowerSsrc: lower.ssrc,
+      lastUpperAt: lastUpper.at, switchAt: downswitch.at};
+  };
+
   return {
     available: true,
-    classification(gap: Interval & {previousRtp?: number; nextRtp?: number}) {
-      // Match the browser's RTP frame identifiers when available. Otherwise
-      // use its observed interval with a small presentation-lead estimate.
-      const since = egress.findLast(packet => packet.marker && packet.timestamp === gap.previousRtp && packet.at <= gap.since);
-      const at = egress.find(packet => packet.marker && packet.timestamp === gap.nextRtp && packet.at > (since?.at ?? gap.since - 70));
-      return classify({since: since?.at ?? gap.since - (kind === 'video' ? 70 : 0),
-        at: at?.at ?? gap.at - (kind === 'video' ? 70 : 0)});
+    classification: (gap: BrowserGap) => classify(frameInterval(gap)),
+    // Exclude open tails and any browser gap that does not line up with the
+    // native frame gap. This leaves downstream decoder and compositor stalls.
+    layerStop(gap: BrowserGap) {
+      if (gap.progressDelta !== 1) return;
+      const frameGap = frameInterval(gap);
+      const nativeGap = markerGaps.find(row =>
+        Math.abs(row.since - frameGap.since) <= 120 && Math.abs(row.at - frameGap.at) <= 120);
+      return nativeGap && senderLayerStop(nativeGap);
     },
     nativeGaps: [...outbound, ...(markerGaps === outbound ? [] : markerGaps)]
       .filter(gap => elapsed(gap) > 300 && classify(gap) === 'egress-only')
-      .filter((gap, i, gaps) => !gaps.slice(0, i).some(prior => overlap(prior, gap) >= 0.9 * elapsed(gap))),
+      .filter((gap, i, gaps) => !gaps.slice(0, i).some(prior => overlap(prior, gap) >= 0.9 * elapsed(gap)))
+      .map(gap => ({...gap, layerStop: senderLayerStop(gap)})),
   };
 }

@@ -1,9 +1,10 @@
-import {test, expect} from '@playwright/test';
+import {test, expect, type Page} from '@playwright/test';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {startRenewalObserver} from './renewal-observer';
-import {inRenewal, observeRenewalIce, observeTrack, readStallTrace, type IceRestart} from './renewal-continuity';
+import {inRenewal, observeRenewalIce, observeSenderEncodings, observeTrack, readStallTrace,
+  type EncodingSample, type IceRestart, type LayerChange} from './renewal-continuity';
 
 const externalGateway = process.env.SEAMLESS_GATEWAY;
 const demo = process.env.SEAMLESS_DEMO ?? 'http://127.0.0.1:7881';
@@ -24,7 +25,8 @@ if (process.env.SEAMLESS_CONTROL_MS) modes.push('control');
 // selected pair), plus 500 ms, has a 300 ms budget including reductions.
 // Gaps elsewhere have a 1,000 ms budget. A dev/test native trace additionally
 // fails any >300 ms egress-only gap. Every >150 ms gap is logged with its window
-// and source classification, including when the native trace is unavailable.
+// and source classification. Outside renewal, a gap fully accounted for by
+// a proven sender encoding stop and native downswitch is recorded separately.
 for (const mode of modes) test(titles[mode], async ({browser}) => {
   const reduced = mode === 'reduction';
   const control = mode === 'control';
@@ -44,12 +46,14 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
   const inject: Array<(consumerId: string, durationMs: number) => Promise<void>> = [];
   let injected: Promise<void> | undefined;
   let injectionConsumer: string | undefined;
+  let injectionLayer: number | undefined;
+  const layerChanges = new Map<string, LayerChange[]>();
   const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
   const room='seamless-'+Date.now();let monitoring=false,reductionAcknowledged:number|undefined;
   const phases: {peer:number;phase:string;at:number;id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null}[]=[];
   const phase=(peer:number,name:string,details?:{id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null})=>
     phases.push({peer,phase:name,at:Date.now(),...details});
-  const pages=[];const acknowledgements:number[][]=[[],[],[]];const removals:{id:string;at:number}[][]=[[],[],[]];const renewals=[0,0,0];const closed:string[][]=[[],[],[]];
+  const pages: Page[]=[];const acknowledgements:number[][]=[[],[],[]];const removals:{id:string;at:number}[][]=[[],[],[]];const renewals=[0,0,0];const closed:string[][]=[[],[],[]];
   const trace=traceEnabled?await import('./renewal-trace'):undefined;
   const closeBrowsers = async () => {
     if (!browsers.length) return;
@@ -126,6 +130,17 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
         if (fault === 'inside' && monitoring && i === 0 && injectionConsumer && !injected) {
           injected = inject[1](injectionConsumer, 400);
         }
+        if (fault === 'layer-inside' && monitoring && i === 0 && injectionLayer !== undefined && !injected) {
+          injected = page.evaluate(async layer => {
+            const sender = (window as any).jetbridge.publications.get('camera').rtpSender as RTCRtpSender;
+            const parameters = sender.getParameters();
+            if (!parameters.encodings[layer]?.active || !parameters.encodings.slice(0, layer).some(e => e.active))
+              throw new Error('Layer-stop control requires an active enhancement and a live lower encoding');
+            for (const encoding of parameters.encodings.slice(layer)) encoding.active = false;
+            await sender.setParameters(parameters);
+          }, injectionLayer);
+          await injected;
+        }
         const response=await fetch(gateway+'/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...data,ttl:control?300:24,...(reduced&&i===0&&monitoring&&renewals[0]>=1?{actions:['publish_audio','subscribe']}: {})})});
         const body=await response.text();
         phase(i,'grant:response');
@@ -169,9 +184,14 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
               if(reduced&&i===0&&!m.result.actions.includes('publish_video'))reductionAcknowledged??=Date.now();
             }
           }
-          if(traceEnabled&&m.event==='consumerLayers')phase(i,'consumerLayers',{
-            producer:m.data.producerId,consumer:m.data.consumerId,spatial:m.data.layers?.spatialLayer??null,
-          });
+          if (m.event === 'consumerLayers') {
+            const {producerId, consumerId, layers} = m.data;
+            const spatial = layers?.spatialLayer ?? null;
+            const changes = layerChanges.get(consumerId) ?? [];
+            if (changes.at(-1)?.spatial !== spatial) changes.push({at: Date.now(), spatial});
+            layerChanges.set(consumerId, changes);
+            if (traceEnabled) phase(i, 'consumerLayers', {producer: producerId, consumer: consumerId, spatial});
+          }
           if(m.event==='producerClosed'){closed[i].push(m.data.id);removals[i].push({id:m.data.id,at:Date.now()});}
           socket.send(raw);
         });
@@ -185,13 +205,28 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       await page.evaluate(async()=>{const c=(window as any).jetbridge;await c.publishMic();await c.publishCamera();if((document.querySelector('#subject') as HTMLInputElement).value==='p0')await c.publishScreen();});
     }
     for(const p of pages)await expect.poll(()=>p.evaluate(async()=>(await (window as any).jetbridge.inboundStats()).filter((s:any)=>s.kind==='video'?s.framesDecoded>0:s.totalAudioEnergy>0).length)).toBe(p===pages[0]?4:5);
+    if (fault === 'layer-inside') {
+      const producerId = await pages[0].evaluate(() => (window as any).jetbridge.publications.get('camera').id);
+      await expect.poll(async () => {
+        const inventory = await pages[1].evaluate(() => (window as any).jetbridge.mediaInventory());
+        injectionLayer = inventory.consumers.find((row: any) => row.producerId === producerId)?.currentLayers?.spatialLayer;
+        return injectionLayer ?? -1;
+      }, {timeout: 12000, message: 'Layer-stop control starts on an active enhancement encoding'}).toBeGreaterThan(0);
+    }
     const before=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.mediaInventory())));
+    for (const inventory of before) {
+      for (const consumer of inventory.consumers) {
+        if (!layerChanges.has(consumer.id) && consumer.currentLayers)
+          layerChanges.set(consumer.id, [{at: Date.now(), spatial: consumer.currentLayers.spatialLayer}]);
+      }
+    }
     const started=[...renewals];
     const injectionProducer = before[0].producers.find((producer:any) => producer.kind === 'audio');
     injectionConsumer = before[1].consumers.find((consumer:any) => consumer.producerId === injectionProducer?.id)?.id;
     const denied=reduced?before[0].producers.filter((p:any)=>p.kind==='video').map((p:any)=>p.id):[];
     if(trace) for(const p of pages)await p.evaluate(trace.startRenewalTrace);
     for(const p of pages)await p.evaluate(startRenewalObserver,{denied,collectIntervals: true});
+    if (tracePath) await Promise.all(pages.map(p => p.evaluate(observeSenderEncodings)));
     monitoring = true;
     const waitStarted = performance.now();
     try {
@@ -237,6 +272,9 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     }
     const after=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.mediaInventory())));
     const proof=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finishRenewalObservation())));
+    const encodings: Record<string, EncodingSample[]> = tracePath
+      ? Object.assign({}, ...await Promise.all(pages.map(p => p.evaluate(() => (window as any).finishSenderEncodings()))))
+      : {};
     console.log(`SEAMLESS_OBSERVED_MS ${performance.now() - waitStarted}`);
     console.log('SEAMLESS_RENEWAL_PROOF',JSON.stringify({renewals,started,phases,before,after,proof,closed,acknowledgements,removals,reductionAcknowledged,windows,ice}));
     if (control) {
@@ -254,6 +292,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     if (!tracePath) console.log('SEAMLESS_STALL_TRACE unavailable (no capture on this fixture)');
     const browserViolations: object[] = [];
     const nativeViolations: object[] = [];
+    let matchedLayerStopInWindow = false;
     for(let i=0;i<pages.length;i++){
       const expectedClosed=i===0?[]:denied;
       expect(proof[i].closed.sort()).toEqual([...expectedClosed].sort());expect(closed[i].sort()).toEqual([...expectedClosed].sort());
@@ -263,24 +302,30 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       for (const [track, gap] of Object.entries(proof[i].gaps) as [string, any][]) {
         const consumer = before[i].consumers.find((row: any) => row.producerId === gap.producerId);
         const interval = {since: gap.startedAt, at: gap.endedAt};
-        const observation = observeTrack(packetTrace, gap.producerId, consumer?.id, gap.kind, interval);
+        const observation = observeTrack(packetTrace, gap.producerId, consumer?.id, gap.kind, interval,
+          encodings[gap.producerId], layerChanges.get(consumer?.id));
         if (packetTrace && !observation.available) console.log('SEAMLESS_STALL_TRACE missing track', i, track);
         for (const row of gap.intervals ?? []) {
           const inWindow = inRenewal(row, windows);
           const budget = inWindow ? 300 : 1000;
-          const entry = {peer: i, track, ...row, inWindow, class: observation.classification(row),
-            ms: row.at - row.since, budget};
+          const layerStop = observation.layerStop(row);
+          const entry = {peer: i, track, ...row, inWindow, class: layerStop ? 'sender-layer-stop' : observation.classification(row),
+            ms: row.at - row.since, budget, layerStop};
           console.log('SEAMLESS_GAP', JSON.stringify(entry));
-          if (entry.ms > budget) browserViolations.push(entry);
+          if (layerStop && inWindow && entry.ms > budget) matchedLayerStopInWindow = true;
+          if (entry.ms > budget && (inWindow || !layerStop)) browserViolations.push(entry);
         }
         for (const row of observation.nativeGaps) {
           const entry = {peer: i, track, producerId: gap.producerId, consumerId: consumer?.id,
-            ...row, ms: row.at - row.since, inWindow: inRenewal(row, windows), class: 'egress-only'};
+            ...row, ms: row.at - row.since, inWindow: inRenewal(row, windows),
+            class: row.layerStop ? 'sender-layer-stop' : 'egress-only'};
           console.log('SEAMLESS_NATIVE_GAP', JSON.stringify(entry));
-          nativeViolations.push(entry);
+          if (!row.layerStop) nativeViolations.push(entry);
         }
       }
     }
+    if (fault === 'layer-inside')
+      expect(matchedLayerStopInWindow, 'Captured a proven sender layer stop exceeding the renewal window budget').toBe(true);
     expect(browserViolations, 'Browser gap exceeded its renewal window budget').toEqual([]);
     expect(nativeViolations, 'Egress-only native gap exceeded 300 ms').toEqual([]);
     if(reduced){
