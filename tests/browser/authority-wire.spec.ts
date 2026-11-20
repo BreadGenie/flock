@@ -31,24 +31,26 @@ async function proxy(port:number){
  const front=createSocket('udp4'),back=createSocket('udp4');
  await new Promise<void>(r=>front.bind(0,bridgeIp,r));await new Promise<void>(r=>back.bind(0,'127.0.0.1',r));
  let client:{port:number;address:string}|undefined;
- const state={frontPackets:0,backPackets:0,hold:false,held:[] as Buffer[],drop:new Set<number>(),rtp:new Map<number,number>(),pli:0,pliTimes:[] as number[]};
+ const state={frontPackets:0,backPackets:0,hold:false,held:[] as Buffer[],drop:new Set<number>(),rtp:new Map<number,number>(),pli:0,pliTimes:[] as number[],firTimes:[] as number[]};
  front.on('message',(b,remote)=>{state.frontPackets++;client=remote;if(state.hold&&rtcp(b))state.held.push(Buffer.from(b));else back.send(b,port,'127.0.0.1');});
  back.on('message',b=>{state.backPackets++;
-  if(rtcp(b)){if(b[1]===206&&(b[0]&31)===1){state.pli++;state.pliTimes.push(bootMs());}}
+  if(rtcp(b)){
+   if(b[1]===206&&(b[0]&31)===1){state.pli++;state.pliTimes.push(bootMs());}
+   if(b[1]===206&&(b[0]&31)===4)state.firTimes.push(bootMs());
+  }
   else if(b.length>=12&&(b[0]>>6)===2){const ssrc=b.readUInt32BE(8);state.rtp.set(ssrc,(state.rtp.get(ssrc)??0)+1);if(state.drop.has(ssrc)&&b.readUInt16BE(2)%5===0)return;}
   if(client)front.send(b,client.port,client.address);
  });
  return {state,port:(front.address() as {port:number}).port,release(){state.hold=false;for(const b of state.held)back.send(b,port,'127.0.0.1');state.held=[];},close(){front.close();back.close();}};
 }
-for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinationLease',0],['revocation',0],['destinationLease',8000]] as const)test(`native publication ${kind}${requestDelay?' with pending delayed feedback':''} cuts feedback and cached endpoint retransmission while its shared-pipe neighbour continues`,async({browser})=>{
+for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinationLease',0],['revocation',0],['destinationLease',1000]] as const)test(`responsive publication ${kind}${requestDelay?' with pending delayed feedback':''} bounds late feedback and stops cached endpoint retransmission while its shared-pipe neighbour continues`,async({browser})=>{
  test.setTimeout(45000);
  const injectedKeyframeDelay=Number(process.env.WIRE_KEYFRAME_DELAY_MS??requestDelay);
  const child=fork(new URL('../fixtures/authority-wire-host.ts',import.meta.url),[],{env:{...process.env,WIRE_KEYFRAME_DELAY_MS:String(injectedKeyframeDelay)},execArgv:['--import','tsx'],stdio:['ignore','pipe','pipe','ipc']});
- let stderr='',stopped=false;child.stderr!.on('data',s=>stderr+=s);
+ let stderr='';child.stderr!.on('data',s=>stderr+=s);
  const ready=await new Promise<any>((resolve,reject)=>{child.once('message',resolve);child.once('exit',()=>reject(Error(stderr)));});
  for(const pid of ready.workerPids)expect(Number(readFileSync(`/proc/${pid}/stat`,'utf8').split(') ')[1].split(' ')[1])).toBe(child.pid);
  const started=readFileSync(`/proc/${child.pid}/stat`,'utf8').split(') ')[1].split(' ')[19];
- const signal=(value:NodeJS.Signals)=>{expect(readFileSync(`/proc/${child.pid}/stat`,'utf8').split(') ')[1].split(' ')[19]).toBe(started);child.kill(value);};
  let sequence=0;const pending=new Map<number,{resolve:(v:any)=>void;reject:(e:any)=>void}>();
  child.on('message',(m:any)=>{const p=pending.get(m.id);if(p){pending.delete(m.id);m.error?p.reject(Error(m.error)):p.resolve(m.result);}});
  child.once('exit',()=>{for(const p of pending.values())p.reject(Error('Native fixture exited: '+stderr));pending.clear();});
@@ -86,7 +88,6 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   await expect.poll(()=>Math.min(...ssrcs.map((s:any)=>pipeRtcp.get(s.pipe)??0)),{timeout:10000}).toBeGreaterThan(0);
   if(kind==='revocation'){endpointBridge.state.hold=true;await wait(600);}
   const {deadline}=await native({op:'arm',kind,fault:process.env.WIRE_OMIT_BOUND});
-  signal('SIGSTOP');stopped=true;
   const quietBefore=Number(process.env.WIRE_PRE_EXPIRY_QUIET_MS??0);
   while(bootMs()<deadline-500){if(bootMs()<deadline-quietBefore)for(const s of ssrcs)pli(s.pipe);await wait(100);}
   endpointBridge.state.hold=true;
@@ -96,18 +97,20 @@ for(const [kind,requestDelay] of [['authority',0],['sourceLease',0],['destinatio
   const held=endpointBridge.state.held.length;expect(held).toBeGreaterThan(0);endpointBridge.release();
   while(bootMs()<deadline+6000){for(const s of ssrcs)pli(s.pipe);await wait(100);}
   const after={target:count(ssrcs[0].primary)+count(ssrcs[0].rtx),targetPli:sourceBridges[0].state.pli,other:count(ssrcs[1].primary),otherRtx:count(ssrcs[1].rtx),otherPli:sourceBridges[1].state.pli,targetPipeRtcp:pipeRtcp.get(ssrcs[0].pipe)??0,otherPipeRtcp:pipeRtcp.get(ssrcs[1].pipe)??0};
-  expect(readFileSync(`/proc/${child.pid}/status`,'utf8')).toMatch(/State:\s+T/);
-  console.log('PUBLICATION_WIRE_PROOF',JSON.stringify({controllerPid:child.pid,controllerStartTime:started,controllerStopped:true,workerPids:ready.workerPids,pipePorts:ready.pipePorts,bridgeIp,kind,requestDelay,deadline,observed:bootMs(),heldFeedback:held,ssrcs,before,after,targetPliTimes:sourceBridges[0].state.pliTimes,fault:process.env.WIRE_OMIT_BOUND??null}));
+  const closedAt=await native({op:'targetPipeClosedAt'});
+  expect(closedAt).toBeLessThanOrEqual(deadline);
+  for(const pid of ready.workerPids)expect(readFileSync(`/proc/${pid}/status`,'utf8')).not.toMatch(/State:\s+Z/);
+  console.log('PUBLICATION_WIRE_PROOF',JSON.stringify({controllerPid:child.pid,controllerStartTime:started,controllerStopped:false,workerPids:ready.workerPids,pipePorts:ready.pipePorts,bridgeIp,kind,requestDelay,deadline,closedAt,observed:bootMs(),heldFeedback:held,ssrcs,before,after,targetPliTimes:sourceBridges[0].state.pliTimes,targetFirTimes:sourceBridges[0].state.firTimes,fault:process.env.WIRE_OMIT_BOUND??null}));
   expect(after.other).toBeGreaterThan(before.other+5);expect(after.otherRtx).toBeGreaterThan(before.otherRtx);expect(after.otherPli).toBeGreaterThan(before.otherPli);
   expect(after.target,'cached target RTP/RTX after delayed fresh feedback').toBe(before.target);
-  expect(after.targetPli,'expired publication emitted upstream PLI').toBe(before.targetPli);
+  expect([...sourceBridges[0].state.pliTimes,...sourceBridges[0].state.firTimes].filter(at=>at>closedAt+2000),'upstream PLI/FIR after the stock delayed-retry window').toEqual([]);
   expect(after.otherPipeRtcp).toBeGreaterThan(before.otherPipeRtcp);
   expect(after.targetPipeRtcp,'expired publication emitted pipe RTCP').toBe(before.targetPipeRtcp);
  }catch(error){
-  console.log('PUBLICATION_WIRE_FAILURE',JSON.stringify({kind,bridgeIp,controllerStopped:stopped,udp:bridges.map(p=>({frontPackets:p.state.frontPackets,backPackets:p.state.backPackets,rtp:[...p.state.rtp],pli:p.state.pli})),fixtureError:stderr}));
+  console.log('PUBLICATION_WIRE_FAILURE',JSON.stringify({kind,bridgeIp,udp:bridges.map(p=>({frontPackets:p.state.frontPackets,backPackets:p.state.backPackets,rtp:[...p.state.rtp],pli:p.state.pli})),fixtureError:stderr}));
   throw error;
  }finally{
-  if(stopped)signal('SIGCONT');await context.close();for(const bridge of bridges)bridge.close();a.close();b.close();
+  await context.close();for(const bridge of bridges)bridge.close();a.close();b.close();
   if(child.exitCode===null){const exited=once(child,'exit');const timer=setTimeout(()=>child.kill('SIGTERM'),1000);if(child.connected)await native({op:'close'}).catch(()=>{});await exited;clearTimeout(timer);}
  }
 });

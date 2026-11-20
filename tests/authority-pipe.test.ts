@@ -3,48 +3,48 @@ import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import {bootMs,deadlines,pipeStreamDeadlines,createAuthorityWorker} from '../packages/server/src/authority/native.js';
 const wait=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-test('pipe packet ingress and egress start fail closed',async()=>{
- const worker=await createAuthorityWorker();
- const sender=dgram.createSocket('udp4'),sink=dgram.createSocket('udp4');
- let timer:ReturnType<typeof setInterval>|undefined;
+test('RoomPipes authorizes each publication before creating its pipe stream',async()=>{
+ const {RoomPipes}=await import('../packages/server/src/pipes.js');
+ const workers=await Promise.all([createAuthorityWorker(),createAuthorityWorker()]);
+ const pipes=new RoomPipes();
  try{
-  await new Promise<void>(r=>sender.bind(0,'127.0.0.1',r));
-  await new Promise<void>(r=>sink.bind(0,'127.0.0.1',r));
-  const router=await worker.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]});
-  const input=await router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1'}});
-  const output=await router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1'}});
-  await input.connect({ip:'127.0.0.1',port:sender.address().port});
-  await output.connect({ip:'127.0.0.1',port:sink.address().port});
-  const producer=await input.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],encodings:[{ssrc:12345}]}});
-  const consumer=await output.consume({producerId:producer.id});
-  let packets=0,seq=0;sink.on('message',p=>{if((p[1]&127)<64|| (p[1]&127)>95)packets++;});
-  timer=setInterval(()=>{const p=Buffer.alloc(15);p[0]=0x80;p[1]=111;p.writeUInt16BE(seq++%65536,2);p.writeUInt32BE(seq*960,4);p.writeUInt32BE(12345,8);p.set([0xf8,0xff,0xfe],12);sender.send(p,input.tuple.localPort,'127.0.0.1');},10);
-  await wait(150);
-  assert.equal(packets,0,'unarmed PipeTransport forwarded RTP');
-  await deadlines(input,bootMs()+2000,bootMs()+2000);
-  await deadlines(output,bootMs()+2000,bootMs()+2000);
-  // Streams are independently gated; transport authority cannot authorize a publication.
-  await wait(150);
-  assert.equal(packets,0,'unarmed pipe stream forwarded RTP');
-  await pipeStreamDeadlines(input,producer.id,bootMs()+2000,bootMs()+2000,bootMs()+2000);
-  await wait(100);assert.equal(packets,0,'unarmed pipe Consumer forwarded RTP');
-  await pipeStreamDeadlines(output,consumer.id,bootMs()+2000,bootMs()+2000,bootMs()+2000);
-  const forwardingDeadline=bootMs()+1000;
-  while(packets<=5&&bootMs()<forwardingDeadline)await wait(10);
-  assert.ok(packets>5,'armed pipe streams did not forward RTP');
- }finally{if(timer)clearInterval(timer);sender.close();sink.close();worker.close();}
+  const shards=await Promise.all(workers.map(async(worker,index)=>{
+   const router=await worker.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]});
+   const rtc=await worker.createWebRtcServer({listenInfos:[{protocol:'udp',ip:'127.0.0.1',port:0}]});
+   const observer=await router.createAudioLevelObserver();
+   return {id:String(index),index,generation:String(index),project:'test',session:'test',worker,router,rtc,observer,lease:bootMs()+10000,participants:0};
+  }));
+  const input=await shards[0].router.createDirectTransport();
+  let pipeConsumers=0,pipeProducers=0;
+  for(const shard of shards)shard.router.observer.on('newtransport',t=>{
+   t.observer.on('newconsumer',()=>pipeConsumers++);
+   t.observer.on('newproducer',()=>pipeProducers++);
+  });
+  const publish=(ssrc:number)=>input.produce({kind:'audio',rtpParameters:{codecs:[{mimeType:'audio/opus',payloadType:111,clockRate:48000,channels:2}],encodings:[{ssrc}]}});
+  const live=await publish(12345),denied=await publish(23456);
+  const origin={shard:shards[0],producer:live,authority:()=>bootMs()+10000};
+  const allowed=await pipes.acquire(origin,shards[1],'allowed');
+  await assert.rejects(pipes.acquire({...origin,producer:denied,authority:()=>bootMs()-1},shards[1],'denied'),/jetbridge_deadline_expired/);
+  assert.equal(pipeConsumers,1,'expired origin created a forwarding pipe Consumer');
+  assert.equal(pipeProducers,1,'expired origin created a destination pipe Producer');
+  assert.equal(allowed.producer.closed,false);
+  allowed.release();
+ }finally{pipes.close();workers.forEach(w=>w.close());}
 });
 
-// Node is stopped, while the native Workers and the independent packet sender
-// continue. Observations cross the UDP seam; no JS timer can enforce expiry.
-const expiryCases:[string,string,number?][]=[
+// The independent packet sender stays live through both responsive expiry and
+// a process pause. The sink checks the origin timestamps over UDP.
+const expiryCases:[string,string,number?,('heartbeat'|'deadline')?][]=[
  ...[0,1,2,3].flatMap(i=>['authority','lease'].map((b):[string,string]=>[`transport-${i}`,b])),
  ...[0,1,2,3].flatMap(i=>['authority','sourceLease','destinationLease'].map((b):[string,string]=>[`stream-${i}`,b])),
  ['transport-1','lease',250],
+ ['stream-1','authority',0,'heartbeat'],
+ ['stream-1','authority',0,'deadline'],
 ];
-for(const [target,bound,receiverDelayOverride] of expiryCases)test(`SIGSTOP: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
+for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${pause?'SIGSTOP '+pause:'responsive'}: ${target} ${bound} stops pipe packets and rejects late renewal${receiverDelayOverride?' with delayed receiver callbacks':''}`,{timeout:10000},async()=>{
  const {fork}=await import('node:child_process');
  const {once}=await import('node:events');
+ const {readFileSync}=await import('node:fs');
  const child=fork(new URL('./fixtures/pipe-authority-host.ts',import.meta.url),[],{execArgv:['--import','tsx'],stdio:['ignore','pipe','pipe','ipc']});
  const sender=dgram.createSocket('udp4'),sink=dgram.createSocket('udp4');
  let timer:ReturnType<typeof setInterval>|undefined,stopped=false,error='';
@@ -71,20 +71,37 @@ for(const [target,bound,receiverDelayOverride] of expiryCases)test(`SIGSTOP: ${t
   const positiveStarted=bootMs();
   while(packets<=5&&bootMs()-positiveStarted<3000)await wait(10);
   assert.ok(packets>5,'positive cross-Worker RTP control before short deadline');
-  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:700});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
+  const armStarted=bootMs(),armed=await request({op:'arm',target,bound,duration:pause==='heartbeat'?5000:700});assert.ok(armed.ok,armed.error);const armReceived=bootMs();armOrigin=armReceived;
   while(afterArm<=5&&bootMs()<armed.deadline-100)await wait(10);
   console.log('PIPE_POSITIVE_WINDOW',JSON.stringify({target,bound,armStarted,armReceived,positiveStarted,observed:bootMs(),deadline:armed.deadline,packets,afterArm,arrivedPackets,unaffected,lastPacket,lastOrigin,receiverDelay}));
   assert.ok(afterArm>5,'positive cross-Worker RTP control under short deadline');
   assert.ok(bootMs()<armed.deadline,'Short deadline expired before SIGSTOP');
-  child.kill('SIGSTOP');stopped=true;
-  // Drain only the explicitly injected observer delay; source timestamps must
-  // still obey the exact unchanged native deadline below.
-  await wait(750+receiverDelay);
+  const pauseAt=bootMs();
+  if(pause){child.kill('SIGSTOP');stopped=true;}
+  // Drain the explicitly injected observation delay. Origin timestamps still
+  // measure forwarding against the deadline or the last heartbeat window.
+  const cutoff=pause==='heartbeat'?pauseAt+1000:armed.deadline;
+  await wait(Math.max(0,cutoff+50+receiverDelay-bootMs()));
   const atDeadline=packets,unaffectedAtDeadline=unaffected;await wait(150);
-  if(target.startsWith('stream'))assert.ok(unaffected>unaffectedAtDeadline+5,'unexpired publication on shared pipe stopped');
+  if(pause){
+   assert.ok(unaffectedAtDeadline>5,'live neighbour had RTP before the gateway pause');
+   assert.equal(unaffected,unaffectedAtDeadline,'unresponsive gateway must lose the Worker and its live neighbour');
+   assert.ok(lastOrigin<=cutoff,'forwarding survived the supervisor cutoff');
+   if(pause==='deadline')assert.ok(bootMs()<pauseAt+1000,'the independent deadline must fire before the heartbeat cutoff');
+   else assert.ok(bootMs()<armed.deadline,'the heartbeat must fire before the resource deadline');
+   for(const [index,pid] of ready.workerPids.entries()){
+    let stat: string|undefined;
+    try{stat=readFileSync(`/proc/${pid}/stat`,'utf8');}
+    catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+    const terminated=!stat||/\) Z /.test(stat);
+    assert.equal(terminated,pause==='heartbeat'||index===0,
+     'only the Worker with a missed deadline dies while the heartbeat is within budget');
+   }
+  }
+  else if(target.startsWith('stream'))assert.ok(unaffected>unaffectedAtDeadline+5,'unexpired publication on shared pipe stopped');
   assert.equal(packets,atDeadline,'pipe RTP continued past deadline while Node stopped');
   assert.ok(lastOrigin<=armed.deadline,`last source timestamp ${lastOrigin}, deadline ${armed.deadline}, receive callback ${lastPacket}`);
-  child.kill('SIGCONT');stopped=false;
+  if(stopped){child.kill('SIGCONT');stopped=false;}
   const renewal=await request({op:'renew',target});assert.equal(renewal.ok,false);assert.match(renewal.error,/jetbridge_deadline_expired/);
   await wait(100);assert.equal(packets,atDeadline,'late renewal revived pipe');
   console.log(JSON.stringify({target,bound,packets,deadline:armed.deadline,lastPacket,lastOrigin,lateRenewal:renewal.error,ssrcs:connected.ssrcs,unaffected}));

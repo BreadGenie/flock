@@ -5,7 +5,7 @@ import {createServer,request,type Server} from 'node:http';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {once} from 'node:events';
-import {mkdirSync,readFileSync,writeFileSync,symlinkSync,createWriteStream} from 'node:fs';
+import {mkdirSync,realpathSync,readFileSync,writeFileSync,symlinkSync,createWriteStream} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {basename,resolve} from 'node:path';
 
@@ -27,8 +27,10 @@ export async function nodeControl(file:string){
   const projects:Credential[]=JSON.parse(readFileSync(resolve(directory,'credentials.json'),'utf8')).projects;
   return {directory,projects,alpha:projects[0],beta:projects[1],url:originalUrl};
  }
- const id=randomBytes(6).toString('hex'),directory=resolve('.dev/node-control',id);
- mkdirSync(directory,{recursive:true,mode:0o700});
+ const id=randomBytes(6).toString('hex'),location=resolve('.dev/node-control',id);
+ mkdirSync(location,{recursive:true,mode:0o700});
+ // The serving Control app checks custody paths against its physical checkout.
+ const directory=realpathSync(location);
  writeFileSync(resolve(directory,'owner.pid'),String(process.pid),{mode:0o600});
  const projects:Credential[]=['a','b'].map(role=>({id:`nt-${label.slice(0,24)}-${id}-${role}`,secret:randomBytes(32).toString('hex')}));
  writeFileSync(resolve(directory,'credentials.json'),JSON.stringify({projects}),{mode:0o600});

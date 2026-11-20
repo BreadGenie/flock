@@ -5,6 +5,7 @@ import {availableParallelism} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import * as mediasoup from 'mediasoup';
 import {bootMs,createAuthorityWorker} from './authority/native.js';
+import {AuthoritySupervisor} from './authority/supervisor.js';
 import {udpObservation} from './udp.js';
 type Store={call<T=any>(method:string,body:unknown):Promise<T>};
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:mediasoup.types.AudioLevelObserver;lease:number;index:number;participants:number};
@@ -25,11 +26,12 @@ export class ExecutionPool{
  private inventory=new Set<ExecutionShard>();
  private cpu=new Map<number,{at:number;total:number}>();
  private closing=false;
+ private supervisor?:AuthoritySupervisor;
  private failures=new Set<Promise<void>>();
  private stopped=new Set<string>();
  private shards=new Map<string,Promise<ExecutionShard>>();
- private constructor(private store:Store,private options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){}
- static async create(store:Store,options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>}){
+ private constructor(private store:Store,private options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void}){}
+ static async create(store:Store,options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void}){
   const limit=options.roomWorkerParticipantLimit??125;
   if(!Number.isSafeInteger(limit)||limit<1)throw Error('Room Worker participant limit must be a positive safe integer');
   options={...options,roomWorkerParticipantLimit:limit};
@@ -39,12 +41,13 @@ export class ExecutionPool{
   const health=await store.call<any>('health',{});
   if(!health.execution_protocols?.includes(2)||!health.execution_cohorts)throw Error('Control must support execution protocol 2 before Worker placement');
   try{
+   pool.supervisor=await AuthoritySupervisor.start(options.onAuthorityFailure);
    for(const port of ports)pool.slots.push(await pool.spawn(port,pool.slots.length));
    return pool;
   }catch(error){await pool.close();throw error;}
  }
  private async spawn(port:number,index:number){
-  const worker=await createAuthorityWorker({rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'});
+  const worker=await createAuthorityWorker({rtcMinPort:Number(process.env.RTC_MIN_PORT??51000),rtcMaxPort:Number(process.env.RTC_MAX_PORT??51999),logLevel:'warn'},this.supervisor);
   try{
    const started=readFileSync(`/proc/${worker.pid}/stat`,'utf8').split(') ')[1].split(' ')[19];
    const rtc=await worker.createWebRtcServer({listenInfos:[...(this.options.tcp?[{protocol:'tcp' as const,ip:'127.0.0.1',port}]:[]),{protocol:'udp',ip:process.env.RTC_LISTEN_IP??'127.0.0.1',announcedAddress:process.env.RTC_ANNOUNCED_IP??'127.0.0.1',port,recvBufferSize:this.options.receive,sendBufferSize:this.options.send}]});
@@ -74,14 +77,32 @@ export class ExecutionPool{
    const shard=await pending.catch(()=>undefined);
    if(shard?.worker===slot.worker){this.stopped.add(shard.generation);this.inventory.delete(shard);this.shards.delete(key);affected.push(shard);}
   }
-  for(const shard of affected)await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
+  for(const shard of affected){
+   let delay=250;
+   while(this.authorityAvailable){
+    try{
+     await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
+     break;
+    }catch(error){
+     // Retirement is idempotent after stop proof. A lost reply must not
+     // permanently disable the slot or let a new generation bypass fencing.
+     if(!(error instanceof TypeError)&&!(error instanceof DOMException&&['TimeoutError','AbortError'].includes(error.name))
+       &&!(error instanceof AuthError&&error.code==='control_unavailable'))throw error;
+     await new Promise(resolve=>setTimeout(resolve,delay));
+     delay=Math.min(delay*2,1000);
+    }
+   }
+  }
   await this.options.onFailure?.(affected);
-  if(this.closing)return;
+  if(!this.authorityAvailable)return;
   const replacement=await this.spawn(slot.port,index);
-  if(this.closing){replacement.worker.close();return;}
+  if(!this.authorityAvailable){replacement.worker.close();return;}
   this.slots[index]=replacement;
  }
+ get authorityAvailable(){return !this.closing&&this.supervisor?.available===true;}
+ assertAuthority(){if(!this.authorityAvailable)throw new AuthError('replacement_unavailable','Media authority supervisor unavailable');}
  async reserve(project:string,session:string){
+  this.assertAuthority();
   const candidates=this.slots.map((s,index)=>({s,index})).filter(({s})=>!s.dead&&!s.worker.closed);
   if(!candidates.length)throw new AuthError('replacement_unavailable','No healthy execution Worker');
   const roomKey=JSON.stringify([project,session]);
@@ -111,11 +132,15 @@ export class ExecutionPool{
    })();this.shards.set(key,pending);
    void pending.catch(()=>{if(this.shards.get(key)===pending)this.shards.delete(key);});
   }
-  try{const shard=await pending;shard.participants++;return {shard,release:()=>{if(!released){shard.participants--;release();}}};}catch(error){release();throw error;}
+  try{const shard=await pending;this.assertAuthority();shard.participants++;return {shard,release:()=>{if(!released){shard.participants--;release();}}};}catch(error){release();throw error;}
  }
  async renew(shard:ExecutionShard){
+  this.assertAuthority();
   const before=bootMs();
+  if(shard.lease&&before>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
   await this.store.call('lease',{project:shard.project,session:shard.session,generation:shard.generation,node_id:'local',worker_id:String(shard.worker.pid),shard_id:shard.id,cohort_id:this.cohort,execution_protocol:2});
+  this.assertAuthority();
+  if(shard.lease&&bootMs()>=shard.lease)throw new AuthError('lease_expired','Execution lease expired');
   shard.lease=before+(this.options.nativeLeaseMs??60000)-100;
  }
  async retire(shard:ExecutionShard){
@@ -136,5 +161,5 @@ export class ExecutionPool{
   }catch{return {...base,cpu:{percent:null,userMs:null,systemMs:null},maxRssKiB:null,transports:null,consumers:null,producers:null};}
  }));}
  async barrier(){await Promise.all(this.slots.filter(s=>!s.dead&&!s.worker.closed).map(s=>s.worker.dump()));}
- async close(){this.closing=true;await Promise.all(this.failures);await Promise.all(this.slots.map(async s=>{if(s.worker.subprocessClosed)return;const done=once(s.worker,'subprocessclose');s.worker.close();await done;}));}
+ async close(){this.closing=true;await Promise.all(this.failures);await Promise.all(this.slots.map(async s=>{if(s.worker.subprocessClosed)return;const done=once(s.worker,'subprocessclose');s.worker.close();await done;}));await this.supervisor?.close();}
 }

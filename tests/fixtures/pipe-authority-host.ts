@@ -1,5 +1,15 @@
 import {bootMs,deadlines,pipeStreamDeadlines,createAuthorityWorker} from '../../packages/server/src/authority/native.js';
-const workers=await Promise.all([createAuthorityWorker(),createAuthorityWorker()]);
+import {AuthoritySupervisor} from '../../packages/server/src/authority/supervisor.js';
+import {once} from 'node:events';
+const supervisor=await AuthoritySupervisor.start();
+const workers=await Promise.all([createAuthorityWorker({},supervisor),createAuthorityWorker({},supervisor)]);
+async function close(){
+ await Promise.all(workers.map(async worker=>{
+  if(worker.subprocessClosed)return;
+  const stopped=once(worker,'subprocessclose');worker.close();await stopped;
+ }));
+ await supervisor.close();
+}
 const routers=await Promise.all(workers.map(w=>w.createRouter({mediaCodecs:[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2}]})));
 const transports=await Promise.all([routers[0],routers[0],routers[1],routers[1]].map(r=>r.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1'}})));
 const [input,source,destination,output]=transports;
@@ -38,10 +48,10 @@ process.on('message',async (message:any)=>{
    if(message.target.startsWith('transport'))await deadlines(transports[i],now+10000,now+10000);
    else await pipeStreamDeadlines(transports[i],streams[i].id,now+10000,now+10000,now+10000);
   }else if(message.op==='close'){
-   workers.forEach(w=>w.close());process.disconnect();return;
+   await close();process.disconnect();return;
   }
   process.send!({ok:true});
  }catch(error){process.send!({ok:false,error:String(error)});}
 });
-process.on('disconnect',()=>{workers.forEach(w=>w.close());});
-process.send!({ready:true,port:input.tuple.localPort});
+process.on('disconnect',()=>{void close();});
+process.send!({ready:true,port:input.tuple.localPort,workerPids:workers.map(w=>w.pid)});

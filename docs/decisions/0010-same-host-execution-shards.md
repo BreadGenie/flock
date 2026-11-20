@@ -1,6 +1,8 @@
 # 0010 — Same-host execution shards and demand-owned representations
 
 Development implementation, 2026-11-07. Extends 0003/0004/0007/0009 additively.
+[Decision 0029](0029-gateway-media-authority.md) supersedes the native pipe
+and publication gates described here.
 
 A Media Session retains one membership, publication inventory and demand model.
 Each Participant Connection reserves the healthy Home Worker hosting the most

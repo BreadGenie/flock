@@ -1,7 +1,7 @@
 import {udpBuffer,udpObservation} from './udp.js';
 import type {types} from 'mediasoup';
 import type {ExecutionShard} from './execution.js';
-import {bootMs,deadlines,streamDeadlines,deadlineBatch} from './authority/native.js';
+import {bootMs,deadlines,streamDeadlines,deadlineBatch,createAuthorizedStream} from './authority/native.js';
 export type Origin={shard:ExecutionShard;producer:types.Producer;authority:()=>number};
 type Pair={source:types.PipeTransport;destination:types.PipeTransport;entries:number;from:ExecutionShard;to:ExecutionShard};
 type Entry={origin:Origin;destination:ExecutionShard;references:Set<string>;ready:Promise<void>;pair?:Pair;consumer?:types.Consumer;producer?:types.Producer;closed:boolean;detachOrigin?:()=>void};
@@ -25,8 +25,9 @@ export class RoomPipes{
     let destination:types.PipeTransport|undefined;
     try{
      destination=await to.router.createPipeTransport({listenInfo:{protocol:'udp',ip:'127.0.0.1',recvBufferSize:this.receive,sendBufferSize:this.send},enableSctp:false,enableRtx:false});
+     const pair={source,destination,entries:0,from,to};await this.armPair(pair);
      await Promise.all([source.connect({ip:'127.0.0.1',port:destination.tuple.localPort}),destination.connect({ip:'127.0.0.1',port:source.tuple.localPort})]);
-     const pair={source,destination,entries:0,from,to};await this.armPair(pair);return pair;
+     return pair;
     }catch(error){source.close();destination?.close();throw error;}
    })();this.pairs.set(key,pending);void pending.catch(()=>{if(this.pairs.get(key)===pending)this.pairs.delete(key);});
   }
@@ -41,34 +42,54 @@ export class RoomPipes{
   await Promise.all([streamDeadlines(pair!.from===origin.shard?pair!.source:pair!.destination,consumer!.id,origin.authority(),origin.shard.lease,destination.lease),streamDeadlines(pair!.from===origin.shard?pair!.destination:pair!.source,producer!.id,origin.authority(),origin.shard.lease,destination.lease)]);
  }
  async acquire(origin:Origin,destination:ExecutionShard,reference:string){
+  const publicationDeadline=()=>Math.min(origin.authority(),origin.shard.lease,destination.lease);
+  const authorize=()=>{
+   if(publicationDeadline()<=bootMs())throw Error('jetbridge_deadline_expired');
+   if(this.stopped||origin.producer.closed||destination.router.closed)throw Error('Publication unavailable');
+   return publicationDeadline();
+  };
+  authorize();
   if(origin.shard===destination)return {release:()=>{},producer:origin.producer};
-  if(this.stopped||origin.producer.closed||destination.router.closed)throw Error('Publication unavailable');
   const key=this.key(origin,destination);let entry=this.entries.get(key);
   if(!entry){
    entry={origin,destination,references:new Set(),ready:undefined as any,closed:false};
    const current=entry;this.entries.set(key,entry);
+   const ensureDemand=()=>{
+    if(current.closed||!current.references.size)throw Error('Pipe demand became obsolete');
+    return authorize();
+   };
    entry.ready=(async()=>{
     const pair=await this.pair(origin.shard,destination);current.pair=pair;pair.entries++;
     try{
-     current.consumer=await (pair.from===origin.shard?pair.source:pair.destination).consume({producerId:origin.producer.id});
-     current.producer=await (pair.from===origin.shard?pair.destination:pair.source).produce({id:origin.producer.id,kind:current.consumer.kind,rtpParameters:current.consumer.rtpParameters,paused:origin.producer.paused});
-     if(current.closed||this.stopped||origin.producer.closed||!current.references.size)throw Error('Pipe demand became obsolete');
-     await this.arm(current);
-     // Native feedback is fail closed before per-publication arming. Prime a
-     // video only after both representations have accepted their bounds.
-     if(current.consumer.kind==='video')await current.consumer.requestKeyFrame();
+     ensureDemand();
+     const [sourcePipe, destinationPipe]=pair.from===origin.shard?[pair.source,pair.destination]:[pair.destination,pair.source];
+     const consumer=await createAuthorizedStream(sourcePipe,ensureDemand(),()=> {
+      ensureDemand();
+      return sourcePipe.consume({producerId:origin.producer.id});
+     });
+     current.consumer=consumer;
+     const producer=await createAuthorizedStream(destinationPipe,ensureDemand(),()=>{
+      ensureDemand();
+      if(consumer.closed)throw Error('Pipe stream closed');
+      return destinationPipe.produce({id:origin.producer.id,kind:consumer.kind,rtpParameters:consumer.rtpParameters,paused:origin.producer.paused});
+     });
+     current.producer=producer;
+     ensureDemand();
+     if(consumer.closed||producer.closed)throw Error('Pipe stream closed');
+     if(consumer.kind==='video')await consumer.requestKeyFrame();
      const originClosed=()=>this.remove(key,current);origin.producer.observer.once('close',originClosed);current.detachOrigin=()=>origin.producer.observer.off('close',originClosed);
      current.consumer.on('producerpause',()=>{void current.producer?.pause().catch(()=>{});});
      current.consumer.on('producerresume',()=>{void current.producer?.resume().catch(()=>{});});
      current.consumer.on('producerclose',()=>this.remove(key,current));
      current.consumer.observer.once('close',()=>this.remove(key,current));current.producer.observer.once('close',()=>this.remove(key,current));
-     await current.consumer.resume();
+     ensureDemand();
+     if(consumer.closed||producer.closed)throw Error('Pipe stream closed');
     }catch(error){this.remove(key,current);throw error;}
    })();
   }
   entry.references.add(reference);const current=entry;
   const release=()=>{current.references.delete(reference);if(!current.references.size)this.remove(key,current);};
-  try{await current.ready;if(current.closed||!current.references.has(reference))throw Error('Pipe reference closed');return {release,producer:current.producer!};}catch(error){release();throw error;}
+  try{await current.ready;authorize();if(current.closed||!current.references.has(reference))throw Error('Pipe reference closed');return {release,producer:current.producer!};}catch(error){release();throw error;}
  }
  private remove(key:string,entry:Entry){
   entry.closed=true;

@@ -12,7 +12,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
  test.setTimeout(300000);
  const realBrowserCount=nativePublisherCount?4:3,receiverCount=25-realBrowserCount-nativePublisherCount;let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
  test.skip(!existsSync('.dev/scale-batch-2/receivers')||!existsSync('.dev/scale-batch-6/inputs.json'),'Native qualification needs the receiver binary and captured input manifest described in docs/group-calls-evidence.md');
- const root=mkdtempSync(resolve('.dev/group-mixed-')),data=root+'/data',captures=root+'/captures';mkdirSync(data);mkdirSync(captures);
+ const root=mkdtempSync(resolve('.dev/mixed-media-test-')),data=root+'/data',captures=root+'/captures';mkdirSync(data);mkdirSync(captures);
  for(const name of ['fleet-secret','turn-secret','credentials.json','backend-alpha.json'])symlinkSync(resolve('.dev/data',name),data+'/'+name);
  const printed=new Set<ChildProcess>();
  const childStarted=new Map<ChildProcess,number>();
