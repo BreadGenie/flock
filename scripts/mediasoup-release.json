@@ -1,10 +1,10 @@
 {
   "repository": "BreadGenie/mediasoup",
-  "version": "3.32.2",
-  "tag": "3.32.2-jetbridge.1",
-  "commit": "60ba1b49238685eb32939437aed8362ce0d003c8",
+  "version": "3.31.0",
+  "tag": "3.31.0-jetbridge.5",
+  "commit": "3919cce85e5d7d1367a817e37571672ad5d09f91",
   "worker": {
     "asset": "mediasoup-worker-linux-x64",
-    "sha256": "3d9f20305ddf32266d25ac5ebe9cf0912133250520a09001f93d69660bc8241a"
+    "sha256": "c6254d38350e6dda8bc65d10e2965a197955ff1fee1f1bef6c2f37b650464ab9"
   }
 }

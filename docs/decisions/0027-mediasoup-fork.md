@@ -1,10 +1,20 @@
 # 0027 — Pin a tested mediasoup fork release
 
-Jetbridge uses stock upstream mediasoup 3.32.2 Node bindings and the Linux
+Jetbridge pins stock upstream mediasoup 3.31.0 Node bindings and the Linux
 x64 worker from the private `BreadGenie/mediasoup` repository. The only
 Worker patch is 0002, the bounded UDP send queue. [Decision
 0029](0029-gateway-media-authority.md) describes the gateway and supervisor
 that replace the deadline and feedback patches.
+
+## Continuity qualification
+
+Release `3.31.0-jetbridge.5` keeps the UDP queue cap and uses the stock
+3.31.0 channel schema. The same gateway and browser fixtures reproduced
+the Chromium brief-pause regression on stock 3.32.2 in five of five
+trials. Stock 3.31.0 passed all five and held the original Consumer through
+frame recovery. The Worker pin restores the 3.31.0 media path with the
+gateway and supervisor providing authority under decision 0029.
+[Matched continuity evidence](../no-native-authority-evidence.md#stock-worker-version-comparison)
 
 ## Installation
 
