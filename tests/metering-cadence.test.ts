@@ -149,3 +149,47 @@ test('fresh relay credentials remain metered after renewal on the existing trans
   assert.ok(f.turn().filter(r=>r.jti==='j').every(r=>Date.parse(r.window_end.replace(' ','T')+'Z')<=f.expires*1000),'new credentials extended an old allocation');
  }finally{await f.close();}
 });
+
+test('opt-in SFU relay estimate supplies a separate TURN checkpoint without double counting',async t=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/relay-sfu-'));
+ const priorDir=process.env.JETBRIDGE_DATA_DIR,priorSource=process.env.JETBRIDGE_TURN_OCTET_SOURCE;
+ process.env.JETBRIDGE_DATA_DIR=dir;
+ process.env.JETBRIDGE_TURN_OCTET_SOURCE='sfu-estimate';
+ t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,10,14)});
+ const config=readFileSync('.dev/turnserver.conf','utf8');
+ const port=Number(config.match(/^min-port=(\d+)/m)![1]);
+ const directPort=Number(config.match(/^max-port=(\d+)/m)![1])+1;
+ const relayIp=config.match(/^relay-ip=(.+)$/m)?.[1]??'127.0.0.1';
+ const log=join(dir,'turn.log');
+ const expiry=Math.floor(Date.now()/1000)+60;
+ const logging=(count:number)=>appendFileSync(log,`JETBRIDGE_METER generation=0123456789abcdef0123456789abcdef allocation=123 username=${expiry}:p:s:j relay=127.0.0.1:${port} cumulative=${count}\n`);
+ let sent=0;
+ const transport=Object.assign(new EventEmitter(),{id:'sfu-estimate',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remoteIp:relayIp,remotePort:port,protocol:'udp'},getStats:async()=>[{bytesSent:sent}]});
+ const rows:any[]=[];
+ const meter=metering({call:async(method,body)=>{
+  if(method==='usage-retirement')return {retired:[]};
+  rows.push(...body.checkpoints);
+  return {results:body.checkpoints.map(()=>({accepted:true}))};
+ }},'sfu-estimate',{turnLog:log});
+ const sample=async()=>{t.mock.timers.tick(500);await new Promise(r=>setImmediate(r));};
+ try{
+  meter.track(transport as any,{project:'p',connection:'c',execution_generation:'g',jti:'j',exp:expiry});
+  logging(100);await sample();
+  sent=73;logging(200);await sample();await sample();
+  transport.iceSelectedTuple.remoteIp='192.0.2.1';
+  transport.emit('iceselectedtuplechange');
+  await sample();
+  sent=90;await sample();
+  transport.iceSelectedTuple.remotePort=directPort;
+  transport.emit('iceselectedtuplechange');
+  sent=100;await sample();
+  sent=110;await sample();
+  await meter.close();
+  assert.deepEqual([...new Set(rows.filter(row=>row.leg_type==='turn'&&row.cumulative!=='0').map(row=>row.cumulative))],['73']);
+  assert.deepEqual([...new Set(rows.filter(row=>row.leg_type==='direct'&&row.cumulative!=='0').map(row=>row.cumulative))],['10']);
+ }finally{
+  if(priorDir===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=priorDir;
+  if(priorSource===undefined)delete process.env.JETBRIDGE_TURN_OCTET_SOURCE;else process.env.JETBRIDGE_TURN_OCTET_SOURCE=priorSource;
+  rmSync(dir,{recursive:true,force:true});
+ }
+});
