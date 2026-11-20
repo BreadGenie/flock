@@ -3,6 +3,9 @@
   "version": "3.31.0",
   "tag": "3.31.0-jetbridge.5",
   "commit": "3919cce85e5d7d1367a817e37571672ad5d09f91",
+  "bindings": {
+    "sha256": "c251cf303acb0699169daddee0016bc97c7f6005d26ed95a585a1f5c17b5669f"
+  },
   "worker": {
     "asset": "mediasoup-worker-linux-x64",
     "sha256": "c6254d38350e6dda8bc65d10e2965a197955ff1fee1f1bef6c2f37b650464ab9"

@@ -10,13 +10,17 @@ import type { types } from 'mediasoup';
 export {bootMs, createAuthorizedStream} from './supervisor.js';
 const require = createRequire(import.meta.url);
 const library = dirname(require.resolve('mediasoup'));
+const { verifyMediasoupBindings }: { verifyMediasoupBindings(directory: string): void } =
+  require(resolve(repoRoot, 'scripts/verify-mediasoup-bindings.cjs'));
 
 export function verifyNative(): string {
   const pin = JSON.parse(readFileSync(resolve(repoRoot, 'scripts/mediasoup-release.json'), 'utf8'));
   if (mediasoup.version !== pin.version) {
     throw new Error('Install the pinned upstream mediasoup package with scripts/install.sh');
   }
-  const path = resolve(library, '../../worker/out/Release/mediasoup-worker');
+  const directory = resolve(library, '../..');
+  verifyMediasoupBindings(directory);
+  const path = resolve(directory, 'worker/out/Release/mediasoup-worker');
   let expected = pin.worker.sha256;
   if (process.env.JETBRIDGE_MEDIASOUP_LOCAL_BUILD === '1') {
     const [commit, digest] = readFileSync(resolve(repoRoot, '.dev/mediasoup-local-build'), 'utf8').trim().split(' ');

@@ -9,22 +9,18 @@ fi
 
 mapfile -t pin < <(node -e '
   const p = require("./scripts/mediasoup-release.json");
-  console.log([p.repository, p.version, p.tag, p.commit,
+  console.log([p.repository, p.tag, p.commit,
     p.worker.asset, p.worker.sha256].join("\n"));
 ')
 repository=${pin[0]}
-version=${pin[1]}
-tag=${pin[2]}
-commit=${pin[3]}
-worker_asset=${pin[4]}
-worker_sha=${pin[5]}
+tag=${pin[1]}
+commit=${pin[2]}
+worker_asset=${pin[3]}
+worker_sha=${pin[4]}
 module=node_modules/mediasoup
 binary=$module/worker/out/Release/mediasoup-worker
 
-[[ "$(node -p "require('./$module/package.json').version")" == "$version" ]] || {
-  echo "Install the locked mediasoup npm package ($version) first." >&2
-  exit 1
-}
+node scripts/verify-mediasoup-bindings.cjs "$module"
 
 mkdir -p .dev "$(dirname "$binary")"
 exec 9>.dev/mediasoup-install.lock
