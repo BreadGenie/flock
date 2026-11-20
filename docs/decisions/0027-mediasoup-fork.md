@@ -20,7 +20,17 @@ gateway and supervisor providing authority under decision 0029.
 
 Yarn locks the upstream npm package. The installer skips the package's
 Worker download and replaces only the worker binary with the matching
-release asset. The release pin records the Worker SHA-256 and fork commit.
+release asset. The installer and gateway verify the bindings against the release pin's
+digest of `package.json` and the complete `node/lib` tree from the locked
+tarball. Verify Yarn's integrity value before unpacking a new tarball and
+derive the digest from its package directory:
+
+```bash
+{ find ./node/lib -type f -print0; printf './package.json\0'; } |
+  LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+```
+
+The release pin also records the Worker SHA-256 and fork commit.
 The gateway uses the public `createWorker` factory with the verified binary
 path, including on Worker replacement. A development source build uses an
 explicit startup setting and records the build hash and checked-out commit.

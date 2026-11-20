@@ -18,7 +18,7 @@ files.push(
   "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md", "docs/decisions/0005-phase-c-metering.md", "docs/phase-c-evidence.md",
   "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/probe-turn.py",
   "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
-  "scripts/install.sh", "scripts/setup-example.mjs", "scripts/fetch-mediasoup.sh", "scripts/mediasoup-release.json",
+  "scripts/install.sh", "scripts/setup-example.mjs", "scripts/fetch-mediasoup.sh", "scripts/verify-mediasoup-bindings.cjs", "scripts/mediasoup-release.json",
   "docs/decisions/0027-mediasoup-fork.md",
   "scripts/check-stack.sh", "scripts/check-stack.mjs", "scripts/quarantine-checkpoint.py",
   "docs/decisions/0011-operator-quarantine-custody.md",
