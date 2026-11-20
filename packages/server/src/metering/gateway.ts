@@ -9,11 +9,13 @@ import { ProcessingMeter } from './processing.js';
 import { PathCounter } from './counters.js';
 
 type Binding={project:string;connection:string;execution_generation:string;jti:string;exp:number};
-type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
+type Tracked={t:types.WebRtcTransport;b:Binding;c:PathCounter;relayEstimate?:PathCounter;epoch:number;start:string;period:string;connectedAt?:number;milliseconds:bigint};
 const expiry=(b:Binding)=>new Date(b.exp*1000).toISOString().replace('T',' ').slice(0,19);
 const utc=()=>new Date().toISOString().replace('T',' ').slice(0,-1);
 // Local synthetic profile: IPv4 UDP SFU 50000, dedicated TURN relay range.
 export function metering(store:{call:(method:string,body:any,observe?:(timing:{elapsedMs:number;serverTiming:string|null})=>void)=>Promise<any>},instance:string,options:{turnLog?:string}={}) {
+ const source=process.env.JETBRIDGE_TURN_OCTET_SOURCE??'native';
+ if(source!=='native'&&source!=='sfu-estimate')throw Error('Invalid JETBRIDGE_TURN_OCTET_SOURCE');
  const dir=process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data');
  const maxCursors=Number(process.env.JETBRIDGE_METERING_MAX_CURSORS??100000);
  if(!Number.isSafeInteger(maxCursors)||maxCursors<1||maxCursors>10000000)throw Error('Invalid JETBRIDGE_METERING_MAX_CURSORS');
@@ -32,6 +34,10 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
  const config=readFileSync(resolve(repoRoot,'.dev/turnserver.conf'),'utf8');
  const minPort=Number(config.match(/^min-port=(\d+)/m)?.[1]??50200);
  const maxPort=Number(config.match(/^max-port=(\d+)/m)?.[1]??50400);
+ const relayIp=config.match(/^relay-ip=(.+)$/m)?.[1].trim()??'127.0.0.1';
+ function finishRelayEstimate(id:string,r:Tracked) {
+  if(r.relayEstimate?.total)spool.finish('sfu-relay-'+id+'-'+r.period);
+ }
  function logs() {
   try {
    const stat=statSync(log);
@@ -67,7 +73,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
   try {
    if(force)spool.checkpoint();
    try{processing.checkpoint(force||closing);}catch(error){console.error('Caption metering pending:',(error as Error).message);}
-   logs();
+   if(source==='native')logs();
    const samples:Record<string,unknown>[]=[],sampledRelays=new Set<string>(),finishingRelays=new Set<string>();
    const end=utc();
    for(const [id,r] of relay) {
@@ -97,6 +103,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    }
    for(const [id,r] of tracked) {
     if(r.t.closed){
+     finishRelayEstimate(id,r);
      spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);tracked.delete(id);
      const source='connection-'+r.b.connection+'-duration-'+r.period;
      if(![...tracked.values()].some(t=>t.b.connection===r.b.connection&&t.period===r.period)){
@@ -105,16 +112,21 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
      continue;
     }
     if(r.period!==end.slice(0,7)){
+     finishRelayEstimate(id,r);
+     if(r.relayEstimate)r.relayEstimate=new PathCounter('turn');
      const source='connection-'+r.b.connection+'-duration-'+r.period;spool.finish(source);durations.delete(source);
      spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);r.connectedAt=undefined;r.milliseconds=0n;r.c=new PathCounter();r.start=end;r.period=end.slice(0,7);
     }
     const epoch=r.epoch;
     const stats=(await r.t.getStats())[0];
-    if(!Number.isSafeInteger(stats.bytesSent)){spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
+    if(!Number.isSafeInteger(stats.bytesSent)){finishRelayEstimate(id,r);spool.finish(id+'-'+r.period);tracked.delete(id);continue;}
     const now=Date.now();
     const connected=r.t.dtlsState==='connected' && ['connected','completed'].includes(r.t.iceState) && !!r.t.iceSelectedTuple;
     const previous=r.connectedAt;r.connectedAt=connected?now:undefined;
-    if(!connected || expiry(r.b)<r.start || end<r.start)continue;
+    if(!connected || expiry(r.b)<r.start || end<r.start){
+     r.relayEstimate?.observe('unknown',String(stats.bytesSent),epoch);
+     continue;
+    }
     // Require consecutive native connectivity observations. A stalled sampler
     // cannot turn an unobserved gap into duration; ICE consent bounds liveness.
     if(previous!==undefined && now>previous && now-previous<=1000 && previous<r.b.exp*1000){
@@ -128,6 +140,14 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
     const path=tuple.remotePort===undefined || (tuple.remotePort>=minPort&&tuple.remotePort<=maxPort)?'turn':'direct';
     r.c.observe(path,String(stats.bytesSent),epoch===r.epoch?epoch:-1);
     samples.push({...r.b,source_id:id+'-'+r.period,boot_id:boot,leg_type:'direct',cumulative:r.c.total.toString(),window_start:r.start,window_end:end<expiry(r.b)?end:expiry(r.b)});
+    // Synthetic estimate of SFU output to a known relay tuple. This does not
+    // establish that coturn delivered the inner datagrams to the participant.
+    if(r.relayEstimate){
+     const eligible=tuple.protocol==='udp' && tuple.remoteIp===relayIp
+      && tuple.remotePort!==undefined && epoch===r.epoch && now<r.b.exp*1000;
+     const delta=r.relayEstimate.observe(eligible?path:'unknown',String(stats.bytesSent),epoch);
+     if(delta) samples.push({...r.b,source_id:'sfu-relay-'+id+'-'+r.period,boot_id:boot,leg_type:'turn',cumulative:r.relayEstimate.total.toString(),window_start:r.start,window_end:end});
+    }
    }
    // Union the two native transports before checkpointing. This is the same
    // Participant Connection interval union used by control, with no new time.
@@ -185,7 +205,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
   health:()=>({...spool.health(),controlTiming}),
   track(t:types.WebRtcTransport,b:Binding){
    bindings.set(b.jti,b);
-   const row={t,b,c:new PathCounter(),epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
+   const row={t,b,c:new PathCounter(),relayEstimate:source==='sfu-estimate'?new PathCounter('turn'):undefined,epoch:0,start:utc(),period:utc().slice(0,7),connectedAt:undefined as number|undefined,milliseconds:0n};tracked.set(t.id,row);
    t.on('iceselectedtuplechange',()=>{row.epoch++;checkpoint();});
    t.on('icestatechange',checkpoint);
    t.on('dtlsstatechange',checkpoint);
@@ -200,6 +220,6 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    }
    for(const b of bindings.values())if(b.connection===connection)b.exp=exp;
   },
-  async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const source of durations.keys())spool.finish(source);for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},
+  async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){finishRelayEstimate(id,r);spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const source of durations.keys())spool.finish(source);for(const [id,r] of relay)spool.finish('allocation-'+id+'-'+r.period);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},
  };
 }
