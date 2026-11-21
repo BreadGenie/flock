@@ -5,7 +5,7 @@ import { AuthError, type Grant } from "./auth.js";
 import { bootMs } from "./authority/supervisor.js";
 import { repoRoot } from "./paths.js";
 
-const heartbeatTimeoutMs = 300;
+const heartbeatTimeoutMs = 500;
 const credentialLifetimeSeconds = 300;
 
 export function turnAuthority() {

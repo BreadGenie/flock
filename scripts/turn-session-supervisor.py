@@ -16,8 +16,8 @@ import time
 import uuid
 
 SCAN_INTERVAL = 50  # ms between scan starts
-SCAN_TIMEOUT = 100  # whole CLI exchange, including all cancellations
-HEARTBEAT_TIMEOUT = 300
+SCAN_TIMEOUT = 200  # whole CLI exchange, including all cancellations
+HEARTBEAT_TIMEOUT = 500
 STARTUP_TIMEOUT = 2000
 CLOSE_TIMEOUT = 150  # first cancellation request to confirmed disappearance
 MAX_LIST_BYTES = 1024 * 1024
@@ -40,10 +40,10 @@ def now_ms():
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
 
 
-def remaining(deadline):
+def remaining(deadline, failure='CLI scan deadline missed'):
     left = deadline - now_ms()
     if left <= 0:
-        raise Unavailable('deadline missed')
+        raise Unavailable(failure)
     return left / 1000
 
 
@@ -101,7 +101,7 @@ def login(port, password):
     retry_until = now_ms() + STARTUP_TIMEOUT
     while True:
         try:
-            sock = socket.create_connection(('127.0.0.1', port), timeout=remaining(retry_until))
+            sock = socket.create_connection(('127.0.0.1', port), timeout=remaining(retry_until, 'CLI startup deadline missed'))
             break
         except ConnectionRefusedError:
             time.sleep(.025)
@@ -185,7 +185,7 @@ def own(args):
                 fd = os.pidfd_open(child.pid)
                 selector.register(fd, selectors.EVENT_READ, 'exit')
             while True:
-                ready = selector.select(remaining(deadline))
+                ready = selector.select(remaining(deadline, 'supervisor heartbeat timed out'))
                 if not ready or now_ms() >= deadline:
                     raise Unavailable('supervisor heartbeat timed out')
                 if any(key.data == 'exit' for key, _ in ready):
@@ -202,7 +202,7 @@ def own(args):
                     if sent > now_ms() or sent >= deadline or sent <= state.get('heartbeat', -1):
                         raise Unavailable('invalid supervisor heartbeat time')
                     deadline = sent + HEARTBEAT_TIMEOUT
-                    remaining(deadline)
+                    remaining(deadline, 'supervisor heartbeat timed out')
                     state['heartbeat'] = sent
                     temp.write_text(json.dumps(state), encoding='ascii')
                     temp.replace(health)

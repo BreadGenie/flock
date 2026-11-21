@@ -29,7 +29,7 @@ test('TURN REST credentials bind verified grant expiry and identity', () => {
     const now=Math.floor(Date.now()/1000);
     const [capped]=turn.credentials({...grant,exp:now+600});
     assert.ok(Number(capped.username.split(':')[0])<=Math.floor(Date.now()/1000)+300);
-    heartbeat('one',bootMs()-400);
+    heartbeat('one',bootMs()-600);
     assert.throws(()=>turn.credentials(grant),{code:'turn_unavailable'});
     heartbeat('two');
     assert.equal(turn.available(),false,'a gateway that lost relay authority must restart');
