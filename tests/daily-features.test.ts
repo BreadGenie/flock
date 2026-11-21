@@ -7,7 +7,7 @@ import {Call} from '../examples/two-person/node_modules/@jetbridge/sdk-core/dist
 import {start} from '../packages/server/src/index.js';
 const fixture=await nodeControl(import.meta.url);
 test('room chat is stamped, ordered, bounded and delivered across Workers',async()=>{
- const app=await start({port:0,rtcPort:50601,workerCount:2,roomWorkerParticipantLimit:1});
+ const app=await start({port:0,rtcPort:50601,workerCount:4,roomWorkerParticipantLimit:1});
  const base='http://127.0.0.1:'+(app.server.address() as any).port,room='daily-'+randomUUID(),sockets:WebSocket[]=[];
  const post=async(path:string,data:any)=> (await fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify(data)})).json();
  async function join(subject:string,extra:any={}){
@@ -78,7 +78,11 @@ test('room chat is stamped, ordered, bounded and delivered across Workers',async
   await c.rpc('sendChat',{text:'after removal'});await a.rpc('dailySnapshot');
   assert.equal(b.events.filter(e=>e.event==='chat').length,received);
   await new Promise<void>((resolve,reject)=>b.ws.send(JSON.stringify({id:999,method:'sendChat',data:{text:'removed'}}),error=>error?resolve():reject(Error('Removed socket accepted send'))));
-  for(let i=0;i<21;i++){const member=await join('history-'+i);for(let j=0;j<5;j++)assert.ok((await member.rpc('sendChat',{text:`history-${i}-${j}`})).result);}
+  for(let i=0;i<21;i++){
+   const member=await join('history-'+i);
+   for(let j=0;j<5;j++)assert.ok((await member.rpc('sendChat',{text:`history-${i}-${j}`})).result);
+   const left=new Promise(r=>member.ws.once('close',r));member.ws.close();await left;
+  }
   const bounded=(await a.rpc('dailySnapshot')).result.messages;
   assert.equal(bounded.length,100);assert.equal(bounded[0].text,'history-1-0');assert.equal(bounded.at(-1).text,'history-20-4');
 

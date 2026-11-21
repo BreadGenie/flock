@@ -13,21 +13,22 @@ for(const workers of [2,4])test(`one of ${workers} Workers dies: recovery stays 
  try{
   await new Promise<void>((resolve,reject)=>{child.stdout.on('data',s=>{if(String(s).includes('signaling ready'))resolve();});child.once('exit',()=>reject(Error(childError)));});
   const room='sharded-'+Date.now();
-  const affectedReceiver=workers===4?4:2;
+  const affectedReceiver=1;
   for(let i=0;i<(workers===4?6:4);i++){
+   const publishes=i===0||i===2;
    const page=await context.newPage();pages.push(page);
    await page.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7859/signal'}}));
-   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch('http://127.0.0.1:7859/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:i<2?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
+   await page.route('**/join-token',async r=>{const b=JSON.parse(r.request().postData()!);const response=await fetch('http://127.0.0.1:7859/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({...b,actions:publishes?['publish_audio']:['subscribe']})});await r.fulfill({status:response.status,json:await response.json()});});
    await page.goto('http://127.0.0.1:7881?recovery=1');
-   if(i<2)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream.clone();};});
+   if(publishes)await page.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=.1;osc.connect(gain).connect(dest);osc.start();navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream.clone();};});
    await page.locator('#room').fill(room);await page.locator('#subject').fill('shard-'+i);await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
-   if(i<2)await page.locator('#mic').click();
+   if(publishes)await page.locator('#mic').click();
   }
   const samples=async(page:any)=>sampleInbound(page);
-  for(const page of pages.slice(2))await expect.poll(async()=>(await samples(page)).filter((s:any)=>s.bytesReceived>0).length,{timeout:8000}).toBe(2);
+  for(const page of [pages[1],...pages.slice(3)])await expect.poll(async()=>(await samples(page)).filter((s:any)=>s.bytesReceived>0).length,{timeout:8000}).toBe(2);
 
   const lost=(await pages[0].evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers[0].id;
-  const source=(await pages[1].evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers[0].id;
+  const source=(await pages[2].evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers[0].id;
   const before=(await samples(pages[3])).find((s:any)=>s.producerId===source);
   expect(before.bytesReceived).toBeGreaterThan(0);
   const old=(await health()).workers[0];
