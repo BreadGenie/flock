@@ -11,6 +11,8 @@ from jetbridge_control.authority.operations import ControlError, canonical, dige
 from jetbridge_control.metering import receipts
 
 
+OCTET_UNITS = ('inner_transport_octets', 'sfu_egress_octets')
+
 def _append_checkpoint_document(kind, name, **fields):
     """Insert validated internal checkpoint rows, without generic Desk lifecycle.
 
@@ -233,7 +235,7 @@ def revision(b, seal=False):
             if appended: result['quarantine_appendix']=dict(sealed_revision=result['revision'],receipts=appended,quantity='0')
             return result
         rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition','unit'])
-        quantity=sum(int(r.quantity) for r in rows if r.unit in ('inner_transport_octets','sfu_egress_octets'))
+        quantity=sum(int(r.quantity) for r in rows if r.unit in OCTET_UNITS)
         milliseconds=sum(int(r.quantity) for r in rows if r.unit=='connected_milliseconds')
         result=dict(project=project,period=period,quantity=str(quantity),waived_records=sum(r.disposition=='waived' for r in rows),sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=sorted(r.name for r in rows))
         if quarantines: result['quarantine_receipts']=quarantines

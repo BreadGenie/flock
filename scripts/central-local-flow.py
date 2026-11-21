@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import frappe
 from jetbridge_control.metering.central import Central, PREFIX
-from jetbridge_control.metering.ledger import revision
+from jetbridge_control.metering.ledger import OCTET_UNITS, revision
 from jetbridge_control.authority.operations import insert
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +52,7 @@ try:
         delete_project_rows(project);frappe.db.commit();path.unlink()
         print('cleaned')
     elif action == 'quantity':
-        rows = frappe.get_all('Usage Ledger Entry', filters=dict(project=project,unit='inner_transport_octets'), pluck='quantity')
+        rows = frappe.get_all('Usage Ledger Entry', filters=dict(project=project,unit=['in', OCTET_UNITS]), pluck='quantity')
         print(sum(int(q) for q in rows))
     elif action == 'publish':
         period = frappe.utils.nowdate()[:7]
