@@ -128,6 +128,7 @@ export function metering(store:{call:(method:string,body:any,observe?:(timing:{e
    t.observer?.once('close',checkpoint);
   },
   renew(connection:string,exp:number){
+   for(const r of tracked.values())if(r.b.connection===connection)r.b.exp=exp;
    for(const b of bindings.values())if(b.connection===connection)b.exp=exp;
   },
   async close(){closing=true;clearInterval(timer);try{await tick();await delivery;for(const [id,r] of tracked){spool.finish(id+'-duration-'+r.period);spool.finish(id+'-'+r.period);}for(const source of durations.keys())spool.finish(source);let passes=0;await spool.flushBatch(send,128,()=>passes++===0).catch(()=>{});}finally{spool.close();}},

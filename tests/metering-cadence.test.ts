@@ -116,3 +116,34 @@ test('one SFU egress counter follows the transport across direct and relay paths
   rmSync(dir,{recursive:true,force:true});
  }
 });
+
+test('renewal extends SFU egress for both transports sharing a grant',async t=>{
+ const dir=mkdtempSync(join(process.cwd(),'.dev/renewed-egress-'));
+ const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,10,14)});
+ let sent=100;
+ const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:sent}]});
+ const rows:any[]=[];
+ const meter=metering({call:async(method,body)=>{
+  if(method==='usage-retirement')return {retired:[]};
+  rows.push(...body.checkpoints);
+  return {results:body.checkpoints.map(()=>({accepted:true}))};
+ }},'renewed-egress');
+ const sample=async()=>{t.mock.timers.tick(500);await new Promise(r=>setImmediate(r));};
+ const exp=Math.floor(Date.now()/1000)+1;
+ const binding={project:'p',connection:'c',execution_generation:'g',jti:'j',exp};
+ try{
+  meter.track(transport('send') as any,{...binding});
+  meter.track(transport('receive') as any,{...binding});
+  await sample();
+  meter.renew('c',exp+60);
+  sent=220;await sample();await meter.close();
+  for(const id of ['send','receive']){
+   const last=rows.filter(r=>r.leg_type==='sfu_egress'&&r.source_id.startsWith(id+'-')).at(-1);
+   assert.equal(last?.cumulative,'120',id+' transport crossed the original grant expiry');
+  }
+ }finally{
+  if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;
+  rmSync(dir,{recursive:true,force:true});
+ }
+});
