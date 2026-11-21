@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 
-SCAN_INTERVAL = 75  # ms between scan starts
+SCAN_INTERVAL = 50  # ms between scan starts
 SCAN_TIMEOUT = 100  # whole CLI exchange, including all cancellations
 HEARTBEAT_TIMEOUT = 300
 STARTUP_TIMEOUT = 2000
@@ -122,11 +122,8 @@ def supervise(port, password_file):
     pending = {}
     os.set_blocking(sys.stdout.fileno(), False)
     with login(port, private_password(password_file)) as sock:
-        next_scan = now_ms()
         while True:
             started = now_ms()
-            if started > next_scan + (100 - SCAN_INTERVAL):
-                raise Unavailable('scan started late')
             deadline = started + SCAN_TIMEOUT
             send(sock, b'ps\r\n', deadline)
             rows = parse_listing(receive(sock, PROMPT, deadline))
@@ -145,8 +142,7 @@ def supervise(port, password_file):
                 print(f'expired={len(expired)} listed={len(rows)} list_ms={listed-started} cancel_ms={now_ms()-listed}', file=sys.stderr, flush=True)
             remaining(deadline)
             os.write(sys.stdout.fileno(), f'{now_ms()}\n'.encode())
-            next_scan = started + SCAN_INTERVAL
-            time.sleep(max(0, next_scan - now_ms()) / 1000)
+            time.sleep(max(0, started + SCAN_INTERVAL - now_ms()) / 1000)
 
 
 def child_of(owner):
