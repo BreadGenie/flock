@@ -322,7 +322,12 @@ def accept_batch(b):
 def evidence(b):
     """Private fleet diagnostic export; no backend or participant exposure."""
     if frappe.db.get_value('Session',b['session'],'project')!=b['project']: raise ControlError('scope_mismatch')
-    rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),fields=['leg_type','quantity','disposition','usage_generation','sequence','cumulative','window_end'])
+    # MariaDB's creation filesort fetches these wide ledger rows a second time
+    # by row ID. Preserve the export order in memory after one scoped read.
+    rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=b['project'],session=b['session']),
+                        fields=['leg_type','quantity','disposition','usage_generation','sequence','cumulative','window_end','creation'],
+                        order_by=None)
+    rows.sort(key=lambda row: row.creation, reverse=True)
     archived = frappe.get_all('Usage Evidence Archive', filters=dict(project=b['project'], session=b['session']), pluck='payload')
     rows.extend(frappe._dict(json.loads(payload)) for payload in archived)
     latest={}
