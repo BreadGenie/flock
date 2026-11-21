@@ -31,7 +31,7 @@ import {
   assertName,
   type Grant,
 } from "./auth.js";
-import { turnCredentials } from "./turn.js";
+import { turnAuthority } from "./turn.js";
 import { bootMs, deadlines, streamDeadlines, deadlineBatch, verifyNative } from "./authority/native.js";
 import { metering } from "./metering/gateway.js";
 import { openStallTrace } from "./stall-trace.js";
@@ -90,6 +90,7 @@ export async function start(
   verifyNative();
   const generation = randomUUID();
 
+  const turn = turnAuthority();
   const store = openStore();
   const processing=process.env.JETBRIDGE_PROCESSING_POOL?await ProcessingGateway.start(store,{
     pool:process.env.JETBRIDGE_PROCESSING_POOL,
@@ -441,8 +442,9 @@ export async function start(
     res.setHeader("Content-Type", "application/json");
     try {
       if (req.url === "/health") {
-        if(!pool.authorityAvailable)res.statusCode=503;
-        res.end(JSON.stringify({ status: pool.authorityAvailable?"ok":"authority_unavailable", transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        const turnAvailable=turn.available();
+        if(!pool.authorityAvailable||!turnAvailable)res.statusCode=503;
+        res.end(JSON.stringify({ status: pool.authorityAvailable&&turnAvailable?"ok":"authority_unavailable", turnAvailable, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
 
@@ -751,6 +753,7 @@ export async function start(
               lobbyTimer=setTimeout(()=>ws.close(4003,'grant_expired'),Math.max(1,(Number((result as any).expires_at)*1000)-Date.now()));
             } else if (m.method === "join") {
               pool.assertAuthority();
+              turn.assertAvailable();
               if (peer) throw new AuthError("invalid_state", "Already joined");
 
               if (b.protocol !== 1)
@@ -843,6 +846,7 @@ export async function start(
                     setTimeout(()=>{if(currentRoom.peers.size)reconcileAudio(currentRoom);},210).unref();
                   });
                 }
+                turn.assertAvailable();
                 // Fresh admitted proof excludes the previous attachment.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
                   send(old.ws,{event:"authorityClosed",data:{reason:"attachment_replaced"}});
@@ -859,6 +863,7 @@ export async function start(
 
                 pool.assertAuthority();
                 if(attachment?.revoked)throw new AuthError('endpoint_closed','Endpoint closed during admission');
+                const iceServers=turn.credentials(g);
                 peer = {
                   shard:home.shard,releaseHome:home.release,drained:()=>queue,
                   demand:admissionDemand,demandProtocol:b.receiverDemandProtocol===1,
@@ -892,7 +897,7 @@ export async function start(
                   // Large rooms skip the eager full walk and converge at
                   // quiescence; the count lets viewers size the room now.
                   memberCount:room.peers.size,
-                  iceServers: turnCredentials(g),
+                  iceServers,
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
                   producers: [...room.peers].flatMap((p) =>
@@ -1013,9 +1018,11 @@ export async function start(
                 case "rosterSnapshot": result=readRoster!(b);break;
                 case "rosterDeltas": result=room.roster.deltas(b.cursor,Math.max(1,Math.min(64,Number.isSafeInteger(b.limit)?b.limit:64)));break;
                 case "renew": {
+                  turn.assertAvailable();
                   const before = bootMs();
                   const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
                   pool.assertAuthority();
+                  turn.assertAvailable();
                   if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
                   // Apply the new policy before extending any native deadline.
                   // A reduced grant cannot borrow its old authority's streams.
@@ -1046,11 +1053,12 @@ export async function start(
                   peer.grant = g; peer.authority = next;
                   if(peer.producers.size)await refreshOrigins(room,peer);
                   pool.assertAuthority();
-                  meter.renew(g.connection,g.exp,g.jti);
+                  const iceServers=turn.credentials(g);
+                  meter.renew(g.connection,g.exp);
                   clearTimeout(peer.timer);
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
-                    iceServers:turnCredentials(g),rtpCapabilities:peer.shard.router.rtpCapabilities,
+                    iceServers,rtpCapabilities:peer.shard.router.rtpCapabilities,
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:stageView(room!),
                     memberCount:room.peers.size,
                     producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),

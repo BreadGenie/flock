@@ -83,7 +83,7 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worke
             dev = path / ".dev"
             dev.mkdir()
             (dev / "data").mkdir()
-            dev_files = ["turnserver.conf"]
+            dev_files = ["turnserver.conf", "turn-health.json"]
             if worker or mediasoup:
                 native = worker or mediasoup / "worker/out/Release/mediasoup-worker"
                 with native.open("rb") as binary:

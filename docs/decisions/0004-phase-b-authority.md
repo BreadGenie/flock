@@ -87,22 +87,7 @@ TCP/TLS output, VM snapshot restore, hostile clock/host changes or live migratio
 
 ## TURN
 
-`native/coturn/0001-rest-allocation-expiry.patch` targets pinned coturn 4.18.0
-(BSD-3-Clause; existing source manifest). This dedicated REST-only profile clamps
-allocation and refresh lifetimes to the authenticated username timestamp and
-rejects new expired allocations even when an auth key is cached. Participant
-writes for valid allocations check timestamp expiry (authentication error
-responses for rejected allocations remain observable). Mobility/TCP relay are not enabled in the local
-configuration. `max-allocate-lifetime=300` remains a ceiling, not the mechanism.
-Renewing SFU authority does not extend old TURN credentials; clients must obtain
-fresh credentials/allocation or change path. Unpatched coturn is not sufficient.
-
-Residual: coturn uses host UTC and its native allocation timer, with second-level
-rounding; already queued kernel/TCP/TLS bytes cannot be recalled. This patch does
-not bind relay allocations to an SFU execution lease or deliver immediate
-moderation revocation. Authority expiration is bounded locally, but comprehensive
-composite owner-lease/relay fencing and clock-step/suspend/refresh fault
-qualification remain follow-up gates. Do not claim production TURN enforcement.
+[Decision 0030](0030-stock-coturn.md) supersedes the original coturn 4.18.0 REST expiry patch. Coturn now advertises a stock allocation lifetime while the independent supervisor enforces the credential-relative cutoff. Grant renewal still requires fresh TURN credentials for a replacement allocation. Immediate moderation revocation and composite SFU and relay fencing remain separate contracts.
 
 ## Atlas
 

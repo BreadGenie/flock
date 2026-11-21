@@ -1,10 +1,21 @@
 import { test, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", async ({
   browser,
 }) => {
-  const context = await browser.newContext({
-    permissions: ["camera", "microphone"],
+  const firefox=browser.browserType().name()==="firefox";
+  const context = await browser.newContext(firefox?{}:{ permissions: ["camera", "microphone"] });
+  if(firefox)await context.addInitScript(()=>{
+    navigator.mediaDevices.getDisplayMedia=async()=>{
+      const canvas=document.createElement("canvas");canvas.width=640;canvas.height=360;
+      const ctx=canvas.getContext("2d")!;let frame=0;
+      const timer=setInterval(()=>{ctx.fillStyle=frame++%2?"#06f":"#f06";ctx.fillRect(0,0,640,360);},100);
+      const stream=canvas.captureStream(10);
+      stream.getVideoTracks()[0].addEventListener("ended",()=>clearInterval(timer));
+      return stream;
+    };
   });
+  const room="acceptance-"+randomUUID();
   const a = await context.newPage(),
     b = await context.newPage();
   const base = process.env.PUBLIC_DEMO_URL ?? `http://127.0.0.1:${process.env.DEMO_PORT ?? 7881}`;
@@ -14,7 +25,7 @@ test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", asy
   ] as const) {
     await page.goto(base + (process.env.TEST_ICE === "relay" ? `?ice=relay&turn=${process.env.TEST_TURN ?? "udp"}` : ""));
     await page.locator("#subject").fill(subject);
-    await page.locator("#room").fill("acceptance");
+    await page.locator("#room").fill(room);
     await page.locator("#join").click();
     await expect(page.locator("#status")).toHaveText("joined");
   }
@@ -57,11 +68,11 @@ test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", asy
     console.log("Selected candidates:", JSON.stringify(pairs));
     expect(pairs).toHaveLength(2);
     for (const pair of pairs) {
-      expect(pair.remote.address).toBe(process.env.EXPECT_SFU_IP ?? "127.0.0.1");
+      expect((pair.remote.address??pair.remote.ip)).toBe(process.env.EXPECT_SFU_IP ?? "127.0.0.1");
       if (process.env.TEST_ICE === "relay") {
         expect(pair.local.candidateType).toBe(process.env.EXPECT_HAIRPIN_PRFLX === "1" ? "prflx" : "relay");
-        expect(pair.local.url).toContain(process.env.TEST_TURN === "tls" ? "turns:" : "turn:");
-        expect(pair.local.relayProtocol).toBe(process.env.TEST_TURN ?? "udp");
+        if(!firefox||pair.local.url!==undefined)expect(pair.local.url).toContain(process.env.TEST_TURN === "tls" ? "turns:" : "turn:");
+        if(!firefox||pair.local.relayProtocol!==undefined)expect(pair.local.relayProtocol).toBe(process.env.TEST_TURN ?? "udp");
       }
     }
   }

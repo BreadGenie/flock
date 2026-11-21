@@ -51,17 +51,6 @@ test('durable checkpoint survives restart and unknown acceptance without inflati
  await spool.flush(async ()=>{throw Error('already acknowledged');});
  assert.equal(calls,2);spool.close();
 });
-import { PathCounter } from '../packages/server/src/metering/counters.js';
-test('direct TURN direct switch counts each eligible leg once, waives crossing samples',()=>{
- const c=new PathCounter();
- assert.equal(c.observe('direct','10',0),0n); // baseline excludes setup
- assert.equal(c.observe('direct','110',0),100n);
- assert.equal(c.observe('turn','210',1),0n); // internal SFU output excluded
- assert.equal(c.observe('turn','310',1),0n);
- assert.equal(c.observe('direct','410',2),0n); // uncertain transition waived
- assert.equal(c.observe('direct','510',2),100n);
- assert.equal(c.total,200n);
-});
 test('restart records an explicit zero-charge unprovable tail',async(t)=>{
  const path=join(mkdtempSync(join(tmpdir(),'meter-tail-')),'spool.sqlite');
  t.after(()=>rmSync(dirname(path),{recursive:true,force:true}));

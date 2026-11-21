@@ -2,7 +2,7 @@
 
 Decision 0028 supersedes this decision’s checkpoint receipt, Outbox, and detailed-evidence retention implementation. See [decision 0028](0028-control-delivery-and-usage-retention.md).
 
-Development first slice, 2026-11-06, extending 0003/0004. Keep append-only evidence in MariaDB and retryable checkpoints in a gateway-owned SQLite WAL spool. Use a separate pinned coturn observation patch because this build has no Redis, Prometheus or database accounting backend and its stock chunk counters include incompatible layers. These are synthetic observations, not approval for paid metering or completion of Phase C's production exit gates.
+Development first slice, 2026-11-06, extending 0003/0004. Keep append-only evidence in MariaDB and retryable checkpoints in a gateway-owned SQLite WAL spool. [Decision 0030](0030-stock-coturn.md) adopts synthetic SFU egress as the common byte observation point for direct and relayed traffic. These are synthetic observations, not approval for paid metering or completion of Phase C's production exit gates.
 
 The module interfaces are private `usage-checkpoint`, `usage-revision`, `usage-seal`, and diagnostic `usage-evidence`, all behind protocol-1 fleet authentication. Acceptance calls the unchanged `authority.operations.execute`; its metering-owned callback writes Usage Generation, Usage Sequence and Usage Ledger Entry atomically with Operation and a `usage_checkpoint` outbox topic. Revisions/seals use `usage_revision`/`usage_seal` topics. No callback commits or contacts Central. The existing authority delivery poll excludes these topics.
 
@@ -16,13 +16,9 @@ A Usage Generation uses the frozen `(project, source_id, boot_id, execution_gene
 
 ## Byte source and path ownership
 
-Direct observations use mediasoup 3.19.19 WebRTC transport `bytesSent`. The module baselines only after DTLS connectivity, uses integer deltas, and discards an interval spanning a selected-tuple epoch change. Integers outside JS's exact range are waived. This includes SRTP/SRTCP headers and encryption expansion, retransmission, padding and established transport control; it excludes IP/UDP headers. It measures engine-accounted sends, not client playback or independently proven UDP completion.
+SFU egress uses mediasoup WebRTC transport `bytesSent` once per established transport, including across a change of selected ICE path. It includes engine-accounted SRTP/SRTCP, retransmission, padding and established transport control. It excludes TURN wrapping, IP/UDP headers and relay-side writes. It describes SFU sends and does not establish kernel completion or client receipt. The gateway baselines after connectivity, waives unobserved disconnect intervals and period boundaries, and accepts only exactly represented integer statistics.
 
-`native/coturn/0002-metering-observations.patch` is separate from the untouched Phase B expiry patch and targets coturn 4.18.0. It carries the exact inner datagram length from the permission-checked peer-input path into the client write. Only non-skipped, non-error UDP client writes increment a uint64 per-allocation cumulative observation. TURN replies, pre-permission input, ChannelData/Data-indication wrapping and stream output are excluded. Each allocation receives a random 128-bit generation; logs include that generation, native allocation ID, authenticated username handle, relay tuple and cumulative octets. No database/publisher backend is needed.
-
-The log handle selects an existing control-derived binding by jti, never a project parsed from the username. Initial eligibility additionally requires the exact relay tuple selected by an established transport of that Participant Connection. Speculative/pre-establishment allocations are excluded. Once bound, an old allocation retains ownership of late output after a path switch. SFU output into the dedicated local TURN port range is excluded, including before the allocation's first observation, so it is never added to the participant-facing TURN leg. Unknown/transition intervals are conservatively omitted. An unrelated direct client whose port falls in this reserved range can be undercounted; it cannot inflate charges.
-
-Trust limit: logs are locally trusted observations, not fsynced native evidence. Coturn's socket abstraction can queue UDP sends and stock mediasoup stats can include unsuccessful attempts. These counters therefore do **not** establish the research proposal's successful-completion guarantee under injected I/O failure. IPv4 UDP in the local profile is the only qualified relay observation path. TCP/TLS, IPv6, mobility, shared/multiplex relay ports and external TURN topology are not enabled as qualified meters. Retail activation remains blocked on completion instrumentation and fault vectors; see follow-up 01.
+New checkpoints use `sfu_egress`. Control still accepts and reads historical `direct` and `turn` checkpoints and retains their usage generation identities. Mixed-month aggregate projections include both definitions. Central receives the existing aggregate quantity and retains existing authoritative and incremental publication semantics.
 
 ## Spool and crash policy
 
@@ -53,10 +49,10 @@ Full Central publication custody, customer-to-Team enrollment, and invoice corre
 - `jetbridge_control/api.py`: one dispatch branch for four fleet-only usage methods; all substantive logic remains in metering.
 - `packages/server/src/index.ts`: import/create the metering module, track a newly authorized transport with saved control identity, and close it during gateway shutdown. No authority policy changes.
 - `tests/integration.test.ts`: fresh room per run so retained stale Execution Assignments do not poison a repeated fixed fixture; no forced retirement or authority bypass.
-- `scripts/manifest.mjs`: Phase C release label, both coturn patch paths, and Phase C decision/evidence source inventory.
+- `scripts/manifest.mjs`: release label, coturn source pin and decision/evidence inventory.
 - `artifacts/manifest.json`: regenerated local source and binary provenance.
 
-Usage DocTypes and new tests/modules/native patch are metering-owned. No edits to authority modules, Phase B native patches, schema.py, hooks.py, patches.txt, package scripts, Central or unrelated benches. Evidence and remaining qualification gates are in `docs/phase-c-evidence.md` and `.scratch/phase-c-followups/issues/`.
+Usage DocTypes and metering tests and modules are metering-owned. No edits to authority modules, Phase B native patches, schema.py, hooks.py, patches.txt, package scripts, Central or unrelated benches. Evidence and remaining qualification gates are in `docs/phase-c-evidence.md` and `.scratch/phase-c-followups/issues/`.
 
 ## Batch 2 additive duration leg
 
