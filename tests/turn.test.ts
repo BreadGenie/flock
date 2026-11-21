@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
 import { turnAuthority } from '../packages/server/src/turn.js';
@@ -20,7 +20,14 @@ test('TURN REST credentials bind verified grant expiry and identity', () => {
     const turn=turnAuthority();
     assert.equal(turn.available(),false);
     assert.throws(()=>turn.credentials(grant),{code:'turn_unavailable'});
-    const heartbeat=(generation:string,boot=bootMs())=>writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot}),{mode:0o600});
+    const fields = readFileSync('/proc/self/stat', 'ascii').split(') ').at(-1)!.split(' ');
+    const processIdentity = {pid:process.pid, started:fields[19]};
+    const heartbeat = (generation:string, boot=bootMs(), alive=true) => {
+      const supervisor = alive ? processIdentity : {...processIdentity, started:'0'};
+      writeFileSync(`${dir}/health`,JSON.stringify({
+        generation, heartbeat:boot, deadline:boot+1000, processes:[processIdentity, supervisor, processIdentity],
+      }),{mode:0o600});
+    };
     heartbeat('one');
     const [ice]=turn.credentials(grant);
     assert.equal(ice.username,`${grant.exp}:alpha:alice:${grant.jti}`);
@@ -30,10 +37,15 @@ test('TURN REST credentials bind verified grant expiry and identity', () => {
     const [capped]=turn.credentials({...grant,exp:now+600});
     assert.ok(Number(capped.username.split(':')[0])<=Math.floor(Date.now()/1000)+300);
     heartbeat('one',bootMs()-600);
+    assert.equal(turn.available(),true,'a scheduler gap inside the stall bound preserves readiness');
+    heartbeat('one',bootMs()-1100);
     assert.throws(()=>turn.credentials(grant),{code:'turn_unavailable'});
     heartbeat('two');
     assert.equal(turn.available(),false,'a gateway that lost relay authority must restart');
-    assert.equal(turnAuthority().available(),true);
+    const restarted = turnAuthority();
+    assert.equal(restarted.available(),true);
+    heartbeat('two',bootMs(),false);
+    assert.equal(restarted.available(),false,'a replaced process invalidates even a fresh heartbeat');
   } finally {
     for(const [key,value] of [['TURN_SECRET_FILE',previous.secret],['TURN_URLS',previous.urls],['TURN_HEALTH_FILE',previous.health]]) {
       if(value===undefined) delete process.env[key!]; else process.env[key!]=value;

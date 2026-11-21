@@ -29,12 +29,22 @@ def serve(config):
                 return
             client.sendall(b'> ')
             for line in commands:
+                if line.strip() == b'cs 000000000000000001':
+                    (directory / 'cancelled').touch()
+                    client.sendall(b'> ')
+                    continue
                 if (directory / 'slow').exists():
                     time.sleep(2)
                 if (directory / 'truncated').exists():
                     client.sendall(b'\r\n  Total sessions: 2\r\n\r\n> ')
                 elif line.strip() == b'ps':
-                    client.sendall(b'\r\n  Total sessions: 0\r\n\r\n> ')
+                    if (directory / 'expired').exists() and not (directory / 'cancelled').exists():
+                        client.sendall(b'    1) id=000000000000000001, user <1:fixture>:\r\n'
+                                       b'  Total sessions: 1\r\n\r\n> ')
+                    else:
+                        client.sendall(b'\r\n  Total sessions: 0\r\n\r\n> ')
+                    with (directory / 'scans').open('a') as scans:
+                        scans.write(f'{time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000}\n')
                 else:
                     raise AssertionError('unexpected command')
         # A lost supervisor should stop the relay even if the CLI disconnects.
@@ -43,7 +53,8 @@ def serve(config):
 
 class ProcessOwner(unittest.TestCase):
     def test_supervisor_faults_stop_relay_and_invalidate_readiness(self):
-        for fault in ('killed', 'paused', 'bad-login', 'slow', 'truncated', 'relay-killed', 'owner-killed'):
+        for fault in ('owner-delay', 'scanner-delay', 'queued-stall', 'killed', 'paused', 'bad-login',
+                      'slow', 'truncated', 'relay-killed', 'owner-killed'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
                 with socket.socket() as reserved:
@@ -66,7 +77,48 @@ class ProcessOwner(unittest.TestCase):
                     if fault != 'bad-login':
                         self.wait_for(health.exists)
                         state = json.loads(health.read_text())
-                        if fault in ('killed', 'paused'):
+                        if fault in ('owner-delay', 'scanner-delay', 'queued-stall'):
+                            scanner = state['supervisorPid']
+                            delayed = scanner if fault == 'scanner-delay' else owner.pid
+                            self.wait_for(lambda: json.loads(health.read_text())['heartbeat'] > state['heartbeat'])
+                            os.kill(delayed, signal.SIGSTOP)
+                            began = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+                            (directory / 'expired').touch()
+                            if fault == 'queued-stall':
+                                self.wait_for((directory / 'cancelled').exists)
+                                os.kill(scanner, signal.SIGSTOP)
+                                last_scan = (directory / 'scans').read_text()
+                                time.sleep(1.1)
+                                os.kill(scanner, signal.SIGCONT)
+                                self.wait_for(lambda: (directory / 'scans').read_text() != last_scan)
+                            else:
+                                time.sleep(1.1 if fault == 'owner-delay' else .7)
+                                if fault == 'owner-delay':
+                                    self.assertTrue((directory / 'cancelled').exists())
+                            resumed = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+                            scans = [int(row) for row in (directory / 'scans').read_text().splitlines()]
+                            print(f'{fault}: start={began} resume={resumed} '
+                                  f'scans_during_pause={[sent for sent in scans if began <= sent <= resumed]}',
+                                  flush=True)
+                            try:
+                                os.kill(delayed, signal.SIGCONT)
+                            except ProcessLookupError:
+                                pass
+                            if fault != 'queued-stall':
+                                self.wait_for(lambda: health.exists() and
+                                              json.loads(health.read_text())['heartbeat'] > resumed)
+                                caught_up = json.loads(health.read_text())
+                                if fault == 'owner-delay':
+                                    self.assertGreaterEqual(caught_up['maxDispatchDelay'], 1000)
+                                    self.assertLess(caught_up['maxScanGap'], 500)
+                                print(f'{fault}: scan_gap={caught_up["maxScanGap"]} '
+                                      f'dispatch_delay={caught_up["maxDispatchDelay"]}', flush=True)
+                                self.assertTrue((directory / 'cancelled').exists())
+                                self.assertTrue(self.running(state['coturnPid']))
+                                owner.terminate()
+                                self.assertEqual(owner.wait(timeout=2), 0)
+                                continue
+                        elif fault in ('killed', 'paused'):
                             os.kill(state['supervisorPid'], signal.SIGSTOP if fault == 'paused' else signal.SIGKILL)
                         elif fault == 'relay-killed':
                             os.kill(state['coturnPid'], signal.SIGKILL)

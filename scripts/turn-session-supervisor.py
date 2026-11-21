@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Own a coturn process and independently watch the CLI expiry supervisor."""
 import argparse
+from contextlib import ExitStack
 import ctypes
 import json
 import os
@@ -17,7 +18,8 @@ import uuid
 
 SCAN_INTERVAL = 50  # ms between scan starts
 SCAN_TIMEOUT = 200  # whole CLI exchange, including all cancellations
-HEARTBEAT_TIMEOUT = 500
+SCAN_STALL_TIMEOUT = 1000
+REPORT_GAP = 200  # ms, diagnostics only
 STARTUP_TIMEOUT = 2000
 CLOSE_TIMEOUT = 150  # first cancellation request to confirmed disappearance
 MAX_LIST_BYTES = 1024 * 1024
@@ -38,6 +40,11 @@ class StopRequested(Exception):
 
 def now_ms():
     return time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+
+
+def report(message):
+    print(f'utc_ms={time.time_ns() // 1_000_000} boot_ms={now_ms()} TURN {message}',
+          file=sys.stderr, flush=True)
 
 
 def remaining(deadline, failure='CLI scan deadline missed'):
@@ -120,6 +127,7 @@ def login(port, password):
 
 def supervise(port, password_file):
     pending = {}
+    last_scan = None
     os.set_blocking(sys.stdout.fileno(), False)
     with login(port, private_password(password_file)) as sock:
         while True:
@@ -141,7 +149,11 @@ def supervise(port, password_file):
                 pending.update(dict.fromkeys(expired, listed))
                 print(f'expired={len(expired)} listed={len(rows)} list_ms={listed-started} cancel_ms={now_ms()-listed}', file=sys.stderr, flush=True)
             remaining(deadline)
-            os.write(sys.stdout.fileno(), f'{now_ms()}\n'.encode())
+            sent = now_ms()
+            os.write(sys.stdout.fileno(), f'{sent}\n'.encode())
+            if last_scan is not None and sent - last_scan >= REPORT_GAP:
+                report(f'scanner gap_ms={sent-last_scan} prev={last_scan} sent={sent} cli_ms={sent-started}')
+            last_scan = sent
             time.sleep(max(0, started + SCAN_INTERVAL - now_ms()) / 1000)
 
 
@@ -152,6 +164,11 @@ def child_of(owner):
         os._exit(1)
 
 
+def identity(pid):
+    fields = Path(f'/proc/{pid}/stat').read_text(encoding='ascii').rsplit(') ', 1)[1].split()
+    return dict(pid=pid, started=fields[19])
+
+
 def own(args):
     health = args.health
     health.unlink(missing_ok=True)
@@ -159,6 +176,7 @@ def own(args):
     temp = health.with_name(f'{health.name}.{generation}.tmp')
     owner = os.getpid()
     children = []
+    max_gap = max_dispatch = scans = 0
 
     def stop(signum, frame):
         raise StopRequested
@@ -176,34 +194,69 @@ def own(args):
             [sys.executable, __file__, 'scan', str(args.port), str(args.password_file)],
             stdout=subprocess.PIPE, preexec_fn=lambda: child_of(owner))
         children.append(supervisor)
-        state = dict(generation=generation, ownerPid=owner, coturnPid=relay.pid, supervisorPid=supervisor.pid)
+        os.set_blocking(supervisor.stdout.fileno(), False)
         deadline = now_ms() + STARTUP_TIMEOUT
         buffer = b''
-        with selectors.DefaultSelector() as selector:
+        heartbeat = -1
+        with selectors.DefaultSelector() as selector, ExitStack() as custody:
             selector.register(supervisor.stdout, selectors.EVENT_READ, 'heartbeat')
-            for child in children:
+            timer = os.timerfd_create(time.CLOCK_BOOTTIME)
+            custody.callback(os.close, timer)
+            selector.register(timer, selectors.EVENT_READ, 'timer')
+            for child, role in ((relay, 'coturn'), (supervisor, 'supervisor')):
                 fd = os.pidfd_open(child.pid)
-                selector.register(fd, selectors.EVENT_READ, 'exit')
+                custody.callback(os.close, fd)
+                selector.register(fd, selectors.EVENT_READ, role)
+            state = dict(generation=generation, ownerPid=owner, coturnPid=relay.pid, supervisorPid=supervisor.pid,
+                         processes=[identity(pid) for pid in (owner, relay.pid, supervisor.pid)])
             while True:
-                ready = selector.select(remaining(deadline, 'supervisor heartbeat timed out'))
-                if not ready or now_ms() >= deadline:
-                    raise Unavailable('supervisor heartbeat timed out')
-                if any(key.data == 'exit' for key, _ in ready):
-                    raise Unavailable('owned process exited')
-                chunk = os.read(supervisor.stdout.fileno(), 4096)
-                if not chunk:
-                    raise Unavailable('supervisor heartbeat closed')
-                buffer += chunk
-                while b'\n' in buffer:
-                    line, buffer = buffer.split(b'\n', 1)
-                    if not line.isdigit():
-                        raise Unavailable('invalid supervisor heartbeat')
-                    sent = int(line)
-                    if sent > now_ms() or sent >= deadline or sent <= state.get('heartbeat', -1):
-                        raise Unavailable('invalid supervisor heartbeat time')
-                    deadline = sent + HEARTBEAT_TIMEOUT
-                    remaining(deadline, 'supervisor heartbeat timed out')
-                    state['heartbeat'] = sent
+                os.timerfd_settime(timer, flags=os.TFD_TIMER_ABSTIME, initial=deadline / 1000)
+                for key, _ in selector.select():
+                    if key.data == 'timer':
+                        os.read(timer, 8)
+                    elif key.data != 'heartbeat':
+                        raise Unavailable(f'owned {key.data} process exited')
+                # Timer wakeup can be late. Validate all available heartbeats
+                # in send order before expiring by local time. A send after
+                # its predecessor's deadline cannot revive the instance.
+                before = heartbeat
+                oldest = None
+                while True:
+                    try:
+                        chunk = os.read(supervisor.stdout.fileno(), 4096)
+                    except BlockingIOError:
+                        break
+                    if not chunk:
+                        raise Unavailable('supervisor heartbeat closed')
+                    buffer += chunk
+                    while b'\n' in buffer:
+                        line, buffer = buffer.split(b'\n', 1)
+                        if not line.isdigit():
+                            raise Unavailable('invalid supervisor heartbeat')
+                        sent = int(line)
+                        if sent > now_ms() or sent <= heartbeat:
+                            raise Unavailable('invalid supervisor heartbeat time')
+                        if sent >= deadline:
+                            raise Unavailable(f'supervisor sent after deadline (last={heartbeat} '
+                                              f'deadline={deadline} sent={sent})')
+                        if heartbeat >= 0:
+                            max_gap = max(max_gap, sent - heartbeat)
+                        if oldest is None:
+                            oldest = sent
+                        heartbeat = sent
+                        deadline = sent + SCAN_STALL_TIMEOUT
+                        scans += 1
+                observed = now_ms()
+                if observed >= deadline:
+                    raise Unavailable(f'supervisor heartbeat timed out (last={heartbeat} deadline={deadline})')
+                if heartbeat != before:
+                    dispatch = observed - oldest
+                    max_dispatch = max(max_dispatch, dispatch)
+                    if dispatch >= REPORT_GAP:
+                        state['dispatchDelay'] = dict(age=dispatch, first=oldest, newest=heartbeat,
+                                                      observed=observed)
+                    state.update(heartbeat=heartbeat, deadline=deadline, scans=scans,
+                                 maxScanGap=max_gap, maxDispatchDelay=max_dispatch)
                     temp.write_text(json.dumps(state), encoding='ascii')
                     temp.replace(health)
     except StopRequested:
@@ -215,6 +268,7 @@ def own(args):
             child.kill()
         for child in children:
             child.wait()
+        report(f'owner summary scans={scans} max_scan_gap_ms={max_gap} max_dispatch_ms={max_dispatch}')
 
 
 def main():
@@ -232,9 +286,9 @@ def main():
         else:
             return own(args)
     except Unavailable as error:
-        print(f'TURN supervision unavailable: {error}', file=sys.stderr)
+        report(f'supervision unavailable: {error}')
     except OSError as error:
-        print(f'TURN supervision unavailable: {type(error).__name__}', file=sys.stderr)
+        report(f'supervision unavailable: {type(error).__name__}')
     return 1
 
 

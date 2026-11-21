@@ -5,8 +5,14 @@ import { AuthError, type Grant } from "./auth.js";
 import { bootMs } from "./authority/supervisor.js";
 import { repoRoot } from "./paths.js";
 
-const heartbeatTimeoutMs = 500;
 const credentialLifetimeSeconds = 300;
+
+function processAlive({pid, started}: {pid: number; started: string}) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || typeof started !== "string") return false;
+  const stat = readFileSync(`/proc/${pid}/stat`, "ascii");
+  const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+  return fields[0] !== "Z" && fields[0] !== "X" && fields[19] === started;
+}
 
 export function turnAuthority() {
   const secretFile = process.env.TURN_SECRET_FILE;
@@ -19,12 +25,14 @@ export function turnAuthority() {
     if (failed) return false;
     try {
       const state = JSON.parse(readFileSync(healthFile, "ascii"));
-      const age = bootMs() - state.heartbeat;
+      const now = bootMs();
       // /proc/uptime floors to a centisecond. Reserve that rounding margin
       // at the stale edge and tolerate it when a heartbeat was just published.
       if (typeof state.generation === "string" && state.generation &&
-          Number.isSafeInteger(state.heartbeat) && age >= -9 && age < heartbeatTimeoutMs - 10 &&
-          (generation === undefined || generation === state.generation)) {
+          Number.isSafeInteger(state.heartbeat) && state.heartbeat <= now + 9 &&
+          Number.isSafeInteger(state.deadline) && now + 10 < state.deadline &&
+          (generation === undefined || generation === state.generation) &&
+          state.processes?.length === 3 && state.processes.every(processAlive)) {
         generation = state.generation;
         return true;
       }
