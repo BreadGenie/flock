@@ -1,6 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
+import {waitForUsageEvidence} from '../../scripts/pilot-usage-readback.js';
 
 for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-person ${path} traffic`,async({browser})=>{
  test.setTimeout(60000);
@@ -13,9 +14,13 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
  for(let attempt=0;attempt<3;attempt++){
   const room='meter-'+randomUUID();
   const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
+  const requestEvidence=(signal?:AbortSignal)=>fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{
+   method:'POST',signal,headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},
+   body:JSON.stringify({project:'alpha',session}),
+  });
   const evidence=async()=>{
    const requestedAt=Date.now();
-   const response=await fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
+   const response=await requestEvidence();
    expect(response.ok).toBe(true);const view=await response.json();
    if(process.env.METER_TRACE==='1')console.log('METER_CONTROL_EVIDENCE',JSON.stringify({path,requestedAt,at:Date.now(),elapsedMs:Date.now()-requestedAt,serverTiming:response.headers.get('server-timing'),watermarks:view.watermarks.filter((m:any)=>m.leg_type===leg)}));
    return view;
@@ -59,7 +64,8 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     return {bytes:snapshots.reduce((sum,s)=>sum+s.bytes,0),identities:snapshots.map(s=>s.identities)};
    };
    await expect.poll(async()=> (await received()).bytes).toBeGreaterThan(10000);
-   await expect.poll(async()=> Number((await evidence())[leg])).toBeGreaterThan(1000);
+   if(path==='relay'&&!legacy)await waitForUsageEvidence(requestEvidence,view=>Number(view.sfu_egress)>1000,{deadlineMs:5000});
+   else await expect.poll(async()=> Number((await evidence())[leg])).toBeGreaterThan(1000);
    const sending=async(active:boolean)=>{
     for(const page of pages)await page.evaluate(async ({active,intentionalMute})=>{
      for(const pc of (window as any).meterPeerConnections)for(const sender of pc.getSenders()){
