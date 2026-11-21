@@ -86,7 +86,12 @@ def test_evidence_exports_latest_accepted_event_window_per_source():
     ledger.accept(b)
     ledger.accept({**b,'sequence':'2','cumulative':'250'})
     session=frappe.db.get_value('Connection Intent',b['connection'],'session')
+    def sorted_rows():
+        return int(frappe.db.sql("SHOW SESSION STATUS LIKE 'Sort_rows'")[0][1])
+
+    before=sorted_rows()
     view=ledger.dispatch('usage-evidence',dict(project=b['project'],session=session))
+    assert sorted_rows()==before  # Read the scoped ledger without an InnoDB filesort.
     assert view['direct']=='250'
     assert len(view['watermarks'])==1
     mark=view['watermarks'][0]
