@@ -65,7 +65,7 @@ def _checkpoint_values(b):
             raise ControlError('invalid_request')
     gid=digest([b['project'],b['source_id'],b['boot_id'],b['execution_generation'],b['leg_type']])
     seq=uint(b['sequence']); total=uint(b['cumulative'])
-    if seq==0 or b['leg_type'] not in ('direct','turn','duration','caption','transcription','recording'): raise ControlError('invalid_counter')
+    if seq==0 or b['leg_type'] not in ('direct','turn','sfu_egress','duration','caption','transcription','recording'): raise ControlError('invalid_counter')
     return gid,seq,total
 
 
@@ -149,7 +149,7 @@ def _accept(b, values, cache, write):
     result = receipts.replay(b, identity, existing)
     if result is not None:
         return result, False
-    unit={'duration':'connected_milliseconds','caption':'caption_audio_samples','transcription':'transcription_audio_samples','recording':'recording_milliseconds'}.get(b['leg_type'],'inner_transport_octets')
+    unit={'sfu_egress':'sfu_egress_octets','duration':'connected_milliseconds','caption':'caption_audio_samples','transcription':'transcription_audio_samples','recording':'recording_milliseconds'}.get(b['leg_type'],'inner_transport_octets')
     start,end=get_datetime(b['window_start']),get_datetime(b['window_end'])
     if end<start or start.strftime('%Y-%m')!=end.strftime('%Y-%m'): raise ControlError('ambiguous_window')
     period=end.strftime('%Y-%m')
@@ -233,7 +233,7 @@ def revision(b, seal=False):
             if appended: result['quarantine_appendix']=dict(sealed_revision=result['revision'],receipts=appended,quantity='0')
             return result
         rows=frappe.get_all('Usage Ledger Entry',filters=dict(project=project,period=period),fields=['name','quantity','disposition','unit'])
-        quantity=sum(int(r.quantity) for r in rows if r.unit=='inner_transport_octets')
+        quantity=sum(int(r.quantity) for r in rows if r.unit in ('inner_transport_octets','sfu_egress_octets'))
         milliseconds=sum(int(r.quantity) for r in rows if r.unit=='connected_milliseconds')
         result=dict(project=project,period=period,quantity=str(quantity),waived_records=sum(r.disposition=='waived' for r in rows),sealed=seal,tariff='synthetic-v1',synthetic_amount=str(Decimal(quantity)*Decimal('0.000000003')),entries=sorted(r.name for r in rows))
         if quarantines: result['quarantine_receipts']=quarantines
@@ -329,7 +329,7 @@ def evidence(b):
         if key not in latest or int(row.sequence)>int(latest[key].sequence): latest[key]=row
     watermarks=[dict(generation=k,leg_type=r.leg_type,sequence=r.sequence,cumulative=r.cumulative,window_end=str(r.window_end)) for k,r in latest.items()]
     from jetbridge_control.metering.quarantine import visible
-    return dict(caption_audio_samples=str(sum(int(r.quantity) for r in rows if r.leg_type=='caption')),quarantine_receipts=visible(b["project"],session=b["session"]),watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),waived=sum(r.disposition=='waived' for r in rows))
+    return dict(caption_audio_samples=str(sum(int(r.quantity) for r in rows if r.leg_type=='caption')),quarantine_receipts=visible(b["project"],session=b["session"]),watermarks=watermarks,connected_milliseconds=str(sum(int(r.quantity) for r in rows if r.leg_type=='duration')),direct=str(sum(int(r.quantity) for r in rows if r.leg_type=='direct')),turn=str(sum(int(r.quantity) for r in rows if r.leg_type=='turn')),sfu_egress=str(sum(int(r.quantity) for r in rows if r.leg_type=='sfu_egress')),waived=sum(r.disposition=='waived' for r in rows))
 
 
 def retirement(b):

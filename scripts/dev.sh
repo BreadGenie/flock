@@ -9,7 +9,7 @@ if [[ "${1:-status}" == start && "${JETBRIDGE_SERVICE:-0}" != 1 ]]; then
   # Shared control services must live outside this media-only transient unit.
   ./scripts/control-bench.sh start
   launch_env=(JETBRIDGE_SERVICE=1)
-  for name in JETBRIDGE_MEDIASOUP_LOCAL_BUILD JETBRIDGE_METERING_MAX_CURSORS JETBRIDGE_PROCESSING_POOL JETBRIDGE_PROCESSING_PORT JETBRIDGE_PROCESSING_URL PATH LD_LIBRARY_PATH JETBRIDGE_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT JETBRIDGE_WORKERS JETBRIDGE_ROOM_PARTICIPANT_LIMIT JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE JETBRIDGE_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS JETBRIDGE_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
+  for name in JETBRIDGE_MEDIASOUP_LOCAL_BUILD JETBRIDGE_METERING_MAX_CURSORS JETBRIDGE_PROCESSING_POOL JETBRIDGE_PROCESSING_PORT JETBRIDGE_PROCESSING_URL PATH LD_LIBRARY_PATH JETBRIDGE_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT JETBRIDGE_WORKERS JETBRIDGE_ROOM_PARTICIPANT_LIMIT JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE JETBRIDGE_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS JETBRIDGE_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_CLI_PORT TURN_MIN_PORT TURN_MAX_PORT TURN_LISTEN_IP TURN_INSTALL_PREFIX TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
     [[ ! -v "$name" ]] || launch_env+=("$name=${!name}")
   done
   systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=10s \
@@ -22,7 +22,7 @@ mkdir -p .dev
 export JETBRIDGE_METERING_MAX_CURSORS="${JETBRIDGE_METERING_MAX_CURSORS:-1000000}"
 export JETBRIDGE_PROFILE="${JETBRIDGE_PROFILE:-loopback}"
 if [[ "${2:-}" == --public ]]; then export JETBRIDGE_PROFILE=public; fi
-export TURN_PORT="${TURN_PORT:-3478}" TURN_TLS_PORT="${TURN_TLS_PORT:-5349}"
+export TURN_PORT="${TURN_PORT:-3478}" TURN_TLS_PORT="${TURN_TLS_PORT:-5349}" TURN_CLI_PORT="${TURN_CLI_PORT:-5766}"
 if [[ "$JETBRIDGE_PROFILE" == public ]]; then
   export PUBLIC_IP="${PUBLIC_IP:-103.48.90.246}"
   export RTC_LISTEN_IP="${RTC_LISTEN_IP:-172.16.0.2}" RTC_ANNOUNCED_IP="${RTC_ANNOUNCED_IP:-$PUBLIC_IP}"
@@ -30,6 +30,8 @@ fi
 export SERVER_PORT="${SERVER_PORT:-7880}" DEMO_PORT="${DEMO_PORT:-7881}" RTC_PORT="${RTC_PORT:-50000}"
 export JETBRIDGE_DATA_DIR="${JETBRIDGE_DATA_DIR:-$ROOT/.dev/data}"
 export CONTROL_URL="${CONTROL_URL:-http://127.0.0.1:${CONTROL_PORT:-8020}}"
+export TURN_INSTALL_PREFIX="${TURN_INSTALL_PREFIX:-$ROOT/.dev/turn}"
+export TURN_HEALTH_FILE="$ROOT/.dev/turn-health.json"
 export JETBRIDGE_CREDENTIALS="${JETBRIDGE_CREDENTIALS:-$JETBRIDGE_DATA_DIR/backend-alpha.json}"
 running() {
   local name="$1" pid expected_cwd cmdline
@@ -42,7 +44,7 @@ running() {
   [[ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" == "$expected_cwd" ]] || return 1
   cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline")
   case "$name:$cmdline" in
-    'server:node packages/server/dist/index.js '|'demo:node backend.mjs '|"turn:$ROOT/.dev/turn/bin/turnserver -c $ROOT/.dev/turnserver.conf "|tunnel:*cloudflared*"--url http://127.0.0.1:$DEMO_PORT"*) return 0 ;;
+    'server:node packages/server/dist/index.js '|'demo:node backend.mjs '|"turn:$ROOT/.dev/turn/bin/turnserver -c $ROOT/.dev/turnserver.conf "|turn:python3\ "$ROOT/scripts/turn-session-supervisor.py own "*" $ROOT/.dev/turnserver.conf "|tunnel:*cloudflared*"--url http://127.0.0.1:$DEMO_PORT"*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -69,18 +71,23 @@ case "${1:-status}" in
     [[ -f examples/two-person/dist/index.html ]] || { echo 'Run yarn install && yarn setup first'; exit 1; }
     # Verify ports before starting anything; never attach to someone else’s listener.
     export CHECK_TURN=0
-    [[ ! -x .dev/turn/bin/turnserver ]] || export CHECK_TURN=1
+    [[ ! -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]] || export CHECK_TURN=1
     node scripts/check-ports.mjs
     ./scripts/control-bench.sh start
     for i in {1..100}; do [[ -f "$JETBRIDGE_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
     trap 'stop' ERR
-    if [[ -x .dev/turn/bin/turnserver ]]; then
+    if [[ -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]]; then
       export TURN_SECRET_FILE="$JETBRIDGE_DATA_DIR/turn-secret"
       export TURN_URLS="${TURN_URLS:-turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=udp,turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=tcp,turns:${PUBLIC_IP:-127.0.0.1}:$TURN_TLS_PORT?transport=tcp}"
       node scripts/configure-turn.mjs
-      setsid nohup "$ROOT/.dev/turn/bin/turnserver" -c "$ROOT/.dev/turnserver.conf" >.dev/turn.log 2>&1 < /dev/null & echo $! >.dev/turn.pid
-      sleep 1
-      running turn || { echo 'TURN failed: see .dev/turn.log'; exit 1; }
+      rm -f "$TURN_HEALTH_FILE"
+      setsid nohup python3 "$ROOT/scripts/turn-session-supervisor.py" own "$TURN_CLI_PORT" "$JETBRIDGE_DATA_DIR/turn-cli-password" "$TURN_HEALTH_FILE" "$TURN_INSTALL_PREFIX/bin/turnserver" "$ROOT/.dev/turnserver.conf" >.dev/turn.log 2>&1 < /dev/null & echo $! >.dev/turn.pid
+      for i in {1..40}; do
+        [[ ! -s "$TURN_HEALTH_FILE" ]] || break
+        running turn || break
+        sleep .1
+      done
+      [[ -s "$TURN_HEALTH_FILE" ]] && running turn || { echo 'TURN failed: see .dev/turn.log'; stop; exit 1; }
     elif [[ "$JETBRIDGE_PROFILE" == public ]]; then
       echo 'Run scripts/build-coturn.sh first'; exit 1
     fi

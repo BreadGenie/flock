@@ -4,6 +4,7 @@ import {randomBytes} from 'node:crypto';
 import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {configureOwnedTurn} from './turn-config.mjs';
 import {start} from '../packages/server/src/index.js';
 const root=process.cwd(),base=resolve('.dev/suite-pilot');
 const children:ReturnType<typeof spawn>[]=[];
@@ -11,17 +12,19 @@ process.env.JETBRIDGE_DATA_DIR=base+'/data';
 process.env.CONTROL_URL='http://127.0.0.1:18084';
 process.env.RTC_LISTEN_IP='172.16.0.2';process.env.RTC_ANNOUNCED_IP='103.48.90.246';
 process.env.TURN_SECRET_FILE=base+'/data/turn-secret';
+process.env.TURN_HEALTH_FILE=base+'/turn-health.json';
+const cliPort=15766, cliPassword=base+'/data/turn-cli-password';
 process.env.TURN_URLS='turn:103.48.90.246:13479?transport=udp,turn:103.48.90.246:13479?transport=tcp';
 if(!existsSync(process.env.TURN_SECRET_FILE))writeFileSync(process.env.TURN_SECRET_FILE,randomBytes(32).toString('hex'),{mode:0o600});
-const turnLines=['listening-ip=172.16.0.2','relay-ip=172.16.0.2','external-ip=103.48.90.246/172.16.0.2','listening-port=13479','min-port=50650','max-port=50799','realm=suite-local-pilot','fingerprint','use-auth-secret','static-auth-secret='+readFileSync(process.env.TURN_SECRET_FILE,'utf8').trim(),'no-tls','no-dtls','no-cli','no-multicast-peers','no-tcp-relay','user-quota=8','total-quota=128','relay-threads=1','log-file=stdout','simple-log','pidfile='+base+'/turn.pid','allowed-peer-ip=172.16.0.2','allowed-peer-ip=103.48.90.246','denied-peer-ip=0.0.0.0-255.255.255.255','denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'];
-writeFileSync(base+'/turn.conf',turnLines.join('\n')+'\n',{mode:0o600});
+const turnLines=['listening-ip=172.16.0.2','relay-ip=172.16.0.2','external-ip=103.48.90.246/172.16.0.2','listening-port=13479','min-port=50650','max-port=50799','realm=suite-local-pilot','fingerprint','use-auth-secret','static-auth-secret='+readFileSync(process.env.TURN_SECRET_FILE,'utf8').trim(),'no-tls','no-dtls','no-multicast-peers','no-tcp-relay','user-quota=8','total-quota=128','relay-threads=1','log-file=stdout','simple-log','pidfile='+base+'/turn.pid','allowed-peer-ip=172.16.0.2','allowed-peer-ip=103.48.90.246','denied-peer-ip=0.0.0.0-255.255.255.255','denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'];
+configureOwnedTurn(base+'/turn.conf',cliPassword,cliPort,turnLines);
 const gunicorn=resolve('.dev/control-bench/env/bin/gunicorn');
 let app:Awaited<ReturnType<typeof start>>|undefined,closing=false;
 async function close(){
  if(closing)return;closing=true;
  await app?.close();
  await Promise.all(children.map(async child=>{
-  if(child.exitCode!==null)return;
+  if(child.exitCode!==null||child.signalCode!==null)return;
   const done=once(child,'exit');child.kill('SIGTERM');
   const timer=setTimeout(()=>child.kill('SIGKILL'),7000);
   try{await done;}finally{clearTimeout(timer);}
@@ -39,8 +42,10 @@ try{
   await new Promise(r=>setTimeout(r,100));
  }
  if(!ready)throw Error('Pilot control unavailable');
- const turn=spawn(resolve('.dev/turn/bin/turnserver'),['-c',base+'/turn.conf'],{stdio:'ignore'});children.push(turn);
- await new Promise(r=>setTimeout(r,1000));if(turn.exitCode!==null)throw Error('Pilot TURN unavailable');
+ const turn=spawn('python3',[resolve('scripts/turn-session-supervisor.py'),'own',String(cliPort),cliPassword,process.env.TURN_HEALTH_FILE,resolve('.dev/turn/bin/turnserver'),base+'/turn.conf'],{stdio:'inherit'});
+ children.push(turn);
+ for(let i=0;i<40&&!existsSync(process.env.TURN_HEALTH_FILE)&&turn.exitCode===null;i++)await new Promise(r=>setTimeout(r,100));
+ if(turn.exitCode!==null||!existsSync(process.env.TURN_HEALTH_FILE))throw Error('Pilot TURN unavailable');
  app=await start({port:18083,rtcPort:50576,workerCount:1});
  const env={...process.env,PYTHONPATH:[base+'/source',root+'/.dev/suite-adapter/python-deps',root+'/.dev/control-bench/apps/frappe',base+'/bench'].join(':')};
  const suite=spawn(gunicorn,['--bind','127.0.0.1:18082','--chdir',base+'/bench/sites','pilot_wsgi:application'],{cwd:base+'/bench',env,stdio:'inherit'});

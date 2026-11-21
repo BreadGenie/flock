@@ -5,12 +5,11 @@ import {createHash,randomUUID} from 'node:crypto';
 for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-person ${path} traffic`,async({browser})=>{
  test.setTimeout(60000);
  const fleet=readFileSync('.dev/data/fleet-secret','utf8').trim();
- const turnConfig=readFileSync('.dev/turnserver.conf','utf8');
- const min=Number(turnConfig.match(/^min-port=(\d+)/m)![1]);
- const max=Number(turnConfig.match(/^max-port=(\d+)/m)![1]);
- // ADR 0005 deliberately omits ambiguous direct sockets in the reserved relay
- // range. Qualify the declared direct profile; never raise the tolerance or
- // reinterpret the production billing policy to make the gate pass.
+ const legacy=process.env.METER_BASELINE==='native';
+ const leg=legacy?(path==='relay'?'turn':'direct'):'sfu_egress';
+ const turnConfig=legacy?readFileSync('.dev/turnserver.conf','utf8'):'';
+ const min=Number(turnConfig.match(/^min-port=(\d+)/m)?.[1]);
+ const max=Number(turnConfig.match(/^max-port=(\d+)/m)?.[1]);
  for(let attempt=0;attempt<3;attempt++){
   const room='meter-'+randomUUID();
   const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
@@ -18,7 +17,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    const requestedAt=Date.now();
    const response=await fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
    expect(response.ok).toBe(true);const view=await response.json();
-   if(process.env.METER_TRACE==='1')console.log('METER_CONTROL_EVIDENCE',JSON.stringify({path,requestedAt,at:Date.now(),elapsedMs:Date.now()-requestedAt,serverTiming:response.headers.get('server-timing'),watermarks:view.watermarks.filter((m:any)=>m.leg_type==='direct')}));
+   if(process.env.METER_TRACE==='1')console.log('METER_CONTROL_EVIDENCE',JSON.stringify({path,requestedAt,at:Date.now(),elapsedMs:Date.now()-requestedAt,serverTiming:response.headers.get('server-timing'),watermarks:view.watermarks.filter((m:any)=>m.leg_type===leg)}));
    return view;
   };
   const context=await browser.newContext(browser.browserType().name()==='firefox'?{}:{permissions:['camera','microphone']});
@@ -31,7 +30,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
   try{
    const pages=[await context.newPage(),await context.newPage()];
    for(const [index,page] of pages.entries()){
-    await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT??7881}`+(path==='relay'?'?ice=relay&turn=udp':''));
+    await page.goto(`http://127.0.0.1:${process.env.DEMO_PORT??7881}`+(path==='relay'?`?ice=relay&turn=${process.env.METER_TURN_TRANSPORT??'udp'}`:''));
     await page.locator('#room').fill(room);await page.locator('#subject').fill('meter-'+index);
     await page.locator('#join').click();await expect(page.locator('#status')).toHaveText('joined');
     await page.locator('#camera').click();await page.locator('#mic').click();
@@ -40,7 +39,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     (await (window as any).jetbridge.selectedCandidates()).map((p:any)=>({kind:p.local.candidateType,port:p.local.port})),
    )))).flat();
    await expect.poll(async()=> (await selected()).map(p=>p.kind)).toEqual(Array(4).fill(path==='relay'?'relay':'host'));
-   if(path==='direct'&&(await selected()).some(p=>p.port>=min&&p.port<=max)){
+   if(legacy&&path==='direct'&&(await selected()).some(p=>p.port>=min&&p.port<=max)){
     console.log('METER_PROFILE_RETRY',JSON.stringify({attempt:attempt+1,reason:'host_port_in_reserved_turn_range'}));
     continue;
    }
@@ -60,7 +59,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     return {bytes:snapshots.reduce((sum,s)=>sum+s.bytes,0),identities:snapshots.map(s=>s.identities)};
    };
    await expect.poll(async()=> (await received()).bytes).toBeGreaterThan(10000);
-   await expect.poll(async()=> Number((await evidence())[path==='relay'?'turn':'direct'])).toBeGreaterThan(1000);
+   await expect.poll(async()=> Number((await evidence())[leg])).toBeGreaterThan(1000);
    const sending=async(active:boolean)=>{
     for(const page of pages)await page.evaluate(async ({active,intentionalMute})=>{
      for(const pc of (window as any).meterPeerConnections)for(const sender of pc.getSenders()){
@@ -80,14 +79,13 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     const repair=await Promise.all(pages.map(p=>p.evaluate(async at=>(JSON.parse(await (window as any).jetbridge.exportDiagnostics())).recovery.filter((e:any)=>e.at>=at && ['replace_track','restart_send_ice','republish','replace_send_transport'].includes(e.action)),quietAt)));
     console.log('METER_QUIET_REPAIRS',JSON.stringify({path,repair}));
     expect(repair.flat(),'quiescent boundaries must not trigger sender repair').toHaveLength(0);
-    const target=Date.now()-1000;let view:any;
+    const target=legacy?Date.now()-1000:Math.ceil(quietAt/1000)*1000;let view:any;
     console.log('METER_BOUNDARY_REQUEST',JSON.stringify({path,at:Date.now(),target}));
     await expect.poll(async()=>{
      view=await evidence();
-     // Direct checkpoints are emitted for every transport, including zero
-     // internal-TURN legs. FIFO acceptance proves preceding TURN log rows
-     // were delivered even when an idle allocation has no new datagram.
-     const marks=view.watermarks.filter((m:any)=>m.leg_type==='direct');
+     // The four SFU counters advance on the same sampling pass. The
+     // historical baseline retains its original direct watermark barrier.
+     const marks=view.watermarks.filter((m:any)=>m.leg_type===(legacy?'direct':leg));
      return marks.length===4 && marks.every((m:any)=>Date.parse(m.window_end.replace(' ','T')+'Z')>=target);
     },{timeout:5000}).toBe(true);
     const native=await received();
@@ -101,10 +99,12 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    expect(start.identities.map(ids=>ids.length)).toEqual([2,2]);
    expect(end.identities).toEqual(start.identities);
    const direct=Number(last.direct)-Number(first.direct),turn=Number(last.turn)-Number(first.turn);
-   const measured=end.bytes-start.bytes,ledger=direct+turn,relative=Math.abs(ledger-measured)/measured;
-   console.log('METER_RECONCILIATION',JSON.stringify({path,measured,ledger,direct,turn,relative,tolerance:0.20}));
+   const sfu=legacy?0:Number(last.sfu_egress)-Number(first.sfu_egress);
+   const measured=end.bytes-start.bytes,ledger=legacy?direct+turn:sfu,relative=Math.abs(ledger-measured)/measured;
+   console.log('METER_RECONCILIATION',JSON.stringify({path,measured,ledger,direct,turn,sfu,relative,tolerance:0.20}));
    expect(measured).toBeGreaterThan(50000);expect(relative).toBeLessThan(0.20);
-   if(path==='relay')expect(direct).toBe(0);else expect(turn).toBe(0);
+   if(!legacy){expect(direct).toBe(0);expect(turn).toBe(0);}
+   else if(path==='relay')expect(direct).toBe(0);else expect(turn).toBe(0);
    for(const page of pages)await page.locator('#leave').click();
    return;
   }catch(error){

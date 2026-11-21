@@ -23,7 +23,7 @@
       "fieldname": "leg_type",
       "label": "Leg Type",
       "fieldtype": "Select",
-      "options": "direct\nturn\nduration\ncaption\ntranscription\nrecording",
+      "options": "direct\nturn\nsfu_egress\nduration\ncaption\ntranscription\nrecording",
       "reqd": 1
     },
     {

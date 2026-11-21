@@ -15,8 +15,8 @@ function walk(path) {
 for (const dir of ["packages", "examples", "tests", "apps", "native"]) walk(dir);
 files.push(
   "scripts/dev.sh", "scripts/control-bench.sh", "scripts/control-requirements.lock",
-  "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md", "docs/decisions/0005-phase-c-metering.md", "docs/phase-c-evidence.md",
-  "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/probe-turn.py",
+  "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md", "docs/decisions/0005-phase-c-metering.md", "docs/decisions/0030-stock-coturn.md", "docs/phase-c-evidence.md",
+  "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/turn-config.mjs", "scripts/turn-session-supervisor.py", "scripts/probe-turn.py",
   "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
   "scripts/install.sh", "scripts/setup-example.mjs", "scripts/fetch-mediasoup.sh", "scripts/verify-mediasoup-bindings.cjs", "scripts/mediasoup-release.json",
   "docs/decisions/0027-mediasoup-fork.md",
@@ -62,6 +62,13 @@ const [workerCommit, expectedWorkerSha256] = localWorker
 if (workerCommit !== mediasoupRelease.commit || workerSha256 !== expectedWorkerSha256) {
   throw new Error("The installed mediasoup worker does not match its build pin");
 }
+const coturnBinary = ".dev/turn/bin/turnserver";
+const nativeSources = JSON.parse(readFileSync("scripts/turn-sources.json"));
+const coturnPin = nativeSources.find(source => source.name === "coturn");
+const coturn = existsSync(coturnBinary) &&
+  execFileSync(coturnBinary, ["--version"], { encoding: "utf8" }).trim() === coturnPin.version
+  ? { version: coturnPin.version, sha256: sha(coturnBinary), patches: [] }
+  : undefined;
 const manifest = {
   release: "0.1.0-phase-d-frameworks",
   productionReady: false,
@@ -117,9 +124,9 @@ const manifest = {
   frameworkQualification: { react: "19.3.1", vue: "3.5.45", consumers: ["examples/react-meeting", "examples/vue-meeting"], media: "local direct UDP; synthetic audio/video/screen; Chromium only", ssr: "installed tarballs; production guarded effects plus development rendering", predecessor: null, fullMeetParity: false },
   clientPackages: Object.fromEntries(["sdk-core","react","vue","react-ui","vue-ui"].map(name=>["@jetbridge/"+name,{version:"0.1.0",path:"artifacts/jetbridge-"+name+"-0.1.0.tgz",sha256:sha("artifacts/jetbridge-"+name+"-0.1.0.tgz")} ])),
   dependencies,
-  nativeSources: JSON.parse(readFileSync("scripts/turn-sources.json")),
+  nativeSources,
   artifacts: {
-    ...(existsSync(".dev/turn/bin/turnserver") ? { coturn: { version: "4.18.0", sha256: sha(".dev/turn/bin/turnserver"), patches: ["native/coturn/0001-rest-allocation-expiry.patch", "native/coturn/0002-metering-observations.patch"] } } : {}),
+    ...(coturn ? { coturn } : {}),
     sdk: {
       path: "artifacts/jetbridge-sdk-core-0.1.0.tgz",
       sha256: sha("artifacts/jetbridge-sdk-core-0.1.0.tgz"),

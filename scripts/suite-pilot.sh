@@ -11,7 +11,7 @@ case "${1:-status}" in
     python3 - <<'PY'
 import socket
 held=[]
-for ip,port,kind in [('127.0.0.1',18082,socket.SOCK_STREAM),('127.0.0.1',18083,socket.SOCK_STREAM),('127.0.0.1',18084,socket.SOCK_STREAM),('172.16.0.2',50576,socket.SOCK_DGRAM),('172.16.0.2',13479,socket.SOCK_STREAM),('172.16.0.2',13479,socket.SOCK_DGRAM)]:
+for ip,port,kind in [('127.0.0.1',18082,socket.SOCK_STREAM),('127.0.0.1',18083,socket.SOCK_STREAM),('127.0.0.1',18084,socket.SOCK_STREAM),('127.0.0.1',15766,socket.SOCK_STREAM),('172.16.0.2',50576,socket.SOCK_DGRAM),('172.16.0.2',13479,socket.SOCK_STREAM),('172.16.0.2',13479,socket.SOCK_DGRAM)]:
     s=socket.socket(socket.AF_INET,kind);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((ip,port));held.append(s)
 PY
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \

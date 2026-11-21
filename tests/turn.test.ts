@@ -3,24 +3,39 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
-import { turnCredentials } from '../packages/server/src/turn.js';
+import { turnAuthority } from '../packages/server/src/turn.js';
+import { bootMs } from '../packages/server/src/authority/supervisor.js';
 import { type Grant } from '../packages/server/src/auth.js';
 test('TURN REST credentials bind verified grant expiry and identity', () => {
   const dir=mkdtempSync(`${tmpdir()}/jetbridge-turn-`);
-  const previous={secret:process.env.TURN_SECRET_FILE,urls:process.env.TURN_URLS};
+  const previous={secret:process.env.TURN_SECRET_FILE,urls:process.env.TURN_URLS,health:process.env.TURN_HEALTH_FILE};
   try {
     const grant: Grant = {v:1, iss:'jetbridge-local', aud:'jetbridge-participant', project:'alpha', room:'room', subject:'alice', jti:'test-grant', connection:'test-connection', session:'test-session', endpoint:'alice', actions:['join','publish','subscribe'], incarnation:1, exp:Math.floor(Date.now()/1000)+60};
     delete process.env.TURN_SECRET_FILE;
-    assert.deepEqual(turnCredentials(grant),[]);
+    assert.deepEqual(turnAuthority().credentials(grant),[]);
     writeFileSync(`${dir}/secret`,'test-secret',{mode:0o600});
     process.env.TURN_SECRET_FILE=`${dir}/secret`;
     process.env.TURN_URLS='turn:example.com:3478?transport=udp,turn:example.com:3478?transport=tcp';
-    const [ice]=turnCredentials(grant);
+    process.env.TURN_HEALTH_FILE=`${dir}/health`;
+    const turn=turnAuthority();
+    assert.equal(turn.available(),false);
+    assert.throws(()=>turn.credentials(grant),{code:'turn_unavailable'});
+    const heartbeat=(generation:string,boot=bootMs())=>writeFileSync(`${dir}/health`,JSON.stringify({generation,heartbeat:boot}),{mode:0o600});
+    heartbeat('one');
+    const [ice]=turn.credentials(grant);
     assert.equal(ice.username,`${grant.exp}:alpha:alice:${grant.jti}`);
     assert.equal(ice.credential,createHmac('sha1','test-secret').update(ice.username).digest('base64'));
     assert.equal(ice.urls.length,2);
+    const now=Math.floor(Date.now()/1000);
+    const [capped]=turn.credentials({...grant,exp:now+600});
+    assert.ok(Number(capped.username.split(':')[0])<=Math.floor(Date.now()/1000)+300);
+    heartbeat('one',bootMs()-400);
+    assert.throws(()=>turn.credentials(grant),{code:'turn_unavailable'});
+    heartbeat('two');
+    assert.equal(turn.available(),false,'a gateway that lost relay authority must restart');
+    assert.equal(turnAuthority().available(),true);
   } finally {
-    for(const [key,value] of [['TURN_SECRET_FILE',previous.secret],['TURN_URLS',previous.urls]]) {
+    for(const [key,value] of [['TURN_SECRET_FILE',previous.secret],['TURN_URLS',previous.urls],['TURN_HEALTH_FILE',previous.health]]) {
       if(value===undefined) delete process.env[key!]; else process.env[key!]=value;
     }
     rmSync(dir,{recursive:true,force:true});

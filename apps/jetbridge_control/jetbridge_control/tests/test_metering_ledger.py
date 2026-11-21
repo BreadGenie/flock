@@ -172,3 +172,14 @@ def test_recording_meter_replays_once_as_composed_seconds():
     assert view['recording_milliseconds'] == '2450'
     assert view['commercial_units']['recording_seconds'] == '2.45'
     assert view['quantity'] == '0'
+
+def test_sfu_egress_and_historical_turn_entries_share_a_period_without_reclassifying_history():
+    b = sample()
+    assert ledger.accept({**b, 'leg_type': 'turn', 'cumulative': '30'})['quantity'] == '30'
+    assert ledger.accept({**b, 'leg_type': 'sfu_egress', 'cumulative': '70'})['quantity'] == '70'
+    session = frappe.db.get_value('Connection Intent', b['connection'], 'session')
+    evidence = ledger.evidence(dict(project=b['project'], session=session))
+    assert (evidence['direct'], evidence['turn'], evidence['sfu_egress']) == ('0', '30', '70')
+    revision = ledger.revision(dict(project=b['project'], period=b['window_end'][:7], operation_id='stock-revision'))
+    assert revision['quantity'] == '100'
+    assert revision['commercial_units']['outbound_gb'] == '0.0000001'
