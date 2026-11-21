@@ -12,7 +12,7 @@ function walk(path) {
     else files.push(p);
   }
 }
-for (const dir of ["packages", "examples", "tests", "apps", "native"]) walk(dir);
+for (const dir of ["packages", "examples", "tests", "apps"]) walk(dir);
 files.push(
   "scripts/dev.sh", "scripts/control-bench.sh", "scripts/control-requirements.lock",
   "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md", "docs/decisions/0005-phase-c-metering.md", "docs/decisions/0030-stock-coturn.md", "docs/phase-c-evidence.md",
