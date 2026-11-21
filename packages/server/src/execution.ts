@@ -110,7 +110,10 @@ export class ExecutionPool{
   const healthy=this.slots.map((s,index)=>({s,index})).filter(({s})=>!s.dead&&!s.worker.closed);
   if(!healthy.length)throw new AuthError('replacement_unavailable','No healthy execution Worker');
   const candidates=healthy.filter(({s})=>s.load<this.options.roomWorkerParticipantLimit!);
-  if(!candidates.length)throw new AuthError('room_full','All execution Workers are at participant capacity');
+  if(!candidates.length){
+   if(healthy.length<this.slots.length)throw new AuthError('replacement_unavailable','Execution Worker replacement pending');
+   throw new AuthError('room_full','All execution Workers are at participant capacity');
+  }
   const roomKey=JSON.stringify([project,session]);
   let loads=this.roomLoads.get(roomKey);
   if(!loads){loads=new Map();this.roomLoads.set(roomKey,loads);}
