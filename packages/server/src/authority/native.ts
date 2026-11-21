@@ -21,13 +21,7 @@ export function verifyNative(): string {
   const directory = resolve(library, '../..');
   verifyMediasoupBindings(directory);
   const path = resolve(directory, 'worker/out/Release/mediasoup-worker');
-  let expected = pin.worker.sha256;
-  if (process.env.JETBRIDGE_MEDIASOUP_LOCAL_BUILD === '1') {
-    const [commit, digest] = readFileSync(resolve(repoRoot, '.dev/mediasoup-local-build'), 'utf8').trim().split(' ');
-    if (commit !== pin.commit) throw new Error('Local mediasoup build does not match the pinned fork commit');
-    expected = digest;
-  }
-  if (!/^[a-f0-9]{64}$/.test(expected) || createHash('sha256').update(readFileSync(path)).digest('hex') !== expected) {
+  if (createHash('sha256').update(readFileSync(path)).digest('hex') !== pin.worker.sha256) {
     throw new Error('Install the verified mediasoup worker with scripts/install.sh');
   }
   return path;

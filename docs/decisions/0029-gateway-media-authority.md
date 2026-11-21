@@ -63,10 +63,9 @@ enforcement or scheduler-independent latency guarantee.
 
 A missed heartbeat or close acknowledgement can drop every Media Session
 shard on an affected Worker. Decision [0010](0010-same-host-execution-shards.md)
-keeps a Room's Home Worker placement together until its 125-participant
-affinity threshold and starts new Rooms on the least-loaded Worker. This
-limits the scope to the Workers with overdue authority, although 125 is a
-placement trigger and does not cap the number of affected Rooms.
+keeps a Room together on eligible Home Workers and starts new Rooms on
+the least-loaded eligible Worker. The per-Worker Participant Connection cap
+bounds the number of live connections on a Worker with overdue authority.
 A Room with shards on multiple Workers can lose a shard and its remote
 publications. Idle Workers without pending deadlines survive a missed
 heartbeat. Recovery uses the existing independent Worker stop proof and

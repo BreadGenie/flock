@@ -29,7 +29,7 @@ def select_worker(tree, package, env):
     pin_text = pin_path.read_text()
     pin = json.loads(pin_text)
     if package is None:
-        yield env, pin["commit"], pin["worker"]["sha256"]
+        yield env, pin.get("commit", pin["version"]), pin["worker"]["sha256"]
         return
     commit = (package / "commit").read_text().strip()
     binary = package / "worker/out/Release/mediasoup-worker"
@@ -40,10 +40,14 @@ def select_worker(tree, package, env):
     manifest = tree / ".dev/mediasoup-local-build"
     try:
         ab.install_worker(package, installed, binary)
-        pin["commit"] = commit
+        if "commit" in pin:
+            pin["commit"] = commit
+            manifest.write_text(f"{commit} {digest}\n")
+            env = dict(env, JETBRIDGE_MEDIASOUP_LOCAL_BUILD="1")
+        else:
+            pin["worker"]["sha256"] = digest
         pin_path.write_text(json.dumps(pin))
-        manifest.write_text(f"{commit} {digest}\n")
-        yield dict(env, JETBRIDGE_MEDIASOUP_LOCAL_BUILD="1"), commit, digest
+        yield env, commit, digest
     finally:
         pin_path.write_text(pin_text)
         manifest.unlink(missing_ok=True)

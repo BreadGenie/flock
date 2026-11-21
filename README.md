@@ -67,27 +67,11 @@ Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its
 
 The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
 
-The Linux x64 install keeps the upstream npm bindings and downloads the pinned Worker
-from the private mediasoup fork. Use GitHub CLI authentication with read access
-to the repository. For an offline install, cache the verified assets in
-`.dev/mediasoup-release/<tag>` or set `JETBRIDGE_MEDIASOUP_RELEASE_DIR` to the
-directory containing them. The installer checks the Worker digest before installing. The gateway supervisor
-uses Linux pidfds and requires Python 3.13 or later.
-
-To build from source offline, prepare a clean checkout of the fork at the
-commit in `scripts/mediasoup-release.json` while you have network access. Run
-the fork's development build once to populate npm, Meson subprojects, and the
-worker's Python build tools. Retain those caches, the Jetbridge Yarn and demo
-npm caches, a pip-capable Python, and the C/C++ compiler. Then install and start
-the local stack with:
-
-```bash
-JETBRIDGE_MEDIASOUP_SOURCE=/path/to/mediasoup-fork PYTHON=/path/to/python ./scripts/install.sh
-JETBRIDGE_MEDIASOUP_LOCAL_BUILD=1 ./scripts/dev.sh start
-```
-
-Use the same local-build setting for tests that start a gateway. An ordinary
-install takes the release asset path and restores release-hash verification.
+The Linux x64 install verifies the locked upstream mediasoup 3.31.0 npm
+bindings and the official kernel-6 Linux x64 Worker. For an offline install,
+cache the release archive in `.dev/mediasoup-release/3.31.0` or set
+`JETBRIDGE_MEDIASOUP_RELEASE_DIR` to its containing directory. The gateway
+supervisor uses Linux pidfds and requires Python 3.13 or later.
 See [decision 0027](docs/decisions/0027-mediasoup-fork.md) for the release policy.
 
 The control app issues opaque single-use grants using protocol 1. Backend `POST /v1/grants` derives project from its Bearer credential; `GET /v1/projects/:project/rooms/:room` requires a credential belonging to that project. Browser WebSocket `/signal` accepts a single-use grant in a `join` message, never in the URL. Every signaling resource resolves through the connection's authenticated room and ownership maps.

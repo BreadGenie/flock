@@ -55,11 +55,7 @@ dependencies.vite = { version: vite.version, license: vite.license };
 const mediasoupRelease = JSON.parse(readFileSync("scripts/mediasoup-release.json"));
 const workerPath = "node_modules/mediasoup/worker/out/Release/mediasoup-worker";
 const workerSha256 = sha(workerPath);
-const localWorker = process.env.JETBRIDGE_MEDIASOUP_LOCAL_BUILD === "1";
-const [workerCommit, expectedWorkerSha256] = localWorker
-  ? readFileSync(".dev/mediasoup-local-build", "utf8").trim().split(" ")
-  : [mediasoupRelease.commit, mediasoupRelease.worker.sha256];
-if (workerCommit !== mediasoupRelease.commit || workerSha256 !== expectedWorkerSha256) {
+if (workerSha256 !== mediasoupRelease.worker.sha256) {
   throw new Error("The installed mediasoup worker does not match its build pin");
 }
 const coturnBinary = ".dev/turn/bin/turnserver";
@@ -135,7 +131,7 @@ const manifest = {
       version: mediasoupRelease.version,
       license: "ISC",
       release: mediasoupRelease,
-      source: localWorker ? "local-build" : "release",
+      source: "release",
       sha256: workerSha256,
     },
   },

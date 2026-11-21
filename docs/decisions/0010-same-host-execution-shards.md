@@ -6,19 +6,23 @@ and publication gates described here.
 
 A Media Session retains one membership, publication inventory and demand model.
 Each Participant Connection reserves the healthy Home Worker hosting the most
-of its Media Session's participants (including pending reservations), while that
-Worker's total reservation/participant load is below
-JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT (default 125). At the limit it spills to
-the least-loaded healthy Worker; new Media Sessions also start there. Ties use
-Worker index. This is a placement trigger, not admission capacity: if every
-Worker exceeds it, the least-loaded healthy Worker still accepts placement.
-Departure and allocation failure release each reservation once. Recovery uses
-the same policy and excludes dead Workers immediately. The 125 default reserves
-half the measured 250-receiver workload as headroom: batch 5's one-Worker run
-completed with no hold-path failures or socket drops, but reached 98.65% sampled
-native CPU; batch 3 already had six stalled paths at 250, and 500/1000 degraded
-sharply. Participant count is a conservative proxy, not a workload-independent
-CPU bound. Deployments must tune it for their publication/demand mix.
+of its Media Session's participants, including pending reservations. The
+`JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT` startup setting hard-caps the total
+reservations and live Participant Connections across all rooms on each Worker.
+The owner chose 200 receivers per Worker as the production default. Workers
+with capacity accept spillover and new Media Sessions in least-loaded order,
+with ties broken by Worker index. The join returns `room_full` when all healthy
+Workers are full. Departure and failed allocation release each reservation once.
+Recovery uses the same policy and excludes dead Workers immediately. Existing
+shards keep their participants and remote demand uses the existing pipes.
+
+The earlier four-core load-host trial queued about 34 MB at 125 unbudgeted
+viewers. Trials with 256 Consumers and estimated egress limits of 128–192 Mbit/s
+showed no queueing in the tested runs. These measurements describe those hosts
+and profiles. The owner chose the default independently of them. Receiver
+count limits placements and a high configured cap can bring back unbounded
+queueing, as described in [decision 0027](0027-mediasoup-fork.md).
+
 Each Worker owns one Router and one independent protocol-2 Execution Assignment
 for its portion of that Media Session. Generations remain immutable random
 identities. The additive shard key scopes exclusion and takeover, while legacy
