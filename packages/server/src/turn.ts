@@ -39,23 +39,19 @@ export function turnAuthority() {
   function available() {
     return health().status !== "unavailable";
   }
-  function assertAvailable() {
-    if (!available()) throw new AuthError("turn_unavailable", "TURN authority unavailable");
-  }
   return {
     health,
     available,
-    assertAvailable,
     credentials(grant: Grant) {
-      if (!secretFile) return [];
+      if (!secretFile) return {iceServers: []};
       const now = Math.floor(Date.now() / 1000);
       const end = Math.min(grant.exp, now + credentialLifetimeSeconds);
       if (end <= now) throw new AuthError("authority_expired", "TURN credential deadline passed");
       const username = `${end}:${grant.project}:${grant.subject}:${grant.jti}`;
       const secret = readFileSync(secretFile, "utf8").trim();
       const credential = createHmac("sha1", secret).update(username).digest("base64");
-      assertAvailable();
-      return [{urls, username, credential}];
+      if (!available()) return {iceServers: [], relayUnavailable: true};
+      return {iceServers: [{urls, username, credential}]};
     },
   };
 }
