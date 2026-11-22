@@ -982,11 +982,13 @@ export class Call {
         }
       }
       check();
+      if(options.session !== undefined && (joined.session!==options.session || joined.incarnation!==options.incarnation))
+        throw new AuthorizationError('scope_mismatch','Gateway selected a different session incarnation');
+      if(joined.relayUnavailable===true && this.options.iceTransportPolicy==="relay" && joined.actions?.length!==0)
+        throw new JetbridgeError("turn_unavailable","TURN authority unavailable");
       this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
       this.roomData.reset();if(joined.actions?.includes("read_data"))await this.roomData.sync();
-      if(options.session !== undefined && (joined.session!==options.session || joined.incarnation!==options.incarnation))
-        throw new AuthorizationError('scope_mismatch','Gateway selected a different session incarnation');
       if(joined.session)this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:joined.session,incarnation:joined.incarnation});
       if(initialDemand&&joined.receiverDemandRevision===initialDemand.revision){
         this.demandConfigured=true;this.demandRevision=initialDemand.revision;this.nextDemandRevision=initialDemand.revision;
@@ -1012,6 +1014,8 @@ export class Call {
     if(typeof joined.maxVisibleCameras==='number'&&Number.isSafeInteger(joined.maxVisibleCameras)&&joined.maxVisibleCameras>=1&&joined.maxVisibleCameras<=49)this.visibleCameraLimit=joined.maxVisibleCameras;
     this.applySharedStage(joined.sharedStage);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
+    const ice = {iceServers:this.renewalIceServers(joined.iceServers??[]), iceTransportPolicy:this.options.iceTransportPolicy};
+    this.mediaIce=ice;
     if(this.actions.size===0){
       this.localConnection=joined.connection;
       this.applySharedStage(joined.sharedStage);
@@ -1023,9 +1027,6 @@ export class Call {
       this.device = device;
       await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
       check();
-      const iceServers = this.renewalIceServers(joined.iceServers ?? []);
-      const ice = { iceServers, iceTransportPolicy: this.options.iceTransportPolicy };
-      this.mediaIce=ice;
       if ([...this.actions].some(a => a.startsWith("publish_"))) {
         const sendOptions = await this.request("createTransport", {direction:"send"});
         check();
@@ -1171,11 +1172,13 @@ export class Call {
       this.consumers.clear();this.closeRetiredAudio();
     }
     this.emitLocalTracks();
-    this.mediaIce={...this.mediaIce,iceServers:this.renewalIceServers(renewed.iceServers??[])};
+    const refreshIce=renewed.relayUnavailable!==true;
+    if(refreshIce)this.mediaIce={...this.mediaIce,iceServers:this.renewalIceServers(renewed.iceServers??[])};
     try {
       const repairs=[...this.senderRepairs.values()].map(repair=>{repair.renewed=true;return repair.done;});
       const blockedSender=repairs.length>0;
       const refresh=[this.send,this.recv].map(async (transport,index)=>{
+        if(!refreshIce)return;
         if(index===0 && blockedSender)await Promise.all(repairs);
         if(generation!==this.generation)return;
         if(!transport || transport.closed)return;

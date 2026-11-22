@@ -1,6 +1,7 @@
 """Qualify supervisor and owned coturn on unused loopback ports."""
 import argparse
 from contextlib import contextmanager
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -44,7 +45,7 @@ def write_private(path, data):
 
 
 @contextmanager
-def server(tmp, fault=None, output=256, mode='own'):
+def server(tmp, fault=None, output=256, mode='own', peer='127.0.0.1'):
     health = tmp/'health'
     health.unlink(missing_ok=True)
     password = tmp/'cli'
@@ -53,7 +54,7 @@ def server(tmp, fault=None, output=256, mode='own'):
     pw = secrets.token_hex(24)
     write_private(password, (secrets.token_hex(24) if fault=='login' else pw)+'\n')
     lines = [
-        'listening-ip=127.0.0.1','relay-ip=127.0.0.1',f'listening-port={PORT}',f'tls-listening-port={TLS}',
+        'listening-ip=127.0.0.1',f'relay-ip={IPv4Address(peer)}',f'listening-port={PORT}',f'tls-listening-port={TLS}',
         'min-port=55200','max-port=55499','realm=jetbridge-qualification','fingerprint','use-auth-secret',
         f'static-auth-secret={secret}',f'cert={tmp}/cert',f'pkey={tmp}/key','no-multicast-peers','no-tcp-relay',
         'user-quota=8','total-quota=224','relay-threads=2','log-file=stdout','simple-log',
@@ -61,6 +62,8 @@ def server(tmp, fault=None, output=256, mode='own'):
         'cli','cli-ip=127.0.0.1',f'cli-port={CLI}',f'cli-password={pw}',
         f'cli-max-output-sessions={output}','max-allocate-lifetime=300',
     ]
+    if peer != '127.0.0.1':
+        lines.append(f'allowed-peer-ip={IPv4Address(peer)}')
     write_private(config, '\n'.join(lines)+'\n')
     for port in (PORT,TLS,CLI):
         assert port_free(port),'qualification port is in use'
@@ -142,9 +145,12 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('case',choices=('wire','load','faults','gateway'))
     parser.add_argument('--seconds', type=int, default=0, help='duration before the gateway fault check')
+    parser.add_argument('--browser', choices=('chromium','firefox'), help='run the gateway outage with real SDK media')
     args = parser.parse_args()
+    if args.browser and args.case != 'gateway':
+        parser.error('--browser requires the gateway case')
     case = args.case
-    with tempfile.TemporaryDirectory(prefix='jetbridge-stock-native-',dir='/dev/shm') as directory:
+    with tempfile.TemporaryDirectory(prefix='jetbridge-stock-native-',dir=os.environ.get('TURN_TEST_TMPDIR','/dev/shm')) as directory:
         tmp=Path(directory)
         os.environ.update(TURN_PORT=str(PORT),TURN_TLS_PORT=str(TLS),TURN_SECRET_FILE=str(tmp/'rest'))
         write_private(tmp/'rest',secrets.token_hex(32))
@@ -155,20 +161,28 @@ def main():
         if case=='faults':
             faults(tmp,wire)
         else:
-            with server(tmp, mode='run' if case == 'gateway' else 'own') as (owner, health):
+            peer = os.environ.get('RTC_ANNOUNCED_IP','127.0.0.1') if args.browser else '127.0.0.1'
+            with server(tmp, mode='run' if case == 'gateway' else 'own', peer=peer) as (owner, health):
                 if case=='wire':
                     wire['wire']()
                 elif case=='load':
                     wire['load'](100)
                 else:
                     env = dict(os.environ, TURN_HEALTH_FILE=str(health), JETBRIDGE_DATA_DIR=str(tmp),
-                               CONTROL_URL='http://127.0.0.1:8020',
+                               CONTROL_URL=os.environ.get('CONTROL_URL','http://127.0.0.1:8020'),
                                TURN_URLS=f'turn:127.0.0.1:{PORT}?transport=udp')
+                    if args.browser:
+                        gateway_health = tmp/'gateway-health'
+                        gateway_health.symlink_to(health)
+                        env.update(TURN_HEALTH_FILE=str(gateway_health), TURN_TEST_LAUNCHER_PID=str(owner.pid))
+                        subprocess.run(['node','--import','tsx','tests/fixtures/turn-outage-browser.mts',
+                                        args.browser], env=env, check=True)
+                        return
                     allocation = wire['Allocation']('udp', int(time.time()) + 60, 'before')
                     try:
                         assert allocation.round_trip()
                         state = json.loads(health.read_text())
-                        subprocess.run(['node_modules/.bin/tsx', 'tests/fixtures/turn-fault-gateway.mts',
+                        subprocess.run(['node', '--import', 'tsx', 'tests/fixtures/turn-fault-gateway.mts',
                                         str(args.seconds)], env=env, check=True)
                         after = json.loads(health.read_text())
                         assert state['generation'] != after['generation']

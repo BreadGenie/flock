@@ -40,10 +40,19 @@ signaling retries are 250/500/1000/2000ms; unavailable lease takeover switches t
 The same callback supplies proactive renewal. `renew()` is also public and
 single-flight. Renewal starts 30 seconds before expiry, or halfway through the
 remaining lifetime for short grants. One transient retry obtains another grant.
-Successful renewal retains the Participant Connection and replaces transports
-using refreshed TURN credentials. Live owned capture tracks move to the new
-transports without another capture prompt; denied sources are stopped. Owned,
-idempotent `closeTransport` waits for native closure before replacement.
+Successful renewal retains the Participant Connection and its transports,
+refreshes the ICE servers and restarts ICE on those transports. Denied sources
+are stopped and newly authorized directions can open.
+
+When the configured relay is unavailable, protocol 1 join and renew replies
+include `iceServers: []` and `relayUnavailable: true`. The SDK can join over
+direct paths. An application that sets `iceTransportPolicy: "relay"` receives
+`turn_unavailable` immediately. Renewal extends grant authority while keeping
+the previous ICE servers without restarting ICE. Existing relay credentials
+retain their own expiry. The next healthy renewal refreshes ICE normally.
+Older SDKs apply the empty list and restart ICE. On a relayed session they may
+end the call with `ice_refresh_failed` if no fresh relay path is selected within
+five seconds.
 No renewal revives expired native authority. Failed renewal surfaces
 `authority_required`; a fresh attachment is necessary after terminal expiry.
 
