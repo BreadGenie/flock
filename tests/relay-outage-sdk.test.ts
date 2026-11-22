@@ -1,0 +1,28 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {WebSocketServer} from 'ws';
+import {Call} from '../packages/sdk-core/src/index.js';
+
+test('a relay-only join fails before setting up media during a relay outage', async () => {
+  const server = new WebSocketServer({host:'127.0.0.1', port:0});
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const requests: string[] = [];
+  server.on('connection', ws => ws.on('message', raw => {
+    const {id, method} = JSON.parse(String(raw));
+    requests.push(method);
+    ws.send(JSON.stringify({id, result:{relayUnavailable:true, iceServers:[], actions:['subscribe']}}));
+  }));
+  const call = new Call({iceTransportPolicy:'relay'});
+  try {
+    await call.connect(`ws://127.0.0.1:${address.port}`);
+    await assert.rejects(call.join({token:'fixture', project:'alpha', room:'room'}), {code:'turn_unavailable'});
+    assert.deepEqual(requests, ['join']);
+  } finally {
+    await call.leave();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

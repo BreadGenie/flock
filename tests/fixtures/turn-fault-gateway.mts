@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {readFileSync,symlinkSync} from 'node:fs';
+import {copyFileSync,readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {WebSocket} from 'ws';
 import {start} from '../../packages/server/src/index.js';
 
-const {secret,project='alpha'}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
+const controlData=process.env.TURN_TEST_CONTROL_DATA ?? '.dev/data';
+const {secret,project='alpha'}=JSON.parse(readFileSync(resolve(controlData,'backend-alpha.json'),'utf8'));
 const state=JSON.parse(readFileSync(process.env.TURN_HEALTH_FILE,'utf8'));
-symlinkSync(new URL('../../.dev/data/fleet-secret',import.meta.url),process.env.JETBRIDGE_DATA_DIR+'/fleet-secret');
+copyFileSync(resolve(controlData,'fleet-secret'),process.env.JETBRIDGE_DATA_DIR+'/fleet-secret');
 const app=await start({port:0,rtcPort:50195,workerCount:1});
 const address=app.server.address();
 assert.ok(address && typeof address === 'object');
@@ -54,11 +56,14 @@ try{
  assert.ok(join.result?.iceServers?.length,'initial admission issued TURN credentials');
  const renewal=await mint('held');
  const freshGrant=await mint('fresh');
+ const recoveredGrant=await mint('after-recovery');
  const second=await client();
  const health=async()=>{
   const response=await fetch(base+'/health',{signal:AbortSignal.timeout(3000)});
   assert.equal(response.status,200,'gateway must remain ready while TURN recovers');
-  return (await response.json()).turn;
+  const {turn,turnAvailable}=await response.json();
+  assert.equal(turnAvailable,turn.status==='ready');
+  return turn;
  };
  process.kill(state.supervisorPid,'SIGSTOP');
  const faultAt=performance.now();
@@ -71,12 +76,15 @@ try{
   second('join',{token:freshGrant,project,room,protocol:1}),
   first('rosterSnapshot',{}),
  ]);
- assert.equal(renew.error?.code,'turn_unavailable');
- assert.equal(admit.error?.code,'turn_unavailable');
+ for (const reply of [renew,admit]) {
+  assert.equal(reply.error?.code,undefined);
+  assert.equal(reply.result?.relayUnavailable,true);
+  assert.ok(reply.result?.iceServers?.length===0);
+ }
  assert.ok(roster.result,'existing signaling remains usable');
  const recovering=await health();
  assert.equal(recovering.status,'unavailable');
- console.log('TURN unavailable: join and renewal denied, existing WebSocket and gateway remained live');
+ console.log('TURN unavailable: join and renewal succeeded without credentials, existing WebSocket and gateway remained live');
  let recovered;
  do {
   assert.ok(performance.now()-faultAt<10000,'gateway never recovered TURN readiness');
@@ -85,10 +93,13 @@ try{
  } while (recovered.status==='unavailable');
  assert.equal(recovered.status,'ready');
  assert.notEqual(recovered.generation,state.generation);
+ const third=await client();
  const [renewed,joined]=await Promise.all([
-  first('renew',{token:renewal}),
-  second('join',{token:freshGrant,project,room,protocol:1}),
+  second('renew',{token:await mint('fresh')}),
+  third('join',{token:recoveredGrant,project,room,protocol:1}),
  ]);
+ assert.equal(renewed.result?.relayUnavailable,undefined);
+ assert.equal(joined.result?.relayUnavailable,undefined);
  assert.ok(renewed.result?.iceServers?.length,'renewed admission supplied TURN credentials');
  assert.ok(joined.result?.iceServers?.length,'new admission supplied TURN credentials');
  console.log(`recovered generation ${state.generation} -> ${recovered.generation} in ${Math.round(performance.now()-faultAt)}ms`);
