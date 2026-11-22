@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {readFileSync, renameSync, copyFileSync} from 'node:fs';
+import {promisify} from 'node:util';
 import {expect} from '@playwright/test';
 import {chromium, firefox, type Page} from 'playwright';
 import {build} from 'esbuild';
@@ -46,7 +48,7 @@ try {
   await context.route(base+'/', route => route.fulfill({contentType:'text/html', body:'<!doctype html><title>Relay outage test</title>'}));
   await context.route(base+'/sdk.js', route => route.fulfill({contentType:'text/javascript', body:bundle.outputFiles[0].text}));
 
-  const open = async (room: string, iceTransportPolicy: 'all'|'relay') => {
+  const open = async (room: string, iceTransportPolicy: 'all'|'relay', turnTransport: 'udp'|'tcp') => {
     const subject = randomUUID();
     const page = await context.newPage();
     await page.exposeFunction('freshGrant', async (renew: boolean) => {
@@ -78,7 +80,7 @@ try {
       });
     });
     await page.goto(base);
-    await page.evaluate(async ({sdk,iceTransportPolicy}) => {
+    await page.evaluate(async ({sdk,iceTransportPolicy,turnTransport}) => {
       const w = window as any;
       const {Call} = await import(sdk);
       const configure = RTCPeerConnection.prototype.setConfiguration;
@@ -87,7 +89,7 @@ try {
         w.configChanges++;
         return configure.call(this,configuration);
       };
-      const call = w.call = new Call({iceTransportPolicy,turnTransport:'udp',recovery:{freshGrant:()=>w.freshGrant(true)}});
+      const call = w.call = new Call({iceTransportPolicy,turnTransport,recovery:{freshGrant:()=>w.freshGrant(true)}});
       call.onTrack = (track:MediaStreamTrack) => {
         const element = document.createElement(track.kind === 'video' ? 'video' : 'audio');
         element.autoplay = true;
@@ -98,7 +100,7 @@ try {
       await call.join(await w.freshGrant(false));
       await call.publishMic();
       await call.publishCamera();
-    }, {sdk:base+'/sdk.js',iceTransportPolicy});
+    }, {sdk:base+'/sdk.js',iceTransportPolicy,turnTransport});
     return {page, requests, authority};
   };
   const sample = (page:Page) => page.evaluate(() => (window as any).call.inboundStats()) as Promise<{
@@ -111,9 +113,9 @@ try {
     await expect.poll(() => page.evaluate(async () => (await (window as any).call.selectedCandidates())
       .map((pair:any) => pair.local.candidateType === 'relay')), {timeout:8000}).toEqual([relay,relay]);
   };
-  const pair = async (policy:'all'|'relay') => {
+  const pair = async (policy:'all'|'relay',turnTransport:'udp'|'tcp'='udp') => {
     const room = 'outage-'+randomUUID();
-    const participants = [await open(room,policy), await open(room,policy)];
+    const participants = [await open(room,policy,turnTransport), await open(room,policy,turnTransport)];
     await Promise.all(participants.map(({page})=>media(page,policy==='relay')));
     return participants;
   };
@@ -134,7 +136,9 @@ try {
     }, {timeout:5000}).toBe(true);
   };
 
-  const direct = await pair('all');
+  // The fixture offers only UDP TURN. Filter that URL for the existing call
+  // so that both browsers establish its direct path before the outage.
+  const direct = await pair('all','tcp');
   const generation = (await health()).generation;
   const {supervisorPid,coturnPid} = JSON.parse(readFileSync(healthFile,'utf8'));
   process.kill(launcher,'SIGSTOP');
@@ -144,11 +148,15 @@ try {
   await expect.poll(() => {
     try {process.kill(coturnPid,0);return false;} catch (error) {return (error as NodeJS.ErrnoException).code==='ESRCH';}
   }, {timeout:3000}).toBe(true);
+  await assert.rejects(promisify(execFile)(process.execPath,['scripts/check-stack.mjs'],{
+    env:{...process.env,SERVER_PORT:String(address.port),DEMO_PORT:String(address.port)},
+  }), {code:1,stderr:`Browser gate refused: stack unhealthy at ${base}/health: invalid or degraded response; run ./scripts/dev.sh start and verify health\n`});
+  console.log(browserName+': /health remained HTTP 200 and check-stack reported degraded TURN');
   await Promise.all(direct.map(member=>renew(member,true)));
   console.log(browserName+': existing direct call renewed without ICE changes and both media directions advanced');
   const admitted = await pair('all');
   for (const {authority} of admitted) assert.deepEqual(authority[0],{method:'join',unavailable:true,servers:0});
-  console.log(browserName+': new direct call decoded audio and video in both directions while coturn was down');
+  console.log(browserName+': new direct call received audio and decoded video in both directions while coturn was down');
 
   process.kill(launcher,'SIGCONT');
   launcherPaused = false;
@@ -157,7 +165,7 @@ try {
   await Promise.all(admitted.map(member=>renew(member,false)));
   await Promise.all([...admitted,...direct].map(({page})=>page.close()));
   const relayed = await pair('relay');
-  console.log(browserName+': recovery refreshed ICE for outage joins and a new forced-relay call decoded both directions');
+  console.log(browserName+': recovery refreshed ICE for outage joins and a new forced-relay call received audio and decoded video in both directions');
 
   // Hide only the readiness result to isolate the SDK behavior while the old
   // relay allocations are still forwarding media through a brief readiness gap.
