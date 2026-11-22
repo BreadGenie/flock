@@ -541,7 +541,8 @@ export async function start(
       res.statusCode = 404;
       res.end(JSON.stringify({ code: "not_found" }));
     } catch (e) {
-      res.statusCode = e instanceof AuthError ? (e.code === "not_found" ? 404 : 403) : 400;
+      if (e instanceof AuthError && e.code === "e2ee_unsupported") res.statusCode = 422;
+      else res.statusCode = e instanceof AuthError ? (e.code === "not_found" ? 404 : 403) : 400;
       res.end(
         JSON.stringify({
           code: e instanceof AuthError ? e.code : "invalid_request",

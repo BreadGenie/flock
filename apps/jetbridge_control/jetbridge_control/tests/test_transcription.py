@@ -104,8 +104,8 @@ def test_capture_cap_encryption_and_admission_limits(session, monkeypatch):
 
     now = 400_000
     monkeypatch.setattr(runs, 'milliseconds', lambda: now)
-    encrypted = sessions.ensure(session['project'], dict(room='encrypted', operation_id='encrypted',
-                                                          e2ee_required=True))
+    encrypted = sessions.ensure(session['project'], dict(room='encrypted', operation_id='encrypted'))
+    frappe.db.set_value('Session', encrypted['session'], 'e2ee_required', 1)
     with pytest.raises(ControlError, match='capture_encrypted'):
         tx.dispatch('start', {**session, 'room': 'encrypted', 'session': encrypted['session']})
     monkeypatch.setenv('JETBRIDGE_TRANSCRIPTION_STORAGE_BYTES', '1')

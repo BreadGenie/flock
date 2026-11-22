@@ -31,10 +31,15 @@ def room_lock(project, room, create=False):
 
 
 def current(project, room):
+    row = _current(project, room)
+    return row and dict(project=project, room=room, session=row.name, incarnation=row.incarnation, status=row.status)
+
+
+def _current(project, room):
     """Caller holds Room lock. Adopt legacy incarnation 1 in place, never clone it."""
     rid = digest([project, room])
     rows = frappe.get_all('Session', filters=dict(project=project, room=rid),
-                          fields=['name', 'incarnation', 'status'], order_by='incarnation desc', limit_page_length=0)
+                          fields=['name', 'incarnation', 'status', 'e2ee_required'], order_by='incarnation desc', limit_page_length=0)
     if not rows:
         return None
     row = rows[0]
@@ -51,23 +56,26 @@ def current(project, room):
             row.status = 'ended'
             from .webhooks import emit
             emit(project,room,'room_ended',dict(session=row.name,incarnation=row.incarnation))
-    return dict(project=project, room=room, session=row.name, incarnation=row.incarnation, status=row.status)
+    return row
 
 
-def require_active(project, room, session):
-    selected = current(project, room)
-    if not selected or selected['session'] != session or selected['status'] != 'active':
+def require_active(project, room, session, *, e2ee_error='e2ee_unsupported'):
+    selected = _current(project, room)
+    if not selected or selected.name != session or selected.status != 'active':
         raise ControlError('session_ended')
-    return selected
+    if selected.e2ee_required:
+        raise ControlError(e2ee_error)
 
 
 def ensure(project, b):
     room = b.get('room')
-    room_lock(project, room, create=True)
     encrypted = b.get('e2ee_required', False)
-    title = caption_title(b.get('caption_title', ''))
     if type(encrypted) is not bool:
         raise ControlError('invalid_request')
+    if encrypted:
+        raise ControlError('e2ee_unsupported')
+    title = caption_title(b.get('caption_title', ''))
+    room_lock(project, room, create=True)
 
     def apply():
         from .grants import allowed
@@ -77,14 +85,14 @@ def ensure(project, b):
             raise ControlError('session_ending')
         if selected and selected['status'] == 'active':
             policy = caption_policy(selected['session'])
-            if 'e2ee_required' in b and encrypted != policy['e2ee_required']:
+            if 'e2ee_required' in b and policy['e2ee_required']:
                 raise ControlError('session_policy_mismatch')
             # Titles are advisory metadata. A legacy session may be enrolled
             # before its application supplies one.
             if title and not policy['caption_title']:
                 frappe.db.set_value('Session', selected['session'], 'caption_title', title)
             return selected
-        return create(project, room, selected, encrypted=encrypted, title=title)
+        return create(project, room, selected, title=title)
     return execute_fast(project, b.get('operation_id'), dict(kind='ensure_session', payload=b), apply)
 
 
@@ -102,14 +110,14 @@ def caption_policy(session):
     return dict(e2ee_required=bool(row.e2ee_required), caption_title=row.caption_title or '')
 
 
-def create(project, room, selected=None, *, encrypted=False, title=''):
+def create(project, room, selected=None, *, title=''):
     incarnation = selected['incarnation'] + 1 if selected else 1
     if incarnation > MAX_INCARNATION:
         raise ControlError('session_state_unavailable')
     rid = digest([project, room])
     sid = digest([project, room, incarnation])
     insert('Session', sid, project=project, room=rid, session_id=rid,
-           incarnation=incarnation, status='active', resource_version=0, e2ee_required=int(encrypted), caption_title=title)
+           incarnation=incarnation, status='active', resource_version=0, caption_title=title)
     from .webhooks import emit
     emit(project, room, 'room_started', dict(session=sid,incarnation=incarnation))
     return dict(project=project, room=room, session=sid, incarnation=incarnation, status='active')

@@ -110,7 +110,7 @@ async function fixture(browser:Browser){
    return page;
   }
   const usage=()=>openStore().call<{caption_audio_samples:string;watermarks:{leg_type:string}[]}>('usage-evidence',{project,session});
-  return {standIn,room,post,join,usage,close,startWorker,stopWorker};
+  return {standIn,room,post,join,usage,close,startWorker,stopWorker,store:app.store};
  }catch(error){await close();throw error;}
 }
 
@@ -229,7 +229,12 @@ test('caption access is explicit, demotion clears a subscription and encrypted p
   expect((await state(b)).enabled).toBe(true);
   await a.evaluate(()=>(window as any).jetbridge.moderateParticipant('Bilal','remove_participant'));
   expect((await state(b)).enabled).toBe(false);
-  await f.post('/v1/sessions/ensure',{room:f.room+'-encrypted',e2ee_required:true,operation_id:randomUUID()});
+  // Inject legacy claims after admission to exercise the independent caption fence.
+  const call=f.store.call.bind(f.store);
+  f.store.call=async(method,body,observe)=>{
+   const result=await call(method,body,observe);
+   return method==='admit'&&result.subject==='Encrypted'?{...result,e2ee_required:true}:result;
+  };
   const grant=await f.post('/v1/grants',{room:f.room+'-encrypted',subject:'Encrypted',actions:['use_captions']});
   const encrypted=await c.evaluate(async grant=>{
    const call=(window as any).jetbridge;

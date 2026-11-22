@@ -6,6 +6,37 @@ import {randomUUID} from 'node:crypto';
 import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 
+test('public session ensure and grant issuance reject unsupported E2EE', {timeout:20000}, async(t)=>{
+ const app=await start({port:0,rtcPort:50137});
+ t.after(()=>app.close());
+ const base=`http://127.0.0.1:${(app.server.address() as {port:number}).port}`;
+ const post=async(path:string,body:object)=>{
+  const response=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify(body)});
+  return {status:response.status,body:await response.json()};
+ };
+ for(const path of ['/v1/sessions/ensure','/v1/grants'])await t.test(path,async()=>{
+  const room='e2ee-'+randomUUID();
+  const request={room,subject:'alice',operation_id:randomUUID()};
+  const rejectFlag=async()=>{
+   const denied=await post(path,{...request,e2ee_required:true});
+   assert.equal(denied.body.code,'e2ee_unsupported');
+   assert.equal(denied.status,422);
+  };
+  await rejectFlag();
+  assert.equal((await post('/v1/sessions/get',{room})).status,404);
+  assert.equal((await post(path,{...request,e2ee_required:'true'})).body.code,'invalid_request');
+  const accepted=await post(path,{...request,e2ee_required:false});
+  assert.equal(accepted.status,200);
+  await rejectFlag();
+  const selected=await post(path,{...request,operation_id:randomUUID()});
+  assert.equal(selected.body.session,accepted.body.session);
+  const ended=await post('/v1/sessions/end',{room,session:accepted.body.session,operation_id:randomUUID()});
+  assert.equal(ended.status,200);
+  await rejectFlag();
+  assert.equal((await post('/v1/sessions/get',{room})).body.status,'ended');
+ });
+});
+
 test('public lifecycle ends native owner, rejoins same room with distinct authority and rejects stale proofs', {timeout:20000}, async()=>{
  const app=await start({port:0,rtcPort:50138});
  const base=`http://127.0.0.1:${(app.server.address() as any).port}`;

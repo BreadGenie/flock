@@ -176,9 +176,7 @@ def _start(body, now):
                 project, session, gateway, room, video, transcribe):
             raise ControlError('capture_conflict')
         return _snap(existing)
-    sessions.require_active(project, room, session)
-    if sessions.caption_policy(session)['e2ee_required']:
-        raise ControlError('capture_encrypted')
+    sessions.require_active(project, room, session, e2ee_error='capture_encrypted')
     scope = digest([project, room, 'source_capture'])
     if _row('select id from jb_processing_run where active_scope=%s', scope):
         raise ControlError('capture_busy')
