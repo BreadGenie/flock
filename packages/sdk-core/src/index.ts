@@ -984,7 +984,7 @@ export class Call {
       check();
       if(options.session !== undefined && (joined.session!==options.session || joined.incarnation!==options.incarnation))
         throw new AuthorizationError('scope_mismatch','Gateway selected a different session incarnation');
-      if(joined.relayUnavailable===true && this.options.iceTransportPolicy==="relay")
+      if(joined.relayUnavailable===true && this.options.iceTransportPolicy==="relay" && joined.actions?.length!==0)
         throw new JetbridgeError("turn_unavailable","TURN authority unavailable");
       this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
