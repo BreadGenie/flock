@@ -47,16 +47,32 @@ def _current(project, room):
     if not 1 <= row.incarnation <= MAX_INCARNATION or any(r.status in ('active','ending') for r in rows[1:]):
         raise ControlError('session_state_unavailable')
     lock_session(row.name)
-    if row.status == 'ending':
-        assignments = frappe.get_all('Execution Assignment', filters=dict(project=project, session=row.name),
-                                     fields=['status', 'lease_expires_at'])
-        if all(a.status == 'retired' or (a.lease_expires_at and
-               get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp() + 5 <= time.time()) for a in assignments):
-            frappe.db.set_value('Session', row.name, 'status', 'ended')
-            row.status = 'ended'
-            from .webhooks import emit
-            emit(project,room,'room_ended',dict(session=row.name,incarnation=row.incarnation))
+    if row.status == 'ending' and execution_stopped(project, row.name):
+        mark_ended(project, room, row)
     return row
+
+
+def execution_stopped(project, session):
+    assignments = frappe.get_all('Execution Assignment', filters=dict(project=project, session=session),
+                                 fields=['status', 'lease_expires_at'])
+    return all(a.status == 'retired' or (a.lease_expires_at and
+               get_datetime(a.lease_expires_at).replace(tzinfo=timezone.utc).timestamp() + 5 <= time.time()) for a in assignments)
+
+
+def mark_ended(project, room, row):
+    frappe.db.set_value('Session', row.name, 'status', 'ended')
+    row.status = 'ended'
+    from .webhooks import emit
+    emit(project, room, 'room_ended', dict(session=row.name, incarnation=row.incarnation))
+
+
+def reconnect_grace_elapsed(project, session):
+    # Protect in-flight admissions and callers attempting to renew after a
+    # disconnect. Wait through the most recent issued authority plus 60 seconds.
+    grants = frappe.get_all('Grant', filters=dict(project=project, session=session),
+                            pluck='expires_at', order_by='expires_at desc', limit_page_length=1)
+    last_authority = grants[0] if grants else frappe.db.get_value('Session', session, 'creation')
+    return get_datetime(last_authority).replace(tzinfo=timezone.utc).timestamp() + 60 <= time.time()
 
 
 def require_active(project, room, session, *, e2ee_error='e2ee_unsupported'):
@@ -123,8 +139,19 @@ def create(project, room, selected=None, *, title=''):
     return dict(project=project, room=room, session=sid, incarnation=incarnation, status='active')
 
 def get(project, b):
-    room_lock(project, b.get('room'))
-    return current(project, b['room'])
+    room = b.get('room')
+    retire_idle = b.get('retire_idle', False)
+    if type(retire_idle) is not bool:
+        raise ControlError('invalid_request')
+    room_lock(project, room)
+    row = _current(project, room)
+    if (row and row.status == 'active' and retire_idle
+            and reconnect_grace_elapsed(project, row.name)
+            and execution_stopped(project, row.name)):
+        from .lobby import finish_waiters
+        finish_waiters(project, room, session=row.name)
+        mark_ended(project, room, row)
+    return row and dict(project=project, room=room, session=row.name, incarnation=row.incarnation, status=row.status)
 
 
 def end(project, b):
