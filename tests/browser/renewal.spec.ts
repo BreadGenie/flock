@@ -22,7 +22,10 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  await observeReceiveEpochs(context);
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const room='renewal-'+Date.now();
- const holdInitial=process.env.RENEWAL_HOLD_INITIAL_VIDEO!=='0';let heldId:number|undefined,releaseHeld:(()=>void)|undefined,readyHeld!:()=>void;const heldReady=new Promise<void>(r=>readyHeld=r);
+ // The TCP case isolates relay rollover once both media directions are live.
+ // Keep the held-publication startup scenario in the existing UDP case.
+ const startupDefault=relay&&protocol==='tcp'?'0':'1';
+ const holdInitial=(process.env.RENEWAL_HOLD_INITIAL_VIDEO??startupDefault)!=='0';let heldId:number|undefined,releaseHeld:(()=>void)|undefined,readyHeld!:()=>void;const heldReady=new Promise<void>(r=>readyHeld=r);
  const pages=[await context.newPage(),await context.newPage()];
  let phase='setup';const traces:any[][]=[[],[]];const methods=[new Map<number,string>(),new Map<number,string>()];
  const record=(i:number,value:any)=>{traces[i].push(value);if(traces[i].length>160)traces[i].shift();};
@@ -48,7 +51,7 @@ for(const protocol of protocols)test(`${relay?`forced relay (${protocol})`:direc
  // UI clicks start asynchronous capture; they do not establish the call. Keep
  // this renewal proof's precondition explicit. The legacy opt-in reproduces
  // the separate pending-capture lifecycle defect recorded in issue 30.
- const unsettled=process.env.RENEWAL_UNSETTLED_STARTUP!=='0';
+ const unsettled=(process.env.RENEWAL_UNSETTLED_STARTUP??startupDefault)!=='0';
  if(!unsettled){
   releaseHeld?.();
   for(const p of pages)await p.evaluate(async()=>{await Promise.all([(window as any).jetbridge.publishMic(),(window as any).jetbridge.publishCamera()]);});
