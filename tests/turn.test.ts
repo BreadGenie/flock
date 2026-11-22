@@ -41,11 +41,11 @@ test('TURN REST credentials bind verified grant expiry and identity', () => {
     heartbeat('one',bootMs()-1100);
     assert.throws(()=>turn.credentials(grant),{code:'turn_unavailable'});
     heartbeat('two');
-    assert.equal(turn.available(),false,'a gateway that lost relay authority must restart');
-    const restarted = turnAuthority();
-    assert.equal(restarted.available(),true);
+    assert.equal(turn.available(),true,'the same gateway can use a newly supervised relay');
+    assert.equal(turn.credentials(grant).length,1);
     heartbeat('two',bootMs(),false);
-    assert.equal(restarted.available(),false,'a replaced process invalidates even a fresh heartbeat');
+    assert.equal(turn.available(),false,'a replaced process invalidates even a fresh heartbeat');
+    assert.throws(()=>turn.credentials(grant),{code:'turn_unavailable'});
   } finally {
     for(const [key,value] of [['TURN_SECRET_FILE',previous.secret],['TURN_URLS',previous.urls],['TURN_HEALTH_FILE',previous.health]]) {
       if(value===undefined) delete process.env[key!]; else process.env[key!]=value;

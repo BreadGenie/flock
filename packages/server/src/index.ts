@@ -442,9 +442,10 @@ export async function start(
     res.setHeader("Content-Type", "application/json");
     try {
       if (req.url === "/health") {
-        const turnAvailable=turn.available();
-        if(!pool.authorityAvailable||!turnAvailable)res.statusCode=503;
-        res.end(JSON.stringify({ status: pool.authorityAvailable&&turnAvailable?"ok":"authority_unavailable", turnAvailable, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        const turnHealth=turn.health();
+        const turnAvailable=turnHealth.status!=="unavailable";
+        if(!pool.authorityAvailable)res.statusCode=503;
+        res.end(JSON.stringify({ status: pool.authorityAvailable?"ok":"authority_unavailable", turnAvailable, turn:turnHealth, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
 

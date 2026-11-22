@@ -42,14 +42,13 @@ try{
   await new Promise(r=>setTimeout(r,100));
  }
  if(!ready)throw Error('Pilot control unavailable');
- const turn=spawn('python3',[resolve('scripts/turn-session-supervisor.py'),'own',String(cliPort),cliPassword,process.env.TURN_HEALTH_FILE,resolve('.dev/turn/bin/turnserver'),base+'/turn.conf'],{stdio:'inherit'});
- children.push(turn);
- for(let i=0;i<40&&!existsSync(process.env.TURN_HEALTH_FILE)&&turn.exitCode===null;i++)await new Promise(r=>setTimeout(r,100));
- if(turn.exitCode!==null||!existsSync(process.env.TURN_HEALTH_FILE))throw Error('Pilot TURN unavailable');
  app=await start({port:18083,rtcPort:50576,workerCount:1});
  const env={...process.env,PYTHONPATH:[base+'/source',root+'/.dev/suite-adapter/python-deps',root+'/.dev/control-bench/apps/frappe',base+'/bench'].join(':')};
  const suite=spawn(gunicorn,['--bind','127.0.0.1:18082','--chdir',base+'/bench/sites','pilot_wsgi:application'],{cwd:base+'/bench',env,stdio:'inherit'});
  children.push(suite);
  for(const child of children)child.on('exit',()=>{if(!closing)void close().then(()=>process.exit(1));});
+ const turn=spawn('python3',[resolve('scripts/turn-session-supervisor.py'),'run',String(cliPort),cliPassword,process.env.TURN_HEALTH_FILE,resolve('.dev/turn/bin/turnserver'),base+'/turn.conf'],{stdio:'inherit'});
+ children.push(turn);
+ turn.on('error',error=>console.error('Pilot TURN launcher failed:',error.name));
  console.log('LOCAL_SUITE_PILOT_READY',JSON.parse(readFileSync(base+'/state.json','utf8')).url);
 }catch(error){await close();throw error;}
