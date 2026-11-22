@@ -16,8 +16,8 @@ export function udpGrantPolicy(receive:number,send:number){
  return {policy,minimumReceive:receive,minimumSend:send};
 }
 
-/** Linux reports doubled SO_*BUF accounting. Select the owned socket when
- * observing an endpoint listener, so an unrelated socket cannot qualify it. */
+/** Linux reports doubled SO_*BUF accounting. Verify ownership when qualifying a
+ * startup grant. Recurring observations use the bound port without a process scan. */
 export async function udpObservation(port:number,requestedReceive:number,requestedSend:number,pid?:number){
  let receive:number|null=null,send:number|null=null,drops:number|null=null;
  try{

@@ -161,7 +161,7 @@ export class ExecutionPool{
  activeShards(){return [...this.inventory];}
  async udp(index=0){
   const slot=this.slots[index];
-  return {...await udpObservation(slot.port,this.options.receive,this.options.send,slot.worker.pid),startup:slot.udpStartup};
+  return {...await udpObservation(slot.port,this.options.receive,this.options.send),startup:slot.udpStartup};
  }
  async snapshot(){return Promise.all(this.slots.map(async(s,index)=>{
   const udp=await this.udp(index);
