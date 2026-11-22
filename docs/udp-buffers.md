@@ -7,12 +7,21 @@ The shared WebRtcServer requests 8 MiB receive and send buffers by default.
 Deployment owners provision `net.core.rmem_max` and `net.core.wmem_max` at least
 8388608, preserving any higher existing value. This repository never changes
 sysctls. Recreate the listener during a planned drain/restart after provisioning;
-changing a ceiling does not resize an existing socket. Verify `/health.udp` and
-authorized `mediaEvidence.udp`: requested bytes, granted `receive`/`send`, socket
-`drops`, and observation time. Missing `ss`/unsupported OS reports null rather
-than fabricating a grant. Linux reports doubled SO_RCVBUF/SO_SNDBUF accounting;
-a reported 8 MiB can mean the requested 8 MiB was clamped to a 4 MiB ceiling
-and then doubled. Compare the host ceilings as well as the reported buffer.
+changing a ceiling does not resize an existing socket. The gateway checks every WebRtcServer UDP socket at startup and when replacing a
+Worker. It identifies the socket by port and Worker PID. Linux doubles the
+socket's buffer accounting, so the gateway divides each reported grant by two
+before comparing it with the request. For example, a reported 8 MiB from an
+8 MiB request means the effective grant is 4 MiB.
+
+- `RTC_UDP_BUFFER_POLICY=warn` logs a short or unavailable grant and continues
+  startup. `require` refuses startup and closes any listeners already allocated.
+- `/health.workers[].udp` reports requested sizes, Linux-reported
+  `receive` and `send`, request-comparable `effectiveReceive` and
+  `effectiveSend`, and the observed `grant` status. It also reports socket
+  `drops`, the observation time and the startup check under `startup`.
+  `/health.udp` represents the first Worker. Authorized
+  `mediaEvidence` includes the same observations. Missing observations remain
+  null.
 
 `node scripts/udp-buffer-burst.mjs` compares two isolated owned gateways on
 HTTP 7898 / UDP 50105. Each receives 10000 datagrams of 1200 bytes while its own

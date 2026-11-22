@@ -1,71 +1,57 @@
-# 0027 — Pin a tested mediasoup fork release
+# 0027 — Use stock mediasoup with no fork
 
-Jetbridge pins stock upstream mediasoup 3.31.0 Node bindings and the Linux
-x64 worker from the private `BreadGenie/mediasoup` repository. The only
-Worker patch is 0002, the bounded UDP send queue. [Decision
-0029](0029-gateway-media-authority.md) describes the gateway and supervisor
-that replace the deadline and feedback patches.
+Jetbridge pins the unmodified upstream mediasoup 3.31.0 Node bindings and
+Worker. The gateway and independent supervisor enforce deadlines and close
+expired media resources under [decision 0029](0029-gateway-media-authority.md).
 
-## Continuity qualification
+| Patch | Reason for dropping it |
+| --- | --- |
+| 0001 native resource deadlines | Gateway and supervisor enforcement under decision 0029. |
+| 0002 bounded UDP send queue | Hard per-Worker admission cap under decision 0010. The owner chose 200 receivers as the production default. |
+| 0004 feedback authorization | Decision 0029 accepts bounded outstanding stock PLI/FIR feedback after close. |
+| 0005 faster audio observation | The gateway and tests use the upstream 250 ms minimum. |
+| 0006 early enhancement-layer inactivity | The 150 ms timeout generated frequent PLIs and presentation gaps at low frame rates. Release .4 restored the upstream 1,500 ms interval. |
+| 0008 early fallback keyframe retry | Release .4 restored the upstream retry when it removed the shortened inactivity path. |
 
-Release `3.31.0-jetbridge.5` keeps the UDP queue cap and uses the stock
-3.31.0 channel schema. The same gateway and browser fixtures reproduced
-the Chromium brief-pause regression on stock 3.32.2 in five of five
-trials. Stock 3.31.0 passed all five and held the original Consumer through
-frame recovery. The Worker pin restores the 3.31.0 media path with the
-gateway and supervisor providing authority under decision 0029.
-[Matched continuity evidence](../no-native-authority-evidence.md#stock-worker-version-comparison)
+[Earlier patch inventory](../mediasoup-fork-evidence.md) ·
+[Low-fps timing evidence](../low-fps-layers-evidence.md)
 
-## Installation
+The four-core load host queued about 34 MB at 125 viewers without egress
+budgets. Trials using 256 Consumers and estimated 128–192 Mbit/s budgets
+showed no queueing in the measured profiles. This is machine-specific context
+for dropping 0002. The owner selected the 200-receiver default independently.
+Jetbridge accepts the risk that a cap set too high for the hardware and media
+mix can bring back unbounded UDP send queueing. The cap bounds Participant
+Connections and concurrent reservations, with multiple media Consumers possible
+per connection. The separate WebRtcServer startup check records the socket
+buffers granted by the kernel and warns or refuses according to policy.
+[Placement policy](0010-same-host-execution-shards.md) ·
+[UDP buffers](../udp-buffers.md) ·
+[Qualification](../no-fork-evidence.md)
 
-Yarn locks the upstream npm package. The installer skips the package's
-Worker download and replaces only the worker binary with the matching
-release asset. The installer and gateway verify the bindings against the release pin's
-digest of `package.json` and the complete `node/lib` tree from the locked
-tarball. Verify Yarn's integrity value before unpacking a new tarball and
-derive the digest from its package directory:
+Stock 3.31.0 preserved the original Consumer through Chromium brief sender pause
+recovery in five of five earlier trials. Stock 3.32.2 failed all five on the
+same gateway and fixture. [Matched continuity evidence](../no-native-authority-evidence.md#stock-worker-version-comparison)
+
+## Installation and updates
+
+Yarn locks the upstream npm package. The installer skips npm's Worker download
+and fetches the official Linux x64 kernel-6 Worker archive from the upstream
+release. The pin selects the same asset on kernel 6 and kernel 7 so the gateway
+and deployments all verify the previously qualified binary SHA-256
+`a1010026e5ea8a46d00a08fa4c853a6b222c177a1adbd14d14a65604a5474a82`.
+The gateway uses the public `createWorker` factory and verifies the binary
+before startup and replacement.
+
+To update, verify the new Yarn integrity value and derive the bindings digest
+from the unpacked upstream package directory:
 
 ```bash
 { find ./node/lib -type f -print0; printf './package.json\0'; } |
   LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 ```
 
-The release pin also records the Worker SHA-256 and fork commit.
-The gateway uses the public `createWorker` factory with the verified binary
-path, including on Worker replacement. A development source build uses an
-explicit startup setting and records the build hash and checked-out commit.
-
-## Release and update policy
-
-1. Fetch upstream tags and start `jetbridge/<upstream-version>` at the selected
-   tag. Replay the bounded UDP queue patch and release workflow. Keep the
-   upstream channel schema and Node bindings.
-2. Run the upstream C++ and Node suites against the unmodified release and
-   the fork. Tag the fork `<upstream-version>-jetbridge.<revision>`.
-3. The Ubuntu 24.04 x64 release workflow runs both suites and publishes the
-   tested Worker binary and SHA-256 file to the private repository.
-4. Verify the downloaded digest, update the Jetbridge Worker pin and npm
-   lockfile, and qualify the pair before an owned service rollout.
-
-## Historical release
-
-Release `3.31.0-jetbridge.4` retains native deadlines (0001), the bounded UDP
-send queue (0002) and feedback-request authorization (0004). It removes the
-150 ms enhancement-layer inactivity interval (0006) and the early fallback
-keyframe retry (0008), restoring upstream's 1,500 ms interval and ordinary
-retry behavior. The early retry was introduced for the shortened inactivity
-path. The restored timeout and ordinary retry are qualified by the fallback
-tests, including loss of the initial request. A 120-second Chromium steady
-camera run at 5 fps on the 150 ms build produced 985 PLIs and 276 presentation
-gaps over 300 ms. Five subsequent paired 60-second samples emitted 2,427
-PLIs on `.3` and zero on `.4`. Deliberate unpublish already sends
-`producerClosed`, which lets the viewer cover the tile. The existing-Consumer
-fallback test allows up to 2,000 ms for an unsignalled layer stop.
-[Low-fps timing evidence](../low-fps-layers-evidence.md)
-[Paired release measurements](../no-fork-artifacts/low-fps-pairs.txt)
-
-The UDP send-queue limit remains a candidate for a configurable upstream
-option. Upstream covers the reference and fallback clocks.
-
-The fork retains mediasoup's ISC license and notices. Jetbridge continues
-under AGPL-3.0-or-later.
+Record the official archive name and the extracted Worker's SHA-256 in the pin.
+Run the local gate and qualify the Worker and bindings together before an owned
+service rollout. Mediasoup retains its ISC license and notices. Jetbridge
+continues under AGPL-3.0-or-later.

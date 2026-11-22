@@ -14,7 +14,7 @@ import {AudioSelection} from "./selection.js";
 import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
-import {udpBuffer,udpObservation} from "./udp.js";
+import {udpBuffer} from "./udp.js";
 import { createReadStream, existsSync } from "node:fs";
 import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
@@ -86,7 +86,6 @@ export async function start(
   const testBlackholes=new Map<string,true|string>();
   const recvBufferSize=udpBuffer("RTC_RECV_BUFFER_SIZE"),sendBufferSize=udpBuffer("RTC_SEND_BUFFER_SIZE");
   const rtcPort=options.rtcPort??Number(process.env.RTC_PORT??50000);
-  const udp=()=>udpObservation(rtcPort,recvBufferSize,sendBufferSize);
   verifyNative();
   const generation = randomUUID();
 
@@ -121,7 +120,7 @@ export async function start(
     ownCleanup(connectionReleases);
   };
   let pool:ExecutionPool;
-  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??125),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
+  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT===undefined?undefined:Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT)),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
     console.error('Media authority supervisor unavailable');
     for(const room of [...rooms.values()])for(const peer of [...room.peers])expire(peer,room,'replacement_unavailable');
   },onFailure:async shards=>{
@@ -445,7 +444,7 @@ export async function start(
         const turnHealth=turn.health();
         const turnAvailable=turnHealth.status!=="unavailable";
         if(!pool.authorityAvailable)res.statusCode=503;
-        res.end(JSON.stringify({ status: pool.authorityAvailable?"ok":"authority_unavailable", turnAvailable, turn:turnHealth, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
+        res.end(JSON.stringify({ status: pool.authorityAvailable?"ok":"authority_unavailable", turnAvailable, turn:turnHealth, transcription:transcriptionMetrics, recording:recordingMetrics, metering:meter.health(), protocol: 1, udp:await pool.udp(),workers:await workerObservations(),pipes:[...rooms.values()].reduce((a,r)=>{const p=r.pipes.snapshot();return {pairs:a.pairs+p.pairs,representations:a.representations+p.representations,references:a.references+p.references};},{pairs:0,representations:0,references:0}) }));
         return;
       }
 
@@ -1273,7 +1272,7 @@ export async function start(
                     } catch {return [];} finally {clearTimeout(timer);}
                   };
                   const visible=[...room.peers].filter(p=>p===peer||peer!.grant.actions.includes("subscribe"));
-                  result={observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,...(healthOnly?{}:{udp:await udp(),workers:await workerObservations()}),execution:{worker:peer.shard.index,shard:peer.shard.id,generation:peer.shard.generation},
+                  result={observedAt:Date.now(),connection:peer.grant.connection,expiresAt:peer.grant.exp,...(healthOnly?{}:{udp:await pool.udp(),workers:await workerObservations()}),execution:{worker:peer.shard.index,shard:peer.shard.id,generation:peer.shard.generation},
                     producers:await Promise.all(visible.flatMap(p=>[...p.producers.values()].filter(producer=>p===peer||selected(room!,peer!,producer.id,producer.kind)).map(async producer=>({id:producer.id,connection:p.grant.connection,kind:producer.kind,expected:selected(room!,peer!,producer.id,producer.kind),paused:producer.paused,stats:await counters(producer)}))).slice(0,128)),
                     consumers:await Promise.all([...peer.consumers.values()].slice(0,128).map(async c=>({id:c.id,producerId:c.producerId,paused:c.paused,producerPaused:c.producerPaused,...(healthOnly?{}:{stats:await counters(c)})}))),
                     transports:[...peer.transports.values()].map(t=>({id:t.transport.id,direction:t.direction,ice:t.transport.iceState,dtls:t.transport.dtlsState})),

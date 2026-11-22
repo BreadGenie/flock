@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import * as mediasoup from 'mediasoup';
 import {bootMs,createAuthorityWorker} from './authority/native.js';
 import {AuthoritySupervisor} from './authority/supervisor.js';
-import {udpObservation} from './udp.js';
+import {udpGrantPolicy,udpObservation,verifyUdpGrant} from './udp.js';
 type Store={call<T=any>(method:string,body:unknown):Promise<T>};
 export type ExecutionShard={id:string;generation:string;project:string;session:string;worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;router:mediasoup.types.Router;observer:mediasoup.types.AudioLevelObserver;lease:number;index:number;participants:number};
 export function workerPortPlan(base:number,count:number,production=true){
@@ -16,11 +16,13 @@ export function workerPortPlan(base:number,count:number,production=true){
  return ports;
 }
 const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2},{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':1000}}];
+type PoolOptions={base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void};
+
 /** Owns reservation load, native allocations and durable execution generations.
  * A reservation is released once on failure or participant departure. Router and
  * lease details stay at this internal gateway seam, never in client requests. */
 export class ExecutionPool{
- private slots:{worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;load:number;port:number;dead:boolean;started:string}[]=[];
+ private slots:{worker:mediasoup.types.Worker;rtc:mediasoup.types.WebRtcServer;load:number;port:number;dead:boolean;started:string;udpStartup:Awaited<ReturnType<typeof verifyUdpGrant>>}[]=[];
  private cohort=randomUUID();
  private roomLoads=new Map<string,Map<number,number>>();
  private inventory=new Set<ExecutionShard>();
@@ -30,12 +32,12 @@ export class ExecutionPool{
  private failures=new Set<Promise<void>>();
  private stopped=new Set<string>();
  private shards=new Map<string,Promise<ExecutionShard>>();
- private constructor(private store:Store,private options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void}){}
- static async create(store:Store,options:{base:number;count?:number;roomWorkerParticipantLimit?:number;fixture?:boolean;tcp?:boolean;receive:number;send:number;nativeLeaseMs?:number;onFailure?:(shards:ExecutionShard[])=>Promise<void>;onAuthorityFailure?:()=>void}){
-  const limit=options.roomWorkerParticipantLimit??125;
+ private constructor(private store:Store,private options:PoolOptions & {udpPolicy:ReturnType<typeof udpGrantPolicy>}){}
+ static async create(store:Store,options:PoolOptions){
+  const limit=options.roomWorkerParticipantLimit??200;
   if(!Number.isSafeInteger(limit)||limit<1)throw Error('Room Worker participant limit must be a positive safe integer');
-  options={...options,roomWorkerParticipantLimit:limit};
-  const pool=new ExecutionPool(store,options);
+  const udpPolicy=udpGrantPolicy(options.receive,options.send);
+  const pool=new ExecutionPool(store,{...options,roomWorkerParticipantLimit:limit,udpPolicy});
   const count=options.count??Math.max(1,availableParallelism()-1);
   const ports=workerPortPlan(options.base,count,!options.fixture);
   const health=await store.call<any>('health',{});
@@ -51,7 +53,9 @@ export class ExecutionPool{
   try{
    const started=readFileSync(`/proc/${worker.pid}/stat`,'utf8').split(') ')[1].split(' ')[19];
    const rtc=await worker.createWebRtcServer({listenInfos:[...(this.options.tcp?[{protocol:'tcp' as const,ip:'127.0.0.1',port}]:[]),{protocol:'udp',ip:process.env.RTC_LISTEN_IP??'127.0.0.1',announcedAddress:process.env.RTC_ANNOUNCED_IP??'127.0.0.1',port,recvBufferSize:this.options.receive,sendBufferSize:this.options.send}]});
-   const slot={worker,rtc,port,load:0,dead:false,started};
+   const udpStartup=await verifyUdpGrant(port,worker.pid,this.options.receive,this.options.send,this.options.udpPolicy);
+   if(worker.closed)throw Error('Worker closed before UDP listener qualification');
+   const slot={worker,rtc,port,load:0,dead:false,started,udpStartup};
    worker.on('died',()=>{
     slot.dead=true;
     const flight=this.recover(index,slot).catch(error=>console.error('Worker replacement unavailable',index,String(error)));
@@ -103,17 +107,21 @@ export class ExecutionPool{
  assertAuthority(){if(!this.authorityAvailable)throw new AuthError('replacement_unavailable','Media authority supervisor unavailable');}
  async reserve(project:string,session:string){
   this.assertAuthority();
-  const candidates=this.slots.map((s,index)=>({s,index})).filter(({s})=>!s.dead&&!s.worker.closed);
-  if(!candidates.length)throw new AuthError('replacement_unavailable','No healthy execution Worker');
+  const healthy=this.slots.map((s,index)=>({s,index})).filter(({s})=>!s.dead&&!s.worker.closed);
+  if(!healthy.length)throw new AuthError('replacement_unavailable','No healthy execution Worker');
+  const candidates=healthy.filter(({s})=>s.load<this.options.roomWorkerParticipantLimit!);
+  if(!candidates.length){
+   if(healthy.length<this.slots.length)throw new AuthError('replacement_unavailable','Execution Worker replacement pending');
+   throw new AuthError('room_full','All execution Workers are at participant capacity');
+  }
   const roomKey=JSON.stringify([project,session]);
   let loads=this.roomLoads.get(roomKey);
   if(!loads){loads=new Map();this.roomLoads.set(roomKey,loads);}
   const least=candidates.reduce((best,current)=>current.s.load<best.s.load?current:best);
-  const eligibleHomes=candidates.filter(({s,index})=>(loads!.get(index)??0)>0&&s.load<this.options.roomWorkerParticipantLimit!);
+  const eligibleHomes=candidates.filter(({index})=>(loads!.get(index)??0)>0);
   const home=eligibleHomes.reduce<typeof eligibleHomes[number]|undefined>((best,current)=>!best||(loads!.get(current.index)??0)>(loads!.get(best.index)??0)?current:best,undefined);
   // Include pending reservations and fill an existing eligible home before
-  // opening another Router. Once every home reaches the affinity threshold,
-  // balance additional reservations by total Worker load.
+  // opening another Router. Balance spillover by eligible Worker load.
   const index=home?.index??least.index;
   loads.set(index,(loads.get(index)??0)+1);
   const slot=this.slots[index];slot.load++;
@@ -151,8 +159,12 @@ export class ExecutionPool{
   await this.store.call('retire',{project:shard.project,session:shard.session,generation:shard.generation});
  }
  activeShards(){return [...this.inventory];}
+ async udp(index=0){
+  const slot=this.slots[index];
+  return {...await udpObservation(slot.port,this.options.receive,this.options.send),startup:slot.udpStartup};
+ }
  async snapshot(){return Promise.all(this.slots.map(async(s,index)=>{
-  const udp=await udpObservation(s.port,this.options.receive,this.options.send);
+  const udp=await this.udp(index);
   const base={observedAt:Date.now(),index,pid:s.worker.pid,port:s.port,participants:s.load,available:!s.dead&&!s.worker.closed,udp};
   try{
    const [usage,dumps]=await Promise.all([s.worker.getResourceUsage(),Promise.all([...this.inventory].filter(shard=>shard.worker===s.worker&&!shard.router.closed).map(shard=>shard.router.dump()))]);
