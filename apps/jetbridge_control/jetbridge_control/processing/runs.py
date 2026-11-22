@@ -147,9 +147,7 @@ def start(body):
             raise ControlError('processing_conflict')
         _refresh(existing, now)
         return _view(existing, now)
-    sessions.require_active(project, room, session)
-    if sessions.caption_policy(session)['e2ee_required']:
-        raise ControlError('captions_encrypted')
+    sessions.require_active(project, room, session, e2ee_error='captions_encrypted')
     live = _live(pool)
     for row in live:
         _refresh(row, now)

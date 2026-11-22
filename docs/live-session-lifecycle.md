@@ -4,11 +4,13 @@ Backend-authenticated JSON POST routes on the existing gateway:
 
 | Route | Request | Result |
 | --- | --- | --- |
-| `/v1/sessions/ensure` | `room, operation_id` | `project, room, session, incarnation, status: active` |
+| `/v1/sessions/ensure` | `room, operation_id`, optional `e2ee_required` | `project, room, session, incarnation, status: active` |
 | `/v1/sessions/get` | `room` | selected session and current status, or null if Room has no session |
 | `/v1/sessions/end` | `room, session, operation_id` | selected identity, accepted flag, status and frozen enforcement targets |
 
 `get` returns 404 for an absent Room. Ensure opens a new durable Room if absent. It returns the existing active session, refuses an ending session without stop proof (`session_ending`), or creates the next incarnation after proof. End never permanently closes a Room; existing moderation `end_room` still does. Room bans survive all incarnations.
+
+Media E2EE is deferred. `/v1/sessions/ensure` and `/v1/grants` reject `e2ee_required: true` with HTTP 422 and `e2ee_unsupported` before any allocation or event. Omit the flag or send `false` for ordinary requests. A non-boolean flag returns `invalid_request`. Media admission and renewal reject persisted sessions that require E2EE. [Decision 0031](decisions/0031-e2ee-deferred.md)
 
 Save operation IDs before requests. Same project/id/canonical payload returns the original historical outcome even after end or successor creation; changed payload rejects `operation_conflict`. Query existing authenticated `/v1/operations/:id` for lost replies. A replay is not a new observation: use get to observe current state. Do not treat an old ensure/issue receipt as a fresh authorization callback. Failed transactions roll back operation/outbox and lifecycle together.
 

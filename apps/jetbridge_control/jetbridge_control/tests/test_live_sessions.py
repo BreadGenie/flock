@@ -9,6 +9,50 @@ from jetbridge_control.authority.enforcement import lease, retire, moderate
 from jetbridge_control.authority.operations import ControlError
 
 
+@pytest.mark.parametrize('action', ['admit', 'consume', 'renew', 'activate', 'lease', 'inspect',
+                                    'admit_replay', 'renew_replay'])
+def test_legacy_e2ee_session_refuses_media_authority(storm_room, action):
+    from jetbridge_control.authority.enforcement import activate
+    from jetbridge_control.authority.grants import admit
+
+    project, room = storm_room
+    connect()
+    try:
+        issued = issue(project, dict(room=room, subject='alice'))
+        session = issued['session']
+        owner = dict(project=project, session=session, generation='owner', node_id='n', worker_id='w')
+        lease(owner)
+        proof = dict(token=issued['token'], project=project, room=room, protocol=1)
+        if action in ('activate', 'renew', 'renew_replay'):
+            claims = consume(proof)
+            attachment = dict(project=project, connection=claims['connection'], generation='owner')
+            if action in ('renew', 'renew_replay'):
+                activate(attachment)
+                fresh = issue(project, dict(room=room, subject='alice', ttl=300))
+                proof.update(token=fresh['token'], renew_connection=claims['connection'])
+        if action == 'admit_replay':
+            proof.update(generation='owner', operation_id='replay-admit')
+            admit(proof)
+        if action == 'renew_replay':
+            proof['operation_id'] = 'replay-renew'
+            consume(proof)
+        frappe.db.set_value('Session', session, 'e2ee_required', 1)
+        with pytest.raises(ControlError, match='e2ee_unsupported'):
+            if action in ('admit', 'admit_replay'):
+                admit({**proof, 'generation': 'owner'})
+            elif action == 'activate':
+                activate(attachment)
+            elif action == 'lease':
+                lease(owner)
+            elif action == 'inspect':
+                sessions.inspect_grant(proof)
+            else:
+                consume(proof)
+    finally:
+        frappe.db.rollback()
+        frappe.destroy()
+
+
 def test_concurrent_ensure_and_retained_receipt(storm_room):
     p, r = storm_room
     request = dict(room=r, operation_id='ensure')
