@@ -1,6 +1,7 @@
 """Qualify supervisor and owned coturn on unused loopback ports."""
 import argparse
 from contextlib import contextmanager
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
@@ -44,7 +45,7 @@ def write_private(path, data):
 
 
 @contextmanager
-def server(tmp, fault=None, output=256, mode='own'):
+def server(tmp, fault=None, output=256, mode='own', peer='127.0.0.1'):
     health = tmp/'health'
     health.unlink(missing_ok=True)
     password = tmp/'cli'
@@ -61,6 +62,8 @@ def server(tmp, fault=None, output=256, mode='own'):
         'cli','cli-ip=127.0.0.1',f'cli-port={CLI}',f'cli-password={pw}',
         f'cli-max-output-sessions={output}','max-allocate-lifetime=300',
     ]
+    if peer != '127.0.0.1':
+        lines.append(f'allowed-peer-ip={IPv4Address(peer)}')
     write_private(config, '\n'.join(lines)+'\n')
     for port in (PORT,TLS,CLI):
         assert port_free(port),'qualification port is in use'
@@ -158,7 +161,8 @@ def main():
         if case=='faults':
             faults(tmp,wire)
         else:
-            with server(tmp, mode='run' if case == 'gateway' else 'own') as (owner, health):
+            peer = os.environ.get('RTC_ANNOUNCED_IP','127.0.0.1') if args.browser else '127.0.0.1'
+            with server(tmp, mode='run' if case == 'gateway' else 'own', peer=peer) as (owner, health):
                 if case=='wire':
                     wire['wire']()
                 elif case=='load':
