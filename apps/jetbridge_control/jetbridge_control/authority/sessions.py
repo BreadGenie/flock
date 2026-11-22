@@ -31,10 +31,15 @@ def room_lock(project, room, create=False):
 
 
 def current(project, room):
+    row = _current(project, room)
+    return row and dict(project=project, room=room, session=row.name, incarnation=row.incarnation, status=row.status)
+
+
+def _current(project, room):
     """Caller holds Room lock. Adopt legacy incarnation 1 in place, never clone it."""
     rid = digest([project, room])
     rows = frappe.get_all('Session', filters=dict(project=project, room=rid),
-                          fields=['name', 'incarnation', 'status'], order_by='incarnation desc', limit_page_length=0)
+                          fields=['name', 'incarnation', 'status', 'e2ee_required'], order_by='incarnation desc', limit_page_length=0)
     if not rows:
         return None
     row = rows[0]
@@ -51,16 +56,15 @@ def current(project, room):
             row.status = 'ended'
             from .webhooks import emit
             emit(project,room,'room_ended',dict(session=row.name,incarnation=row.incarnation))
-    return dict(project=project, room=room, session=row.name, incarnation=row.incarnation, status=row.status)
+    return row
 
 
 def require_active(project, room, session, *, e2ee_error='e2ee_unsupported'):
-    selected = current(project, room)
-    if not selected or selected['session'] != session or selected['status'] != 'active':
+    selected = _current(project, room)
+    if not selected or selected.name != session or selected.status != 'active':
         raise ControlError('session_ended')
-    if frappe.db.get_value('Session', session, 'e2ee_required'):
+    if selected.e2ee_required:
         raise ControlError(e2ee_error)
-    return selected
 
 
 def ensure(project, b):

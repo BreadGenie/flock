@@ -35,10 +35,11 @@ def lock(project):
 def lock_session(session):
     """Per-session serialization for the lease/retirement path (decision 0007).
     Different rooms use different sessions, so unrelated rooms proceed
-    concurrently; the same session still serializes takeover correctly."""
+    concurrently; the same session still serializes takeover correctly.
+    Returns the locked row's E2EE policy."""
     started = perf_counter()
     try:
-        rows = frappe.db.sql('select name from `tabSession` where name=%s for update', session)
+        rows = frappe.db.sql('select e2ee_required from `tabSession` where name=%s for update', session)
     finally:
         frappe.local.room_lock_ms = getattr(frappe.local, 'room_lock_ms', 0.0) + (perf_counter() - started) * 1000
     if not rows:

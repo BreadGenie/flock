@@ -97,7 +97,7 @@ def consume(b):
     if not gid:
         raise ControlError('invalid_grant')
     sessions.room_lock(b.get('project'), b.get('room'))
-    lock_session(frappe.db.get_value('Grant', gid, 'session'))
+    encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
     # The Grant row lock — not the project row — serializes same-grant
     # consumption. Different rooms proceed concurrently.
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
@@ -108,7 +108,7 @@ def consume(b):
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
     # Check persisted policy before execute_fast can replay a receipt.
-    if frappe.db.get_value('Session', grant.session, 'e2ee_required'):
+    if encrypted:
         raise ControlError('e2ee_unsupported')
     def apply():
         endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
@@ -158,7 +158,7 @@ def admit(b):
     if not gid:
         raise ControlError('invalid_grant')
     sessions.room_lock(b.get('project'), b.get('room'))
-    lock_session(frappe.db.get_value('Grant', gid, 'session'))
+    encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
     # The Grant row lock — not the project row — serializes same-grant
     # admission. Different rooms proceed concurrently.
     rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
@@ -169,7 +169,7 @@ def admit(b):
     if b.get('protocol') != 1:
         raise ControlError('unsupported_protocol')
     # Check persisted policy before execute_fast can replay a receipt.
-    if frappe.db.get_value('Session', grant.session, 'e2ee_required'):
+    if encrypted:
         raise ControlError('e2ee_unsupported')
     def fence():
         # The Room lock was acquired before Session/Grant and remains held
