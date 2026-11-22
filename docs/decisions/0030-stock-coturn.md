@@ -40,6 +40,25 @@ The stack check continues to report the degraded relay.
 
 For a session visible in complete CLI listings with stable UTC and a scheduled owner, relay shutdown dispatch is due at most 2,550 ms after the REST timestamp if scan stalls prevent timely cancellation. A pre-expiry listing can complete up to 200 ms after expiry. The first successful post-expiry scan can then take up to another 1,000 ms. A still-present cancellation can allow up to 150 ms before a later listing must fault and up to 200 ms for a scan to publish its final heartbeat. The owner then allows up to 1,000 ms after that heartbeat. Child exit or a failed CLI exchange can bring this cutoff forward. Signal delivery, time the owner is descheduled, and queued packets can add to observed wire time. Without a functioning scanner and owner, stock coturn offers a 300-second lifetime from the last successful allocation or refresh and no finite cutoff for a session that continuously refreshes with a cached key.
 
+## Relay restarts under host overload
+
+2026-11-22 decision. The scan deadline stays as it is. When an overloaded host
+stops the scanner or owner meeting it, the relay fails closed and restarts,
+dropping the relayed calls on it. Direct calls, joins and renewals continue as
+described above. Two operating rules follow:
+
+- Size relay hosts so the scanner and owner keep getting CPU and memory. Don't
+  run production relays on a host that other work can overload. Don't lengthen
+  the deadline to suit an undersized host.
+- Alert on every unplanned relay restart and on an unavailable relay. Read the
+  `/health` body, because HTTP stays 200 during a relay outage. A changed
+  `turn.generation` is a restart, including one that finished between two
+  polls. `turn.status: "unavailable"` is a current outage. The launcher also
+  logs `recovery scheduled` with the reason for each failed generation.
+
+Jetbridge ships these signals and no alert delivery. The deployment's
+monitoring owns delivery, as a [release gate](../handoff-gates.md).
+
 ## SFU egress usage
 
 Each established SFU transport contributes one cumulative `bytesSent` series across direct and relayed paths. SFU sends to a TURN allocation contribute once. RTP, retransmits and transport control included by the SFU contribute to this synthetic observation. TURN wrapping, coturn's outbound bytes and independent relay traffic are outside it. The meter baselines on established connectivity and waives unobserved reconnect, rollover and close tails.
