@@ -42,6 +42,7 @@ try {
     return turn;
   };
   const context = await browser.newContext();
+  await context.addInitScript("globalThis.__name = value => value");
   await context.route(base+'/', route => route.fulfill({contentType:'text/html', body:'<!doctype html><title>Relay outage test</title>'}));
   await context.route(base+'/sdk.js', route => route.fulfill({contentType:'text/javascript', body:bundle.outputFiles[0].text}));
 
@@ -54,8 +55,8 @@ try {
         body:JSON.stringify({room,subject,ttl:renew?240:120,actions:['publish_audio','publish_video','publish_screen','subscribe']}),
       });
       assert.equal(result.status,200);
-      const {token} = await result.json();
-      return {token,project,room};
+      const {token,session,incarnation} = await result.json();
+      return {token,project,room,session,incarnation};
     });
     const requests: string[] = [];
     const authority: {method:string; unavailable:boolean; servers:number}[] = [];
