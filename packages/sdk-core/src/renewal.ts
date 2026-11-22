@@ -27,7 +27,7 @@ type RenewalAdapters = {
   expand(reply: MediaRenewalReply): Promise<void>;
   restoreSubscriptions(reply: MediaRenewalReply): Promise<void>;
   schedule(expires: number): void;
-  close(): void;
+  close(error?: unknown): void;
   reportError(error: Error): void;
 };
 
@@ -86,7 +86,7 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
     if (!subscribed && reply.actions.includes('subscribe')) await adapters.restoreSubscriptions(reply);
     if (isCurrent()) adapters.schedule(reply.expires_at);
   } catch (error) {
-    if (isCurrent()) adapters.close();
+    if (isCurrent()) adapters.close(error);
     throw error;
   }
 }

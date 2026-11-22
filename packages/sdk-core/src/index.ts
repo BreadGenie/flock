@@ -977,7 +977,10 @@ export class Call {
     const remaining = expires * 1000 - Date.now();
     this.renewalTimer = setTimeout(() => {
       void this.renew().catch(error => {
-        if(this.state !== 'closed'){this.onRecoveryChange?.("authority_required"); this.reportError(error);}
+        if (this.state !== 'closed' && !this.isRelayRefreshFailure(error)) {
+          this.onRecoveryChange?.("authority_required");
+          this.reportError(error);
+        }
       });
     }, Math.max(1, remaining - Math.min(30000, remaining / 2) - Math.random()*Math.min(15000,remaining/4)));
   }
@@ -1031,7 +1034,12 @@ export class Call {
         await this.subscriptions;
       },
       schedule:expires=>this.scheduleRenewal(expires),
-      close:()=>{this.socket?.close();this.dispose();},
+      close:error=>{
+        const socket=this.socket;
+        socket?.close();
+        // Leave a foreground relay nomination failure to socket-close recovery.
+        if(!socket || !this.isRelayRefreshFailure(error))this.dispose();
+      },
       reportError:error=>this.reportError(error),
     });
   }
@@ -1059,6 +1067,9 @@ export class Call {
     }
     this.emitLocalTracks();
     return subscribed;
+  }
+  private isRelayRefreshFailure(error: unknown) {
+    return error instanceof JetbridgeError && error.code === "ice_refresh_failed";
   }
   private async createMediaDevice():Promise<Device>{
     const {Device}=await import('mediasoup-client');
