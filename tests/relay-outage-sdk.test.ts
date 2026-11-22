@@ -13,12 +13,12 @@ test('a relay-only join fails before setting up media during a relay outage', as
   server.on('connection', ws => ws.on('message', raw => {
     const {id, method} = JSON.parse(String(raw));
     requests.push(method);
-    ws.send(JSON.stringify({id, result:{relayUnavailable:true, iceServers:[], actions:['subscribe']}}));
+    ws.send(JSON.stringify({id, result:{relayUnavailable:true, iceServers:[], actions:['subscribe'], session:'session', incarnation:1}}));
   }));
   const call = new Call({iceTransportPolicy:'relay'});
   try {
     await call.connect(`ws://127.0.0.1:${address.port}`);
-    await assert.rejects(call.join({token:'fixture', project:'alpha', room:'room'}), {code:'turn_unavailable'});
+    await assert.rejects(call.join({token:'fixture', project:'alpha', room:'room', session:'session', incarnation:1}), {code:'turn_unavailable'});
     assert.deepEqual(requests, ['join']);
   } finally {
     await call.leave();

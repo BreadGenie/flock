@@ -9,14 +9,17 @@ import {start} from '../../packages/server/src/index.js';
 
 const controlData=process.env.TURN_TEST_CONTROL_DATA ?? '.dev/data';
 const {secret,project='alpha'}=JSON.parse(readFileSync(resolve(controlData,'backend-alpha.json'),'utf8'));
-const state=JSON.parse(readFileSync(process.env.TURN_HEALTH_FILE,'utf8'));
-copyFileSync(resolve(controlData,'fleet-secret'),process.env.JETBRIDGE_DATA_DIR+'/fleet-secret');
+const healthFile=process.env.TURN_HEALTH_FILE;
+const dataDir=process.env.JETBRIDGE_DATA_DIR;
+assert.ok(healthFile && dataDir);
+const state=JSON.parse(readFileSync(healthFile,'utf8'));
+copyFileSync(resolve(controlData,'fleet-secret'),resolve(dataDir,'fleet-secret'));
 const app=await start({port:0,rtcPort:50195,workerCount:1});
 const address=app.server.address();
 assert.ok(address && typeof address === 'object');
 const base='http://127.0.0.1:'+address.port;
 const sockets: WebSocket[]=[];
- const seconds=Number(process.argv[2]);
+const seconds=Number(process.argv[2]);
 try{
  const room='turn-fault-'+randomUUID();
  const mint=async (subject:string)=>{
