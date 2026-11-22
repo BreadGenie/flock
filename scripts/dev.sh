@@ -44,7 +44,7 @@ running() {
   [[ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" == "$expected_cwd" ]] || return 1
   cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline")
   case "$name:$cmdline" in
-    'server:node packages/server/dist/index.js '|'demo:node backend.mjs '|"turn:$ROOT/.dev/turn/bin/turnserver -c $ROOT/.dev/turnserver.conf "|turn:python3\ "$ROOT/scripts/turn-session-supervisor.py own "*" $ROOT/.dev/turnserver.conf "|tunnel:*cloudflared*"--url http://127.0.0.1:$DEMO_PORT"*) return 0 ;;
+    'server:node packages/server/dist/index.js '|'demo:node backend.mjs '|"turn:$ROOT/.dev/turn/bin/turnserver -c $ROOT/.dev/turnserver.conf "|turn:python3\ "$ROOT/scripts/turn-session-supervisor.py own "*" $ROOT/.dev/turnserver.conf "|turn:python3\ "$ROOT/scripts/turn-session-supervisor.py run "*" $ROOT/.dev/turnserver.conf "|tunnel:*cloudflared*"--url http://127.0.0.1:$DEMO_PORT"*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -81,13 +81,7 @@ case "${1:-status}" in
       export TURN_URLS="${TURN_URLS:-turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=udp,turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=tcp,turns:${PUBLIC_IP:-127.0.0.1}:$TURN_TLS_PORT?transport=tcp}"
       node scripts/configure-turn.mjs
       rm -f "$TURN_HEALTH_FILE"
-      setsid nohup python3 "$ROOT/scripts/turn-session-supervisor.py" own "$TURN_CLI_PORT" "$JETBRIDGE_DATA_DIR/turn-cli-password" "$TURN_HEALTH_FILE" "$TURN_INSTALL_PREFIX/bin/turnserver" "$ROOT/.dev/turnserver.conf" >.dev/turn.log 2>&1 < /dev/null & echo $! >.dev/turn.pid
-      for i in {1..40}; do
-        [[ ! -s "$TURN_HEALTH_FILE" ]] || break
-        running turn || break
-        sleep .1
-      done
-      [[ -s "$TURN_HEALTH_FILE" ]] && running turn || { echo 'TURN failed: see .dev/turn.log'; stop; exit 1; }
+      setsid nohup python3 "$ROOT/scripts/turn-session-supervisor.py" run "$TURN_CLI_PORT" "$JETBRIDGE_DATA_DIR/turn-cli-password" "$TURN_HEALTH_FILE" "$TURN_INSTALL_PREFIX/bin/turnserver" "$ROOT/.dev/turnserver.conf" >.dev/turn.log 2>&1 < /dev/null & echo $! >.dev/turn.pid
     elif [[ "$JETBRIDGE_PROFILE" == public ]]; then
       echo 'Run scripts/build-coturn.sh first'; exit 1
     fi

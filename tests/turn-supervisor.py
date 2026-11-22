@@ -52,26 +52,61 @@ def serve(config):
 
 
 class ProcessOwner(unittest.TestCase):
+    def test_catch_up_scans_can_complete_in_the_same_millisecond(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            password = directory / 'password'
+            password.touch(mode=0o600)
+            password.write_bytes(PASSWORD)
+            health = directory / 'health'
+            wrapper = directory / 'owner.py'
+            wrapper.write_text(f"""
+import os, runpy, signal, sys, time
+
+if sys.argv[1] == 'scan':
+    owner = os.getppid()
+    os.kill(owner, signal.SIGSTOP)
+    sent = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1_000_000
+    os.write(1, f'{{sent}}\\n{{sent}}\\n'.encode())
+    print(f'queued heartbeats: {{sent}}, {{sent}}', file=sys.stderr, flush=True)
+    os.kill(owner, signal.SIGCONT)
+    time.sleep(5)
+else:
+    main = runpy.run_path({str(OWNER)!r})['main']
+    main.__globals__['__file__'] = __file__
+    sys.exit(main())
+""")
+            command = [sys.executable, str(wrapper), 'own', '0', str(password),
+                       str(health), '/bin/sleep', '5']
+            # The owner passes -c CONFIG to its executable. This fake relay
+            # keeps its PID alive while the deterministic scanner writes.
+            relay = directory / 'relay'
+            relay.write_text('#!/bin/sh\nexec sleep 5\n')
+            relay.chmod(0o700)
+            command[-2] = str(relay)
+            with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as owner:
+                try:
+                    self.wait_for(lambda: health.exists() or owner.poll() is not None)
+                    if owner.poll() is not None:
+                        self.fail(owner.stderr.read())
+                    state = json.loads(health.read_text())
+                    print(f'accepted scans={state["scans"]} heartbeat={state["heartbeat"]} '
+                          f'deadline={state["deadline"]}', flush=True)
+                    self.assertEqual(state['scans'], 2)
+                    self.assertEqual(state['deadline'], state['heartbeat'] + 1000)
+                finally:
+                    if owner.poll() is None:
+                        owner.kill()
+                        owner.wait()
+
     def test_supervisor_faults_stop_relay_and_invalidate_readiness(self):
         for fault in ('owner-delay', 'scanner-delay', 'queued-stall', 'killed', 'paused', 'bad-login',
                       'slow', 'truncated', 'relay-killed', 'owner-killed'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
-                with socket.socket() as reserved:
-                    reserved.bind(('127.0.0.1', 0))
-                    port = reserved.getsockname()[1]
-                config = directory / 'config'
-                config.write_text(str(port))
-                password = directory / 'password'
-                password.touch(mode=0o600)
-                password.write_bytes(PASSWORD)
-                health = directory / 'health'
+                command, health = self.relay_fixture(directory, 'own')
                 if fault == 'bad-login':
                     (directory / fault).touch()
-                executable = directory / 'fake-relay'
-                executable.write_text(f'#!{sys.executable}\nimport runpy\nrunpy.run_path({str(Path(__file__).resolve())!r}, run_name="fixture")["serve"](__import__("sys").argv[2])\n')
-                executable.chmod(0o700)
-                command = [sys.executable, str(OWNER), 'own', str(port), str(password), str(health), str(executable), str(config)]
                 owner = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 try:
                     if fault != 'bad-login':
@@ -142,7 +177,7 @@ class ProcessOwner(unittest.TestCase):
                                 return json.loads(health.read_text())['generation'] != state['generation']
                             except FileNotFoundError:
                                 return False
-                        self.wait_for(recovered)
+                        self.wait_for(recovered, timeout=6)
                         owner.terminate()
                         self.assertEqual(owner.wait(timeout=2), 0)
                         self.assertFalse(health.exists())
@@ -151,6 +186,59 @@ class ProcessOwner(unittest.TestCase):
                         owner.kill()
                         owner.wait()
 
+    def test_recovery_starts_fresh_relay_and_scanner_after_owner_loss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            command, health = self.relay_fixture(directory, 'run')
+            with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as keeper:
+                try:
+                    self.wait_for(lambda: health.exists() or keeper.poll() is not None)
+                    if keeper.poll() is not None:
+                        self.fail(keeper.stderr.read())
+                    previous = json.loads(health.read_text())
+                    for role in ('ownerPid', 'supervisorPid', 'coturnPid'):
+                        os.kill(previous[role], signal.SIGKILL)
+
+                        def recovered():
+                            try:
+                                return json.loads(health.read_text())['generation'] != previous['generation']
+                            except FileNotFoundError:
+                                return False
+
+                        self.wait_for(recovered, timeout=6)
+                        state = json.loads(health.read_text())
+                        for process in ('ownerPid', 'supervisorPid', 'coturnPid'):
+                            self.assertNotEqual(state[process], previous[process])
+                            self.assertFalse(self.running(previous[process]))
+                            self.assertTrue(self.running(state[process]))
+                        print(f'killed {role}: generation {previous["generation"]} -> {state["generation"]}', flush=True)
+                        previous = state
+                    keeper.terminate()
+                    self.assertEqual(keeper.wait(timeout=2), 0)
+                    self.assertFalse(health.exists())
+                    for role in ('ownerPid', 'supervisorPid', 'coturnPid'):
+                        self.assertFalse(self.running(previous[role]))
+                finally:
+                    if keeper.poll() is None:
+                        keeper.terminate()
+                        keeper.wait(timeout=5)
+
+    @staticmethod
+    def relay_fixture(directory, mode):
+        with socket.socket() as reserved:
+            reserved.bind(('127.0.0.1', 0))
+            port = reserved.getsockname()[1]
+        config = directory / 'config'
+        config.write_text(str(port))
+        password = directory / 'password'
+        password.touch(mode=0o600)
+        password.write_bytes(PASSWORD)
+        health = directory / 'health'
+        executable = directory / 'fake-relay'
+        executable.write_text(f'#!{sys.executable}\nimport runpy\nrunpy.run_path({str(Path(__file__).resolve())!r}, run_name="fixture")["serve"](__import__("sys").argv[2])\n')
+        executable.chmod(0o700)
+        return [sys.executable, str(OWNER), mode, str(port), str(password), str(health), str(executable), str(config)], health
+
     @staticmethod
     def running(pid):
         try:
@@ -158,8 +246,8 @@ class ProcessOwner(unittest.TestCase):
         except FileNotFoundError:
             return False
 
-    def wait_for(self, condition):
-        limit = time.monotonic() + 2
+    def wait_for(self, condition, timeout=2):
+        limit = time.monotonic() + timeout
         while not condition():
             if time.monotonic() >= limit:
                 self.fail('process-owner state did not converge')

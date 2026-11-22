@@ -188,6 +188,7 @@ def own(args):
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', args.port))
+        deadline = now_ms() + STARTUP_TIMEOUT
         relay = subprocess.Popen([args.binary, '-c', args.config], preexec_fn=lambda: child_of(owner))
         children.append(relay)
         supervisor = subprocess.Popen(
@@ -195,7 +196,6 @@ def own(args):
             stdout=subprocess.PIPE, preexec_fn=lambda: child_of(owner))
         children.append(supervisor)
         os.set_blocking(supervisor.stdout.fileno(), False)
-        deadline = now_ms() + STARTUP_TIMEOUT
         buffer = b''
         heartbeat = -1
         with selectors.DefaultSelector() as selector, ExitStack() as custody:
@@ -219,7 +219,7 @@ def own(args):
                 # Timer wakeup can be late. Validate all available heartbeats
                 # in send order before expiring by local time. A send after
                 # its predecessor's deadline cannot revive the instance.
-                before = heartbeat
+                before = scans
                 oldest = None
                 while True:
                     try:
@@ -231,11 +231,13 @@ def own(args):
                     buffer += chunk
                     while b'\n' in buffer:
                         line, buffer = buffer.split(b'\n', 1)
-                        if not line.isdigit():
+                        if len(line) > 20 or not line.isdigit():
                             raise Unavailable('invalid supervisor heartbeat')
                         sent = int(line)
-                        if sent > now_ms() or sent <= heartbeat:
-                            raise Unavailable('invalid supervisor heartbeat time')
+                        # Fast catch-up scans can finish in the same
+                        # clock tick. Equality cannot extend the deadline.
+                        if sent > now_ms() or sent < heartbeat:
+                            raise Unavailable(f'invalid supervisor heartbeat time (last={heartbeat} sent={sent})')
                         if sent >= deadline:
                             raise Unavailable(f'supervisor sent after deadline (last={heartbeat} '
                                               f'deadline={deadline} sent={sent})')
@@ -246,10 +248,12 @@ def own(args):
                         heartbeat = sent
                         deadline = sent + SCAN_STALL_TIMEOUT
                         scans += 1
+                if len(buffer) > 20:
+                    raise Unavailable('invalid supervisor heartbeat')
                 observed = now_ms()
                 if observed >= deadline:
                     raise Unavailable(f'supervisor heartbeat timed out (last={heartbeat} deadline={deadline})')
-                if heartbeat != before:
+                if scans != before:
                     dispatch = observed - oldest
                     max_dispatch = max(max_dispatch, dispatch)
                     if dispatch >= REPORT_GAP:
@@ -271,9 +275,56 @@ def own(args):
         report(f'owner summary scans={scans} max_scan_gap_ms={max_gap} max_dispatch_ms={max_dispatch}')
 
 
+def run(args):
+    # A generation owns its own deadlines and reaps both children on failure.
+    # Keep restart policy outside it so even loss of the owner triggers recovery.
+    stopping = False
+
+    def stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    keeper = os.getpid()
+    command = [sys.executable, __file__, 'own', str(args.port), str(args.password_file),
+               str(args.health), args.binary, args.config]
+    backoff = 500
+    args.health.unlink(missing_ok=True)
+    while not stopping:
+        started = now_ms()
+        try:
+            with subprocess.Popen(command, preexec_fn=lambda: child_of(keeper)) as owner:
+                while not stopping and owner.poll() is None:
+                    time.sleep(.05)
+                if stopping:
+                    if owner.poll() is None:
+                        owner.terminate()
+                        try:
+                            owner.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            owner.kill()
+                    return 0
+                failure = f'owner exit={owner.returncode}'
+        except OSError as error:
+            failure = type(error).__name__
+        finally:
+            # In particular, SIGKILL bypasses the owner's health cleanup.
+            args.health.unlink(missing_ok=True)
+
+        if now_ms() - started >= 30_000:
+            backoff = 500
+        report(f'recovery scheduled ({failure}) retry_ms={backoff}')
+        retry_at = now_ms() + backoff
+        while not stopping and now_ms() < retry_at:
+            time.sleep(min(.05, max(0, retry_at - now_ms()) / 1000))
+        backoff = min(backoff * 2, 5000)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('own', 'scan'))
+    parser.add_argument('mode', choices=('run', 'own', 'scan'))
     parser.add_argument('port', type=int)
     parser.add_argument('password_file', type=Path)
     parser.add_argument('health', type=Path, nargs='?')
@@ -283,8 +334,10 @@ def main():
     try:
         if args.mode == 'scan':
             supervise(args.port, args.password_file)
-        else:
+        elif args.mode == 'own':
             return own(args)
+        else:
+            return run(args)
     except Unavailable as error:
         report(f'supervision unavailable: {error}')
     except OSError as error:
