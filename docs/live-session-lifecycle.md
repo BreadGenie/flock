@@ -5,7 +5,7 @@ Backend-authenticated JSON POST routes on the existing gateway:
 | Route | Request | Result |
 | --- | --- | --- |
 | `/v1/sessions/ensure` | `room, operation_id`, optional `e2ee_required` | `project, room, session, incarnation, status: active` |
-| `/v1/sessions/get` | `room` | selected session and current status, or null if Room has no session |
+| `/v1/sessions/get` | `room`, optional `retire_idle` | selected session and current status, or null if Room has no session |
 | `/v1/sessions/end` | `room, session, operation_id` | selected identity, accepted flag, status and frozen enforcement targets |
 
 `get` returns 404 for an absent Room. Ensure opens a new durable Room if absent. It returns the existing active session, refuses an ending session without stop proof (`session_ending`), or creates the next incarnation after proof. End never permanently closes a Room; existing moderation `end_room` still does. Room bans survive all incarnations.
@@ -15,6 +15,14 @@ Media E2EE is deferred. `/v1/sessions/ensure` and `/v1/grants` reject `e2ee_requ
 Save operation IDs before requests. Same project/id/canonical payload returns the original historical outcome even after end or successor creation; changed payload rejects `operation_conflict`. Query existing authenticated `/v1/operations/:id` for lost replies. A replay is not a new observation: use get to observe current state. Do not treat an old ensure/issue receipt as a fresh authorization callback. Failed transactions roll back operation/outbox and lifecycle together.
 
 End's accepted result can remain `ending`. Neither that result nor an enforcement receipt alone authorizes a successor. Get/ensure evaluate every old Execution Assignment: retired after native router close, or lease expired plus five seconds. No assignment means no native allocation was authorized. Authority issuance/consumption/activation and lease renewal reject an ending/ended or superseded session. Unknown state/proof stays unavailable. The local expiry proof has the limitations of [0007](decisions/0007-local-lease-takeover.md); it does not qualify remote hosts or clock manipulation.
+
+A deployment that owns the room lifecycle can pass `retire_idle: true` on get.
+Control holds the Room and Session locks while checking retirement or expiry
+of every assignment and a 60-second grace period after the newest grant expires.
+For a session that never issued a grant, the grace begins at creation.
+Renewed and unspent grants extend the grace period. An admission racing this
+check either extends that period or sees the ended incarnation. The application
+can reconcile on the next access to release an abandoned call automatically.
 
 Grant issuance `/v1/grants` accepts selected `session` and `incarnation` and returns both beside token/project/room/protocol. Incarnation is a JSON integer from 1 through 2147483647 (the existing signed database Int bound), not an opaque lease generation. Explicit supplied values must match. SDK `JoinGrant` and `SessionIdentity` are immutable typed records, also exported by React/Vue bindings. Pass the complete grant into join. Automatic renew/reconnect callbacks must return fresh one-use grants for exactly that session/incarnation; mismatch becomes terminal `scope_mismatch`, using the existing recovery engine. Leaving while a callback is pending cancels that activation.
 
