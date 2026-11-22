@@ -1197,6 +1197,9 @@ export class Call {
           while(generation===this.generation && !transport.closed){
             const current=await this.relayState(transport);
             if(current && (previous.ufrag&&current.ufrag?previous.ufrag!==current.ufrag:previous.id!==current.id))break;
+            // Firefox reuses the stats ID for a new TURN/TCP or TLS allocation.
+            // Its relay port still identifies the new allocation.
+            if(previous.port && current?.port && previous.port!==current.port)break;
             if(Date.now()>=deadline)throw new JetbridgeError('ice_refresh_failed','Fresh relay path not selected');
             await new Promise(resolve=>setTimeout(resolve,20));
           }
@@ -1224,12 +1227,12 @@ export class Call {
       this.scheduleRenewal(renewed.expires_at);
     } catch(error) {if(generation===this.generation){this.socket?.close();this.dispose();}throw error;}
   }
-  private async relayState(transport:types.Transport):Promise<{id:string;ufrag?:string;relay:boolean}|undefined>{
+  private async relayState(transport:types.Transport):Promise<{id:string;ufrag?:string;port?:number;relay:boolean}|undefined>{
     const stats=await transport.getStats(),rows=[...stats.values()];
     const active=rows.find(row=>row.type==='transport'&&row.selectedCandidatePairId);
     const pair=active?stats.get(active.selectedCandidatePairId):rows.find(row=>row.type==='candidate-pair'&&row.selected===true)??rows.find(row=>row.type==='candidate-pair'&&row.nominated&&row.state==='succeeded');
     const local=pair&&stats.get(pair.localCandidateId);
-    return local?{id:local.id,ufrag:local.usernameFragment,relay:local.candidateType==='relay'}:undefined;
+    return local?{id:local.id,ufrag:local.usernameFragment,port:local.port,relay:local.candidateType==='relay'}:undefined;
   }
   private async createMediaDevice():Promise<Device>{
     const {Device}=await import('mediasoup-client');
