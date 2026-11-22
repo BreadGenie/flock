@@ -62,10 +62,3 @@ test('observed windows retire a missing source on the unchanged ordinary-room de
  assert.deepEqual(selection.select('receiver',ids,300),['a','b','quiet']);
  assert.deepEqual(selection.select('receiver',ids,1100),[],'unknown retention remains bounded');
 });
-
-test('a receiver can retain five selected microphones when its deployment allows them',()=>{
- const selection=new AudioSelection(0,3,300,5);
- const sources=['a','b','c','d','e','f'];
- selection.observe(sources.map((id,index)=>({id,db:-10-index})),100);
- assert.deepEqual(selection.select('receiver',sources,100),sources.slice(0,5));
-});

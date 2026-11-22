@@ -66,9 +66,6 @@ export async function start(
   const participantLimit = options.testParticipantLimit ?? Number(process.env.JETBRIDGE_ROOM_PARTICIPANT_LIMIT ?? 25);
   if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > (options.testParticipantLimit === undefined ? 25 : 1004))
     throw new Error("participantLimit must be an integer from 2 to 25 (test override: 1004)");
-  const maxAudioSubscriptions = Number(process.env.JETBRIDGE_MAX_AUDIO_SUBSCRIPTIONS ?? 3);
-  if (!Number.isSafeInteger(maxAudioSubscriptions) || maxAudioSubscriptions < 3 || maxAudioSubscriptions > 5)
-    throw new Error("maxAudioSubscriptions must be an integer from 3 to 5");
   // Bounded per-room admission concurrency (test override or deployment env).
   // 1 reproduces the legacy serialized lane; the default overlaps independent
   // joins while the reservation cap still bounds the backlog.
@@ -251,14 +248,14 @@ export async function start(
   }
   function reconcileAudio(room:Room){
     const owners=audioOwners(room);
-    const now=performance.now(),ranked=room.audio.rank([...owners.keys()],now).slice(0,maxAudioSubscriptions+1);
+    const now=performance.now(),ranked=room.audio.rank([...owners.keys()],now).slice(0,4);
     for(const peer of room.peers){
       const previous=room.audioSlots.get(peer.grant.connection)??[];
       if(!peer.grant.actions.includes('subscribe')){room.audioSlots.delete(peer.grant.connection);room.audio.forget(peer.grant.connection);continue;}
       const all=[...owners.keys()].filter(id=>owners.get(id)!==peer);
       const candidates=[...new Set([...ranked,...previous])].filter(id=>owners.has(id)&&owners.get(id)!==peer);
       // Every open microphone fits: readiness must not wait for a level report.
-      const next=all.length<=maxAudioSubscriptions?all:room.audio.select(peer.grant.connection,candidates,performance.now());
+      const next=all.length<=3?all:room.audio.select(peer.grant.connection,candidates,performance.now());
       room.audioSlots.set(peer.grant.connection,[...next]);
       for(const id of previous)if(!next.includes(id)){
         // Expectation changes before native closure and before any readiness continuation.
@@ -691,7 +688,7 @@ export async function start(
     });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800,maxAudioSubscriptions),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -841,7 +838,7 @@ export async function start(
                   // already use a 100 ms averaged level window without an extra hold.
                   home.shard.observer.on('volumes',rows=>{
                     const now=performance.now();currentRoom.audio.observe(rows.filter(r=>!r.producer.closed).map(r=>({id:r.producer.id,db:r.volume})),now);
-                    const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,maxAudioSubscriptions).sort().join();
+                    const lead=currentRoom.audio.rank([...audioOwners(currentRoom).keys()],now).slice(0,3).sort().join();
                     // A receiver excludes itself: its weakest slot can cross the configured
                     // margin without changing the global top-three set. Ordinary
                     // rooms reconcile that report immediately; large-room report
@@ -1203,7 +1200,7 @@ export async function start(
                     )
                   )
                     throw new Error("Already subscribed");
-                  if(source.producers.get(b.producerId)!.kind==='audio'&&[...peer.consumers.values()].filter(c=>c.kind==='audio').length>=maxAudioSubscriptions){
+                  if(source.producers.get(b.producerId)!.kind==='audio'&&[...peer.consumers.values()].filter(c=>c.kind==='audio').length>=3){
                     const warm=[...peer.consumers.values()].find(c=>c.kind==='audio'&&!selected(room!,peer!,c.producerId,'audio'));
                     if(!warm)throw new AuthError('policy_paused','No audio slot available');
                     warm.close();peer.consumers.delete(warm.id);send(ws,{event:'receiverEvicted',data:{producerId:warm.producerId}});

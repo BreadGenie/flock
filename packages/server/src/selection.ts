@@ -1,6 +1,6 @@
-/** Room-wide level history; a receiver excludes itself before choosing its open slots. */
+/** Room-wide level history; a receiver excludes itself before choosing three slots. */
 export class AudioSelection {
-  constructor(private challengerHoldMs=200,private challengerMarginDb=6,private freshnessMs=800,private slotLimit=3){}
+  constructor(private challengerHoldMs=200,private challengerMarginDb=6,private freshnessMs=800){}
   private levels=new Map<string,{db:number;at:number;epoch:number}>();
   private epoch=0;
   private slots=new Map<string,string[]>();
@@ -29,7 +29,7 @@ export class AudioSelection {
   select(receiver:string,candidates:string[],now:number){
     const ranked=candidates.filter(id=>this.fresh(id,now)).sort((a,b)=>this.compare(a,b));
     const selected=(this.slots.get(receiver)??[]).filter(id=>ranked.includes(id));
-    for(const id of ranked)if(selected.length<this.slotLimit&&!selected.includes(id))selected.push(id);
+    for(const id of ranked)if(selected.length<3&&!selected.includes(id))selected.push(id);
     const challenger=ranked.find(id=>!selected.includes(id));
     const weakest=[...selected].sort((a,b)=>this.compare(b,a))[0];
     // A challenger must be observed now, but a single omitted incumbent report
