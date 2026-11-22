@@ -54,7 +54,7 @@ def server(tmp, fault=None, output=256, mode='own', peer='127.0.0.1'):
     pw = secrets.token_hex(24)
     write_private(password, (secrets.token_hex(24) if fault=='login' else pw)+'\n')
     lines = [
-        'listening-ip=127.0.0.1','relay-ip=127.0.0.1',f'listening-port={PORT}',f'tls-listening-port={TLS}',
+        'listening-ip=127.0.0.1',f'relay-ip={IPv4Address(peer)}',f'listening-port={PORT}',f'tls-listening-port={TLS}',
         'min-port=55200','max-port=55499','realm=jetbridge-qualification','fingerprint','use-auth-secret',
         f'static-auth-secret={secret}',f'cert={tmp}/cert',f'pkey={tmp}/key','no-multicast-peers','no-tcp-relay',
         'user-quota=8','total-quota=224','relay-threads=2','log-file=stdout','simple-log',

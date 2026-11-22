@@ -47,10 +47,12 @@ export function turnAuthority() {
       const now = Math.floor(Date.now() / 1000);
       const end = Math.min(grant.exp, now + credentialLifetimeSeconds);
       if (end <= now) throw new AuthError("authority_expired", "TURN credential deadline passed");
+      const unavailable = {iceServers: [], relayUnavailable: true};
+      if (!available()) return unavailable;
       const username = `${end}:${grant.project}:${grant.subject}:${grant.jti}`;
       const secret = readFileSync(secretFile, "utf8").trim();
       const credential = createHmac("sha1", secret).update(username).digest("base64");
-      if (!available()) return {iceServers: [], relayUnavailable: true};
+      if (!available()) return unavailable;
       return {iceServers: [{urls, username, credential}]};
     },
   };
