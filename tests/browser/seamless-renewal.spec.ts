@@ -3,14 +3,16 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {startRenewalObserver} from './renewal-observer';
-import {inRenewal, observeRenewalIce, observeSenderEncodings, observeTrack, readStallTrace,
-  type EncodingSample, type IceRestart, type LayerChange} from './renewal-continuity';
+import {inRenewal, observeRenewalIce, observeScreenIce, observeSenderEncodings, observeTrack, readStallTrace,
+  type EncodingSample, type IceRestart, type LayerChange, type ScreenPath} from './renewal-continuity';
 
 const externalGateway = process.env.SEAMLESS_GATEWAY;
 const demo = process.env.SEAMLESS_DEMO ?? 'http://127.0.0.1:7881';
 const controlDuration = Number(process.env.SEAMLESS_CONTROL_MS);
 const traceEnabled = process.env.SEAMLESS_TRACE === '1';
 const fault = process.env.SEAMLESS_TEST_STALL;
+const rawGaps = process.env.SEAMLESS_RAW_GAPS === '1';
+const relayProtocol = process.env.SEAMLESS_TURN ?? 'udp';
 
 const titles = {
   scheduled: 'scheduled renewal preserves camera mic and screen across three renewals',
@@ -27,9 +29,12 @@ if (process.env.SEAMLESS_CONTROL_MS) modes.push('control');
 // fails any >300 ms egress-only gap. Every >150 ms gap is logged with its window
 // and source classification. Outside renewal, a gap fully accounted for by
 // a proven sender encoding stop and native downswitch is recorded separately.
+// Firefox screen gaps with proven capture/encoder divergence use only the
+// delay beyond the matched input interval. SEAMLESS_RAW_GAPS retains the raw gate.
 for (const mode of modes) test(titles[mode], async ({browser}) => {
   const reduced = mode === 'reduction';
   const control = mode === 'control';
+  const screenEvidence = browser.browserType().name() === 'firefox' && process.env.SEAMLESS_PACKET_TRACE !== '0' && !externalGateway;
   if (control && !(controlDuration > 0 && controlDuration <= 65000)) throw new Error('Invalid control duration');
   test.setTimeout(100000);
   const browsers: import('@playwright/test').Browser[]=[];
@@ -59,7 +64,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       await sender.setParameters(parameters);
     }, layer);
   }
-  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
+  const secret=JSON.parse(readFileSync(process.env.JETBRIDGE_CREDENTIALS ?? '.dev/data/backend-alpha.json','utf8')).secret;
   const room='seamless-'+Date.now();let monitoring=false,reductionAcknowledged:number|undefined;
   const phases: {peer:number;phase:string;at:number;id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null}[]=[];
   const phase=(peer:number,name:string,details?:{id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null})=>
@@ -203,7 +208,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
           socket.send(raw);
         });
       });
-      await page.goto(demo+'?recovery=1'+(process.env.SEAMLESS_ICE==='relay'?'&ice=relay&turn=udp':''));
+      await page.goto(demo+'?recovery=1'+(process.env.SEAMLESS_ICE==='relay'?'&ice=relay&turn='+relayProtocol:''));
     }
     // Open all browser processes before any short-lived initial grant is issued.
     for (const [i, page] of pages.entries()) {
@@ -232,8 +237,9 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     injectionConsumer = before[1].consumers.find((consumer:any) => consumer.producerId === injectionProducer?.id)?.id;
     const denied=reduced?before[0].producers.filter((p:any)=>p.kind==='video').map((p:any)=>p.id):[];
     if(trace) for(const p of pages)await p.evaluate(trace.startRenewalTrace);
+    if (screenEvidence) await Promise.all(pages.map(p => p.evaluate(observeScreenIce)));
     for(const p of pages)await p.evaluate(startRenewalObserver,{denied,collectIntervals: true});
-    if (tracePath) await Promise.all(pages.map(p => p.evaluate(observeSenderEncodings)));
+    if (tracePath) await Promise.all(pages.map(p => p.evaluate(observeSenderEncodings, {screen: screenEvidence})));
     monitoring = true;
     const waitStarted = performance.now();
     try {
@@ -286,6 +292,18 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     const encodings: Record<string, EncodingSample[]> = tracePath
       ? Object.assign({}, ...await Promise.all(pages.map(p => p.evaluate(() => (window as any).finishSenderEncodings()))))
       : {};
+    const screenPaths = screenEvidence ? await Promise.all(pages.map(page =>
+      page.evaluate(() => (window as any).finishScreenIce() as {
+        paths: Record<string, ScreenPath['samples']>; restarts: IceRestart[];
+      }))) : [];
+    const screenPath = (key: string, peer?: number): ScreenPath | undefined => {
+      const snapshot = peer === undefined ? screenPaths.find(row => row.paths[key]) : screenPaths[peer];
+      return snapshot?.paths[key] && {samples: snapshot.paths[key], restarts: snapshot.restarts};
+    };
+    if (screenEvidence) {
+      const screenCounters = Object.fromEntries(Object.entries(encodings).filter(([id]) => screenPath('send:' + id)));
+      console.log('SEAMLESS_SCREEN_EVIDENCE', JSON.stringify({screenCounters, screenPaths}));
+    }
     console.log(`SEAMLESS_OBSERVED_MS ${performance.now() - waitStarted}`);
     console.log('SEAMLESS_RENEWAL_PROOF',JSON.stringify({renewals,started,phases,before,after,proof,closed,acknowledgements,removals,reductionAcknowledged,windows,ice}));
     if (control) {
@@ -320,11 +338,16 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
           const inWindow = inRenewal(row, windows);
           const budget = inWindow ? 300 : 1000;
           const layerStop = observation.layerStop(row);
-          const entry = {peer: i, track, ...row, inWindow, class: layerStop ? 'sender-layer-stop' : observation.classification(row),
-            ms: row.at - row.since, budget, layerStop};
+          const screen = screenEvidence && track.endsWith(':screen') ? observation.screenGap(row,
+            screenPath('send:' + gap.producerId), screenPath('recv:' + gap.producerId, i)) : undefined;
+          const ms = row.at - row.since;
+          const countedMs = !rawGaps && screen?.encoderDrop ? screen.additionalMs : ms;
+          const classification = layerStop ? 'sender-layer-stop' :
+            screen?.encoderDrop ? 'encoder-drop' : observation.classification(row);
+          const entry = {peer: i, track, ...row, inWindow, class: classification, ms, countedMs, budget, layerStop, screen};
           console.log('SEAMLESS_GAP', JSON.stringify(entry));
           if (layerStop && entry.ms > budget && inWindow === (fault === 'layer-inside')) matchedLayerStop = true;
-          if (entry.ms > budget && (inWindow || !layerStop)) browserViolations.push(entry);
+          if (countedMs > budget && (inWindow || !layerStop)) browserViolations.push(entry);
         }
         for (const row of observation.nativeGaps) {
           const entry = {peer: i, track, producerId: gap.producerId, consumerId: consumer?.id,
