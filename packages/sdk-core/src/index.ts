@@ -1346,8 +1346,12 @@ export class Call {
   }
   async selectedCandidates() {
     const result = [];
+    let hasReceivePair = false;
     for (const transport of this.mediaTransports()) {
       if (!transport) continue;
+      // Report one selected pair per direction. Use the audio receive pair
+      // when the video receive transport has yet to nominate a pair.
+      if (transport === this.recvAudio && hasReceivePair) continue;
       const stats = await transport.getStats();
       const rows = [...stats.values()];
       const transportStats = rows.find(row => row.type === "transport" && row.selectedCandidatePairId);
@@ -1356,7 +1360,10 @@ export class Call {
         rows.find(row => row.type === "candidate-pair" && row.nominated && row.state === "succeeded");
       if (pair) {
         const local = stats.get(pair.localCandidateId), remote = stats.get(pair.remoteCandidateId);
-        if (local && remote) result.push({direction:transport.direction,local,remote});
+        if (local && remote) {
+          result.push({direction:transport.direction,local,remote});
+          if (transport.direction === 'recv') hasReceivePair = true;
+        }
       }
     }
     return result;
