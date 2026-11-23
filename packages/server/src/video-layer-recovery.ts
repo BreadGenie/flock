@@ -20,12 +20,15 @@ type Observation = {
   scores?: readonly number[];
   forwarded: boolean;
   upshift?: number;
+  idle?: IdleCandidate;
 };
+
+type IdleCandidate = { due: number; followUp: boolean };
 
 type Candidate = {
   consumer: Consumer;
   observation: Observation;
-  idleDue?: number;
+  idle?: IdleCandidate;
   upper?: { layer: number; due: number };
 };
 
@@ -66,12 +69,13 @@ export class VideoAllocation {
     consumer.on('layerschange', layers => {
       if (!layers || !observation.scores) return;
       observation.forwarded = true;
+      observation.idle = undefined;
       if (observation.upshift !== undefined && layers.spatialLayer >= observation.upshift) {
         observation.upshift = undefined;
       }
       const pending = this.pending.get(consumer.id);
       if (!pending) return;
-      pending.idleDue = undefined;
+      pending.idle = undefined;
       if (pending.upper && layers.spatialLayer >= pending.upper.layer) pending.upper = undefined;
       this.prune(pending);
     });
@@ -124,13 +128,14 @@ export class VideoAllocation {
     const scores = consumer.score.producerScores;
     observation.scores = scores;
     if (!this.eligible(consumer, observation) || !scores.some(score => score > 0)) {
+      observation.idle = undefined;
       this.drop(consumer.id);
       return;
     }
 
     const current = consumer.currentLayers?.spatialLayer ?? -1;
     if (observation.forwarded && current === -1 && !previous.some(score => score > 0)) {
-      this.enqueue(consumer, observation);
+      this.enqueueIdle(consumer, observation, { due: this.clock.now() + settleMs, followUp: false });
     }
 
     const preferred = observation.upshift;
@@ -150,17 +155,22 @@ export class VideoAllocation {
       !consumer.paused && !consumer.producerPaused && observation.canForward();
   }
 
-  private enqueue(consumer: Consumer, observation: Observation, upper?: number) {
+  private enqueue(consumer: Consumer, observation: Observation, upper: number) {
     const pending = this.pending.get(consumer.id) ?? { consumer, observation };
-    const due = this.clock.now() + settleMs;
-    if (upper === undefined) pending.idleDue = due;
-    else pending.upper = { layer: upper, due };
+    pending.upper = { layer: upper, due: this.clock.now() + settleMs };
+    this.pending.set(consumer.id, pending);
+    this.schedule();
+  }
+
+  private enqueueIdle(consumer: Consumer, observation: Observation, idle: IdleCandidate) {
+    const pending = this.pending.get(consumer.id) ?? { consumer, observation };
+    observation.idle = pending.idle = idle;
     this.pending.set(consumer.id, pending);
     this.schedule();
   }
 
   private prune(pending: Candidate) {
-    if (pending.idleDue === undefined && !pending.upper) this.pending.delete(pending.consumer.id);
+    if (!pending.idle && !pending.upper) this.pending.delete(pending.consumer.id);
     this.schedule();
   }
 
@@ -176,8 +186,8 @@ export class VideoAllocation {
     }
 
     let due = Infinity;
-    for (const { idleDue, upper } of this.pending.values()) {
-      due = Math.min(due, idleDue ?? Infinity, upper?.due ?? Infinity);
+    for (const { idle, upper } of this.pending.values()) {
+      due = Math.min(due, idle?.due ?? Infinity, upper?.due ?? Infinity);
     }
     due = Math.max(due, this.nextCheck);
     if (this.timer?.due === due) return;
@@ -194,25 +204,47 @@ export class VideoAllocation {
   private async check() {
     const now = this.clock.now();
     let trigger: Consumer | undefined;
+    const recovering: Candidate[] = [];
     for (const [id, pending] of this.pending) {
-      const { consumer, observation, upper, idleDue } = pending;
-      const idleMatured = idleDue !== undefined && idleDue <= now;
+      const { consumer, observation, upper, idle } = pending;
+      const idleMatured = idle !== undefined && idle.due <= now;
       const upperMatured = upper !== undefined && upper.due <= now;
-      if (idleMatured) pending.idleDue = undefined;
+      if (idleMatured) pending.idle = undefined;
       if (upperMatured) pending.upper = undefined;
-      if (pending.idleDue === undefined && !pending.upper) this.pending.delete(id);
-      if (trigger || (!idleMatured && !upperMatured) || !this.eligible(consumer, observation)) continue;
+      if (!pending.idle && !pending.upper) this.pending.delete(id);
+      if (!idleMatured && !upperMatured) continue;
 
+      const eligible = this.eligible(consumer, observation);
+      const needsIdleRecheck = idleMatured && eligible && this.needsIdleRecheck(consumer);
+      if (idleMatured) {
+        if (needsIdleRecheck && !idle.followUp) recovering.push({ consumer, observation, idle });
+        else observation.idle = undefined;
+      }
+
+      if (trigger || !eligible) continue;
       const current = consumer.currentLayers?.spatialLayer ?? -1;
-      const scores = consumer.score.producerScores;
-      const recovering = idleMatured && current === -1 && scores.some(score => score > 0);
       const upshifting = upperMatured && observation.upshift === consumer.preferredLayers?.spatialLayer &&
-        current < upper.layer && scores[upper.layer] > 0;
-      if (recovering || upshifting) trigger = consumer;
+        current < upper.layer && consumer.score.producerScores[upper.layer] > 0;
+      if (needsIdleRecheck || upshifting) trigger = consumer;
     }
 
-    if (trigger) await this.reallocate(trigger);
+    if (trigger) {
+      await this.reallocate(trigger);
+      for (const { consumer, observation, idle } of recovering) {
+        // An event during the transaction can cancel or replace this idle edge.
+        if (observation.idle !== idle) continue;
+        if (this.eligible(consumer, observation) && this.needsIdleRecheck(consumer)) {
+          this.enqueueIdle(consumer, observation, { due: now + cooldownMs, followUp: true });
+        } else {
+          observation.idle = undefined;
+        }
+      }
+    }
     this.schedule();
+  }
+
+  private needsIdleRecheck(consumer: Consumer) {
+    return !consumer.currentLayers && consumer.score.producerScores.some(score => score > 0);
   }
 
   private async reallocate(consumer: Consumer) {

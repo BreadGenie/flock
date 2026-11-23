@@ -102,7 +102,7 @@ test('the receive profile covers stable patches from 3.32.1 through 3.32.x', () 
   for (const version of ['3.31.0', '3.32.0', '3.33.0', '3.32.2-rc.1']) assert.equal(supports332Receive(version), false);
 });
 
-test('1,000 transports coalesce recovering Consumers into one two-request transaction each', async () => {
+test('1,000 transports coalesce recovering Consumers through one follow-up each', async () => {
   const clock = new FakeClock();
   const transports = Array.from({ length: 1000 }, () => {
     const { add } = setup(clock);
@@ -127,10 +127,19 @@ test('1,000 transports coalesce recovering Consumers into one two-request transa
     assert.deepEqual(first.requests, [254, 255]);
     assert.deepEqual(second.requests, []);
   }
+  assert.equal(clock.timers.size, 1000);
+  assert.ok(consumers.every(c => c.priority === 255));
+  await clock.tick(999);
+  assert.equal(consumers.flatMap(c => c.requests).length, 2000);
+  await clock.tick(1);
+  for (const [first, second] of transports) {
+    assert.deepEqual(first.requests, [254, 255, 254, 255]);
+    assert.deepEqual(second.requests, []);
+  }
   assert.equal(clock.timers.size, 0);
   assert.ok(consumers.every(c => c.priority === 255));
   await clock.tick(5000);
-  assert.equal(consumers.flatMap(c => c.requests).length, 2000);
+  assert.equal(consumers.flatMap(c => c.requests).length, 4000);
 });
 
 test('a later event observes the cooldown after restoration', async () => {
@@ -145,6 +154,70 @@ test('a later event observes the cooldown after restoration', async () => {
   assert.deepEqual(consumer.requests, [2, 1]);
   await clock.tick(1);
   assert.deepEqual(consumer.requests, [2, 1, 2, 1]);
+  await clock.tick(1000);
+  assert.deepEqual(consumer.requests, [2, 1, 2, 1, 2, 1]);
+  assert.equal(clock.timers.size, 0);
+});
+
+test('resolved or ineligible idle edges do not dispatch their follow-up', async () => {
+  const invalidations: [string, (consumer: FakeConsumer, transport: FakeTransport) => void][] = [
+    ['layerschange', c => { c.layersChanged(0); c.layersChanged(); }],
+    ['idle', c => c.idled()],
+    ['Consumer close', c => c.close()],
+    ['transport close', (_, transport) => transport.close()],
+    ['policy', c => { c.canForward = false; }],
+  ];
+
+  for (const [reason, invalidate] of invalidations) {
+    const { clock, add, transport } = setup();
+    const consumer = add();
+    consumer.idled();
+    consumer.scoreChanged(10);
+    await clock.tick(450);
+    assert.equal(clock.timers.size, 1, reason);
+    invalidate(consumer, transport);
+    await clock.tick(1000);
+    assert.deepEqual(consumer.requests, [2, 1], reason);
+    assert.equal(clock.timers.size, 0, reason);
+  }
+});
+
+test('a fresh idle edge during restoration keeps its own two attempts', async () => {
+  const { clock, add } = setup();
+  const consumer = add();
+  const setPriority = consumer.setPriority.bind(consumer);
+  consumer.setPriority = async priority => {
+    await setPriority(priority);
+    if (consumer.requests.length === 2) {
+      consumer.idled();
+      consumer.scoreChanged(10);
+    }
+  };
+
+  consumer.idled();
+  consumer.scoreChanged(10);
+  await clock.tick(450);
+  await clock.tick(1000);
+  await clock.tick(1000);
+  assert.deepEqual(consumer.requests, [2, 1, 2, 1, 2, 1]);
+  assert.equal(clock.timers.size, 0);
+});
+
+test('coalesced idle candidates can follow up after the initial trigger recovers', async () => {
+  const { clock, add } = setup();
+  const first = add();
+  const second = add();
+
+  for (const consumer of [first, second]) {
+    consumer.idled();
+    consumer.scoreChanged(10);
+  }
+  await clock.tick(450);
+  first.layersChanged(0);
+  await clock.tick(1000);
+  assert.deepEqual(first.requests, [2, 1]);
+  assert.deepEqual(second.requests, [2, 1]);
+  assert.equal(clock.timers.size, 0);
 });
 
 test('initial ingress and loss of a current layer alone create no candidate', async () => {
@@ -193,6 +266,7 @@ test('readiness settles an already positive upper encoding under the initial pre
   await clock.tick(449);
   assert.deepEqual(consumer.requests, []);
   await clock.tick(1);
+  await clock.tick(1000);
   assert.deepEqual(consumer.requests, [2, 1]);
 });
 
