@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 
 type Interval = {since: number; at: number};
-type Packet = {at: number; ssrc: number; timestamp: number; marker: boolean};
+type Packet = {at: number; ssrc: number; timestamp: number; sequence: number; marker: boolean};
 type Trace = {packets: Map<string, Packet[]>};
 type Classification = 'ingress' | 'egress-only' | 'downstream' | 'unavailable';
 type BrowserGap = Interval & {previousRtp?: number; nextRtp?: number; progressDelta?: number};
@@ -10,36 +10,62 @@ type BrowserGap = Interval & {previousRtp?: number; nextRtp?: number; progressDe
 export type LayerChange = {at: number; spatial: number | null};
 export type EncodingSample = {
   at: number;
-  encodings: {layer: number; ssrc: number; packets: number}[];
+  sampledAt?: number;
+  encodings: {
+    layer: number; ssrc: number; packets: number;
+    framesEncoded?: number; framesSent?: number; captureFrames?: number; sourceId?: number;
+  }[];
 };
 
-export function observeSenderEncodings() {
+export function observeSenderEncodings({screen}: {screen: boolean}) {
   const w = window as any;
   const samples: Record<string, EncodingSample[]> = {};
   let stopped = false;
   let timer: number;
-  const poll = async () => {
-    try {
-      const camera = w.jetbridge.publications.get('camera') as
-        {id: string; rtpSender?: RTCRtpSender} | undefined;
-      const sender = camera?.rtpSender;
-      if (!camera || !sender) return;
-      const parameters = sender.getParameters().encodings;
-      const at = Date.now();
-      const stats = await sender.getStats();
-      const encodings: EncodingSample['encodings'] = [];
-      for (const row of stats.values()) {
-        if (row.type !== 'outbound-rtp' || /rtx$/i.test(stats.get(row.codecId)?.mimeType ?? '')) continue;
-        const layer = parameters.findIndex(({rid}) => rid !== undefined && rid === row.rid);
-        if (layer >= 0 && Number.isFinite(row.ssrc) && Number.isFinite(row.packetsSent))
-          encodings.push({layer, ssrc: row.ssrc, packets: row.packetsSent});
+  const sources = new Map<string, number>();
+  const read = async (source: 'camera' | 'screen') => {
+    const producer = w.jetbridge.publications.get(source) as
+      {id: string; rtpSender?: RTCRtpSender} | undefined;
+    const sender = producer?.rtpSender;
+    if (!producer || !sender) return;
+    const parameters = sender.getParameters().encodings;
+    const at = Date.now();
+    const track = sender.track;
+    const stats = await sender.getStats();
+    const screenSources = source === 'screen' ? [...stats.values()].filter(row => row.type === 'media-source') : [];
+    const pc = source === 'screen' && (w.peers as RTCPeerConnection[]).find(pc => pc.getSenders().includes(sender));
+    const sharedSources = pc && !screenSources.length ? [...(await pc.getStats()).values()] : [];
+    const sampledAt = Date.now();
+    const encodings: EncodingSample['encodings'] = [];
+    for (const row of stats.values()) {
+      if (row.type !== 'outbound-rtp' || /rtx$/i.test(stats.get(row.codecId)?.mimeType ?? '')) continue;
+      const layer = source === 'screen' && parameters.length === 1 ? 0 :
+        parameters.findIndex(({rid}) => rid !== undefined && rid === row.rid);
+      if (layer < 0 || !Number.isFinite(row.ssrc) || !Number.isFinite(row.packetsSent)) continue;
+      const encoding: EncodingSample['encodings'][number] = {layer, ssrc: row.ssrc, packets: row.packetsSent};
+      if (source === 'screen') {
+        const input = stats.get(row.mediaSourceId) ??
+          screenSources.find(input => input.trackIdentifier === track?.id) ??
+          sharedSources.find(input => input.type === 'media-source' &&
+            (input.id === row.mediaSourceId || input.trackIdentifier === track?.id));
+        encoding.framesEncoded = row.framesEncoded;
+        encoding.framesSent = row.framesSent;
+        if (input?.type === 'media-source' && track && sender.track === track &&
+            (!input.trackIdentifier || input.trackIdentifier === track.id)) {
+          const identity = JSON.stringify([input.id, track?.id]);
+          if (!sources.has(identity)) sources.set(identity, sources.size);
+          encoding.sourceId = sources.get(identity);
+          encoding.captureFrames = input.frames;
+        }
       }
-      if (encodings.length) (samples[camera.id] ??= []).push({at, encodings});
-    } catch {
-      // A missing sample cannot establish that an encoding stopped.
-    } finally {
-      if (!stopped) timer = window.setTimeout(poll, 80);
+      encodings.push(encoding);
     }
+    if (encodings.length) (samples[producer.id] ??= []).push({at, sampledAt, encodings});
+  };
+  const poll = async () => {
+    // A missing sample cannot establish that an encoding stopped.
+    await Promise.allSettled(screen ? [read('camera'), read('screen')] : [read('camera')]);
+    if (!stopped) timer = window.setTimeout(poll, 80);
   };
   w.finishSenderEncodings = () => {
     stopped = true;
@@ -100,6 +126,82 @@ export function observeRenewalIce() {
   };
 }
 
+export type PathSample = {
+  at: number; sampledAt: number; pc: number; revision: number; pair?: number;
+  candidateType?: string; relayProtocol?: string;
+};
+export type ScreenPath = {samples: PathSample[]; restarts: IceRestart[]};
+
+export function observeScreenIce() {
+  const w = window as any;
+  const paths: Record<string, PathSample[]> = {};
+  const pairs = new Map<string, number>();
+  const revisions = new Map<RTCPeerConnection, number>();
+  let stopped = false;
+  let timer: number;
+  const read = async (key: string, pc: RTCPeerConnection | undefined, peers: RTCPeerConnection[]) => {
+    if (!pc) return;
+    if (!revisions.has(pc)) {
+      revisions.set(pc, 0);
+      const change = () => revisions.set(pc, revisions.get(pc)! + 1);
+      pc.addEventListener('iceconnectionstatechange', change);
+      pc.addEventListener('signalingstatechange', change);
+    }
+    const stable = () => pc.signalingState === 'stable' &&
+      (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
+    const revision = revisions.get(pc)!;
+    const at = Date.now();
+    const sample: PathSample = {at, sampledAt: at, pc: peers.indexOf(pc), revision};
+    try {
+      if (!stable()) return;
+      const stats = await pc.getStats();
+      if (!stable() || revision !== revisions.get(pc)) return;
+      const rows = [...stats.values()];
+      const transports = rows.filter(row => row.type === 'transport' && row.selectedCandidatePairId);
+      const selected = rows.filter(row => row.type === 'candidate-pair' && row.selected);
+      const pair = transports.length === 1 ? stats.get(transports[0].selectedCandidatePairId) :
+        transports.length === 0 && selected.length === 1 ? selected[0] : undefined;
+      const local = pair && stats.get(pair.localCandidateId);
+      if (pair?.state === 'succeeded' && local && stats.has(pair.remoteCandidateId)) {
+        // Keep only an opaque identity for the selected path in the trace.
+        const identity = JSON.stringify([sample.pc, pair.id, pair.localCandidateId, pair.remoteCandidateId]);
+        if (!pairs.has(identity)) pairs.set(identity, pairs.size);
+        sample.pair = pairs.get(identity);
+        sample.candidateType = local.candidateType;
+        sample.relayProtocol = local.relayProtocol;
+      }
+    } finally {
+      sample.sampledAt = Date.now();
+      (paths[key] ??= []).push(sample);
+    }
+  };
+  const poll = async () => {
+    const peers = w.peers as RTCPeerConnection[];
+    const call = w.jetbridge;
+    const screen = call.publications.get('screen');
+    const pending: Promise<void>[] = [];
+    if (screen?.rtpSender) {
+      pending.push(read('send:' + screen.id,
+        peers.find(pc => pc.getSenders().includes(screen.rtpSender)), peers));
+    }
+    for (const publication of call.getPublications()) {
+      if (publication.source !== 'screen') continue;
+      const video = document.getElementById(publication.id) as HTMLVideoElement | null;
+      const track = (video?.srcObject as MediaStream | null)?.getVideoTracks()[0];
+      if (track) pending.push(read('recv:' + publication.id,
+        peers.find(pc => pc.getReceivers().some(receiver => receiver.track === track)), peers));
+    }
+    await Promise.allSettled(pending);
+    if (!stopped) timer = window.setTimeout(poll, 80);
+  };
+  w.finishScreenIce = () => {
+    stopped = true;
+    clearTimeout(timer);
+    return {paths, restarts: w.renewalIce as IceRestart[]};
+  };
+  void poll();
+}
+
 export function readStallTrace(path: string): Trace {
   const rows = gunzipSync(readFileSync(path)).toString().trim().split('\n');
   const [clock, mono, epoch] = rows[0].split(',');
@@ -108,9 +210,9 @@ export function readStallTrace(path: string): Trace {
   const offset = Number(epoch) - Number(mono);
   const packets = new Map<string, Packet[]>();
   for (const row of rows) {
-    const [type, , id, , at, ssrc, timestamp, , marker, rtx, payload] = row.split(',');
+    const [type, , id, , at, ssrc, timestamp, sequence, marker, rtx, payload] = row.split(',');
     if (type !== 'rtp' || rtx !== '0' || Number(payload) <= 0) continue;
-    const packet = {at: Number(at) + offset, ssrc: Number(ssrc), timestamp: Number(timestamp), marker: marker === '1'};
+    const packet = {at: Number(at) + offset, ssrc: Number(ssrc), timestamp: Number(timestamp), sequence: Number(sequence), marker: marker === '1'};
     const prior = packets.get(id);
     if (prior) prior.push(packet);
     else packets.set(id, [packet]);
@@ -140,12 +242,105 @@ function largestOverlap(gaps: Interval[], interval: Interval) {
   return gaps.reduce((largest, candidate) => Math.max(largest, overlap(candidate, interval)), 0);
 }
 
+// Polling must cover the interval at close to the fixture's 80 ms cadence.
+const maxSampleSpacingMs = 125;
+
+function stablePath(path: ScreenPath | undefined, interval: Interval) {
+  if (!path) return false;
+  const {samples, restarts} = path;
+  const first = samples.findLastIndex(sample => sample.sampledAt <= interval.since);
+  const last = samples.findIndex(sample => sample.at >= interval.at);
+  if (first < 0 || last <= first) return false;
+  const baseline = samples[first];
+  if (baseline.pair === undefined || interval.since - baseline.at > maxSampleSpacingMs ||
+      samples[last].sampledAt - interval.at > maxSampleSpacingMs) return false;
+  return samples.slice(first, last + 1).every((sample, i) =>
+    sample.pc === baseline.pc && sample.pair === baseline.pair && sample.revision === baseline.revision &&
+    sample.sampledAt - samples[first + Math.max(0, i - 1)].at <= maxSampleSpacingMs) &&
+    !restarts.some(restart => restart.pc === baseline.pc &&
+      overlap({since: restart.started, at: restart.completed ?? Infinity}, interval) >= 0);
+}
+
+function matchedMarkers(packets: Packet[], gap: BrowserGap) {
+  const markers = (timestamp: number | undefined) => {
+    // The trace can emit the same Consumer packet twice. Its first observation
+    // is the forwarding time, so deduplicate by stream and sequence number.
+    const matches = new Map<string, Packet>();
+    for (const packet of packets) {
+      if (!packet.marker || packet.timestamp !== timestamp) continue;
+      const key = JSON.stringify([packet.ssrc, packet.sequence]);
+      if (!matches.has(key)) matches.set(key, packet);
+    }
+    if (matches.size === 1) return matches.values().next().value;
+  };
+  const from = markers(gap.previousRtp);
+  const to = markers(gap.nextRtp);
+  if (!from || !to || from.ssrc !== to.ssrc || to.at <= from.at) return;
+
+  const span = (to.sequence - from.sequence) & 0xffff;
+  const sequences = new Set<number>();
+  let interveningFrame = false;
+  for (const packet of packets.slice(packets.indexOf(from) + 1, packets.indexOf(to) + 1)) {
+    if (packet.ssrc !== from.ssrc) continue;
+    const offset = (packet.sequence - from.sequence) & 0xffff;
+    if (offset === 0 && packet.timestamp === from.timestamp) continue;
+    if (packet.timestamp !== to.timestamp || offset === 0 || offset > span) interveningFrame = true;
+    else sequences.add(offset);
+  }
+  // Require all original packets for the next frame and rule out any
+  // intermediate frame, including one for which the marker never arrived.
+  return {from, to, consecutive: !interveningFrame && span > 0 && sequences.size === span};
+}
+
+function encoderCountersFlat(samples: EncodingSample[], interval: Interval, ssrc: number) {
+  // The bounding frames legitimately advance the counters. Require a plateau
+  // inside those markers, with coverage near both edges and no intervening RTP.
+  const flat = samples.filter(sample => sample.at >= interval.since &&
+    (sample.sampledAt ?? Infinity) < interval.at);
+  if (flat.length < 2 || flat[0].sampledAt! - interval.since > maxSampleSpacingMs ||
+      interval.at - flat.at(-1)!.at > maxSampleSpacingMs) return false;
+  const rows = flat.map(sample => sample.encodings.length === 1 &&
+    sample.encodings[0].ssrc === ssrc ? sample.encodings[0] : undefined);
+  const first = rows[0];
+  if (!first || ![first.sourceId, first.captureFrames, first.framesEncoded, first.framesSent, first.packets]
+    .every(Number.isFinite)) return false;
+  if (!rows.every((row, i) => row && row.sourceId === first.sourceId && Number.isFinite(row.captureFrames) &&
+      row.captureFrames! >= rows[Math.max(0, i - 1)]!.captureFrames! &&
+      row.framesEncoded === first.framesEncoded && row.framesSent === first.framesSent && row.packets === first.packets &&
+      flat[i].sampledAt! - flat[Math.max(0, i - 1)].at <= maxSampleSpacingMs) ||
+      rows.at(-1)!.captureFrames! <= first.captureFrames!) return false;
+
+  return true;
+}
+
+function matchScreenGap(gap: BrowserGap, ingress: Packet[], egress: Packet[]) {
+  const rawMs = elapsed(gap);
+  if (rawMs <= 300 || gap.progressDelta !== 1 || gap.previousRtp === undefined || gap.nextRtp === undefined) return;
+  const output = matchedMarkers(egress, gap);
+  if (!output || output.from.at > gap.since || output.to.at > gap.at) return;
+  // The fixture's single-encoding screen Consumer rewrites SSRC, preserving
+  // timestamps. Require exact matches; a rewritten timestamp stays unclassified.
+  const input = matchedMarkers(ingress, gap);
+  if (!input || input.from.at > output.from.at || input.to.at > output.to.at) return;
+  const inputMs = input.to.at - input.from.at;
+  const outputMs = output.to.at - output.from.at;
+  // Allow one to two presentation ticks of jitter across the three clocks.
+  const frameJitterMs = 50;
+  const rtpMs = ((input.to.timestamp - input.from.timestamp) >>> 0) / 90;
+  const nativeAccountsForGap = input.consecutive && output.consecutive &&
+    Math.abs(inputMs - rtpMs) <= frameJitterMs && Math.abs(rawMs - inputMs) <= frameJitterMs &&
+    Math.abs(rawMs - outputMs) <= frameJitterMs && Math.abs(inputMs - outputMs) <= frameJitterMs;
+  return {inputMs, outputMs, additionalMs: Math.max(0, rawMs - inputMs), nativeAccountsForGap,
+    senderSsrc: input.from.ssrc, consumerSsrc: output.from.ssrc,
+    input: {since: input.from.at, at: input.to.at}, output: {since: output.from.at, at: output.to.at}};
+}
+
 export function observeTrack(trace: Trace | undefined, producerId: string, consumerId: string | undefined,
   kind: 'audio' | 'video', lifetime: Interval, samples: EncodingSample[] = [], layers: LayerChange[] = []) {
   const ingress = trace?.packets.get(producerId);
   const egress = consumerId && trace?.packets.get(consumerId);
   if (!ingress?.length || !egress || !egress.length) {
-    return {available: false, classification: (_gap: Interval): Classification => 'unavailable', layerStop: (_gap: BrowserGap) => undefined, nativeGaps: []};
+    return {available: false, classification: (_gap: Interval): Classification => 'unavailable', layerStop: (_gap: BrowserGap) => undefined, screenGap: (_gap: BrowserGap, _sendPath?: ScreenPath, _receivePath?: ScreenPath) => undefined, nativeGaps: []};
   }
 
   const inbound = packetGaps(ingress, lifetime, false);
@@ -212,6 +407,15 @@ export function observeTrack(trace: Trace | undefined, producerId: string, consu
   return {
     available: true,
     classification: (gap: BrowserGap) => classify(frameInterval(gap)),
+    screenGap(gap: BrowserGap, sendPath?: ScreenPath, receivePath?: ScreenPath) {
+      if (kind !== 'video') return;
+      const match = matchScreenGap(gap, ingress, egress);
+      if (!match) return;
+      const pathInterval = {since: match.input.since, at: gap.at};
+      const encoderDrop = match.nativeAccountsForGap && encoderCountersFlat(samples, match.input, match.senderSsrc) &&
+        stablePath(sendPath, pathInterval) && stablePath(receivePath, pathInterval);
+      return {...match, encoderDrop};
+    },
     // Exclude open tails and any browser gap that does not line up with the
     // native frame gap. This leaves downstream decoder and compositor stalls.
     layerStop(gap: BrowserGap) {
