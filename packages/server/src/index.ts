@@ -37,6 +37,25 @@ import { bootMs, deadlines, streamDeadlines, deadlineBatch, verifyNative } from 
 import { metering } from "./metering/gateway.js";
 import { openStallTrace } from "./stall-trace.js";
 type Transport = mediasoup.types.WebRtcTransport;
+
+const transportCcExtension = 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01';
+const absSendTimeExtension = 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time';
+
+function receiverRtpCapabilities(capabilities: mediasoup.types.RtpCapabilities): mediasoup.types.RtpCapabilities {
+  const codecs = capabilities.codecs ?? [];
+  const extensions = capabilities.headerExtensions ?? [];
+  const audio = codecs.filter(codec => codec.kind === 'audio');
+  const video = codecs.filter(codec => codec.kind === 'video');
+  const audioSupportsTransportCc = audio.some(codec => codec.rtcpFeedback?.some(feedback => feedback.type === 'transport-cc'));
+  const videoSupportsRemb = video.some(codec => codec.rtcpFeedback?.some(feedback => feedback.type === 'goog-remb')) &&
+    extensions.some(extension => extension.kind === 'video' && extension.uri === absSendTimeExtension);
+  if (!audio.length || audioSupportsTransportCc || !videoSupportsRemb) return capabilities;
+
+  // The built-in estimator numbers audio and video on the same receive
+  // transport. Prefer receiver-estimated bandwidth when the endpoint only
+  // advertises transport-wide feedback for video and also offers REMB.
+  return { ...capabilities, headerExtensions: extensions.filter(extension => extension.uri !== transportCcExtension) };
+}
 type Peer = {
   shard:ExecutionShard;
   releaseHome:()=>void;
@@ -1207,7 +1226,8 @@ export async function start(
                   let c:mediasoup.types.Consumer|undefined;
                   try{
                     if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities}))throw new AuthError('scope_mismatch','Incompatible receiver');
-                    c=await t.transport.consume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
+                    const rtpCapabilities = receiverRtpCapabilities(b.rtpCapabilities);
+                    c=await t.transport.consume({producerId:b.producerId,rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
                     c.observer.once('close',pipe.release);
                     if (stallTrace) await stallTrace.watch(c, peer.shard.worker.pid);
                     await streamDeadlines(t.transport,c.id,source.authority,source.shard.lease,peer.shard.lease);
