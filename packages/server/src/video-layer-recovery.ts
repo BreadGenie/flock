@@ -6,6 +6,7 @@ export function recoverVideoLayersAfterIdle(consumer: Consumer, canForward: () =
   let delivered = Boolean(consumer.currentLayers);
   let idle = false;
   let retry: NodeJS.Timeout | undefined;
+  let reallocating = false;
 
   const clearRetry = () => {
     clearTimeout(retry);
@@ -17,15 +18,31 @@ export function recoverVideoLayersAfterIdle(consumer: Consumer, canForward: () =
     !consumer.currentLayers && hasIngress() && canForward();
 
   const reallocate = async () => {
-    if (!needsAllocation()) return;
-    const state = await consumer.dump();
-    if (!('targetSpatialLayer' in state) || state.targetSpatialLayer !== -1 || !needsAllocation()) return;
+    if (reallocating || !needsAllocation()) return;
+    reallocating = true;
+    try {
+      const state = await consumer.dump();
+      if (!('targetSpatialLayer' in state) || state.targetSpatialLayer !== -1 || !needsAllocation()) return;
 
-    // A new RTP burst can raise the Producer score before the allocator has a
-    // measured bitrate for its base layer. Resume asks for a fresh allocation
-    // with the same bandwidth estimate and preferred layers.
-    await consumer.pause();
-    if (!consumer.closed && canForward()) await consumer.resume();
+      // A new RTP burst can raise the Producer score before the allocator has
+      // measured the base layer. Resume asks for another allocation with the
+      // same bandwidth estimate and preferred layers.
+      await consumer.pause();
+      if (!consumer.closed && canForward()) await consumer.resume();
+    } finally {
+      reallocating = false;
+    }
+  };
+
+  const scheduleRetry = (delay: number, followUpDelay?: number) => {
+    retry = setTimeout(() => {
+      retry = undefined;
+      if (followUpDelay !== undefined) scheduleRetry(followUpDelay);
+      void reallocate().catch(() => {
+        if (!consumer.closed) console.warn('Video layer reallocation failed', consumer.id);
+      });
+    }, delay);
+    retry.unref();
   };
 
   consumer.on('layerschange', layers => {
@@ -44,14 +61,9 @@ export function recoverVideoLayersAfterIdle(consumer: Consumer, canForward: () =
     if (!idle) return;
     idle = false;
 
-    // Give the normal allocation and the resumed bitrate samples time to land.
-    retry = setTimeout(() => {
-      retry = undefined;
-      void reallocate().catch(() => {
-        if (!consumer.closed) console.warn('Video layer reallocation failed', consumer.id);
-      });
-    }, 1500);
-    retry.unref();
+    // Give cameras an early chance to rejoin after their first rate samples.
+    // Keep the later check for slower streams whose base layer is not yet priced.
+    scheduleRetry(450, 1050);
   });
   consumer.observer.once('close', clearRetry);
 }
