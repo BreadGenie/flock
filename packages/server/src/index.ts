@@ -24,7 +24,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
-import { recoverVideoLayersAfterIdle } from './video-layer-recovery.js';
+import { recoverVideoLayersAfterIdle, watchVideoAllocation } from './video-layer-recovery.js';
 import { openStore } from "./store.js";
 import {
   AuthError,
@@ -40,6 +40,10 @@ type Transport = mediasoup.types.WebRtcTransport;
 
 const transportCcExtension = 'http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01';
 const absSendTimeExtension = 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time';
+// The 3.32.1 feedback history includes numbered audio even when only video
+// negotiated transport-cc. Isolating video also leaves its allocation budget
+// independent of the selected microphones.
+const supportsSeparateReceive = mediasoup.version === '3.32.1';
 
 function receiverRtpCapabilities(capabilities: mediasoup.types.RtpCapabilities): mediasoup.types.RtpCapabilities {
   // The stock 3.31 Worker does not number audio in this feedback mode.
@@ -67,7 +71,7 @@ type Peer = {
   demandProtocol:boolean;
   ws: WebSocket;
   grant: Grant;
-  transports: Map<string, { transport: Transport; direction: string }>;
+  transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video' }>;
   producers: Map<string, mediasoup.types.Producer>;
   consumers: Map<string, mediasoup.types.Consumer>;
   timer?: NodeJS.Timeout;
@@ -154,6 +158,7 @@ export async function start(
   }});
   }catch(error){await processing?.close();await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
   const stallTrace = openStallTrace();
+  const videoAllocationChecks = new WeakMap<mediasoup.types.Consumer, () => void>();
   const roomKey = (p: string, r: string) => JSON.stringify([p, r]);
   const notifyLobby=(project:unknown,id:unknown)=>{
     const current=rooms.get(roomKey(String(project),String(id)));
@@ -922,6 +927,7 @@ export async function start(
                   ...relay,
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
+                  ...(supportsSeparateReceive ? { separateReceiveKinds: true } : {}),
                   producers: [...room.peers].flatMap((p) =>
                     p === peer
                       ? []
@@ -1079,6 +1085,7 @@ export async function start(
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,
+                    ...(supportsSeparateReceive ? { separateReceiveKinds: true } : {}),
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:stageView(room!),
                     memberCount:room.peers.size,
                     producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),
@@ -1088,10 +1095,16 @@ export async function start(
                 case "createTransport": {
                   if (b.direction === "recv") requireAction("subscribe");
                   if (b.direction === "send" && !peer.grant.actions.some(a=>a.startsWith("publish_"))) throw new AuthError("action_denied","publish");
+                  const receiveKind = b.receiveKind;
+                  if (receiveKind !== undefined &&
+                      (!supportsSeparateReceive || b.direction !== 'recv' || !['audio', 'video'].includes(receiveKind))) {
+                    throw new Error("Invalid receive transport kind");
+                  }
                   if (
                     !["send", "recv"].includes(b.direction) ||
                     [...peer.transports.values()].some(
-                      (t) => t.direction === b.direction,
+                      (t) => t.direction === b.direction &&
+                        (receiveKind === undefined || t.receiveKind === undefined || t.receiveKind === receiveKind),
                     )
                   )
                     throw new Error("Invalid or duplicate transport");
@@ -1108,6 +1121,7 @@ export async function start(
                   peer.transports.set(t.id, {
                     transport: t,
                     direction: b.direction,
+                    receiveKind,
                   });
                   result = {
                     id: t.id,
@@ -1194,7 +1208,11 @@ export async function start(
                         c.close();peer.consumers.delete(id);
                         send(ws,{event:"receiverPolicy",data:{producerId:c.producerId,selected:false,revision:peer.demand.revision}});
                       }else if(c.kind==='video'){
-                        const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer))await c.setPreferredLayers(layer);
+                        const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);
+                        if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer)){
+                          await c.setPreferredLayers(layer);
+                          videoAllocationChecks.get(c)?.();
+                        }
                       }
                     }
                     for(const request of peer.demand.requests(()=>videoDefaults(room!,peer!))){
@@ -1211,7 +1229,8 @@ export async function start(
                   const source = [...room.peers].find(
                     (p) => p !== peer && p.producers.has(b.producerId),
                   );
-                  if(t.direction!=='recv'||!source)throw new AuthError('scope_mismatch','Producer unavailable in this room');
+                  if(t.direction!=='recv'||!source||
+                    (t.receiveKind && t.receiveKind!==source.producers.get(b.producerId)!.kind))throw new AuthError('scope_mismatch','Producer unavailable in this room');
                   if(!selected(room,peer,b.producerId,source.producers.get(b.producerId)!.kind))throw new AuthError('policy_paused','Source outside receiver demand');
                   if (
                     [...peer.consumers.values()].some(
@@ -1229,7 +1248,7 @@ export async function start(
                   let c:mediasoup.types.Consumer|undefined;
                   try{
                     if(!peer.shard.router.canConsume({producerId:b.producerId,rtpCapabilities:b.rtpCapabilities}))throw new AuthError('scope_mismatch','Incompatible receiver');
-                    const rtpCapabilities = receiverRtpCapabilities(b.rtpCapabilities);
+                    const rtpCapabilities = t.receiveKind ? b.rtpCapabilities : receiverRtpCapabilities(b.rtpCapabilities);
                     c=await t.transport.consume({producerId:b.producerId,rtpCapabilities,paused:true,appData:{transportId:t.transport.id,remote:source.shard!==peer.shard,origin:source}});
                     c.observer.once('close',pipe.release);
                     if (stallTrace) await stallTrace.watch(c, peer.shard.worker.pid);
@@ -1245,10 +1264,13 @@ export async function start(
                   c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});
                   c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
                   const receiverRoom = room;
-                  recoverVideoLayersAfterIdle(c, () =>
+                  const canForward = () =>
                     receiver.consumers.get(c.id) === c && c.appData.ready === true &&
-                    !c.appData.testPaused && selected(receiverRoom, receiver, c.producerId, c.kind)
-                  );
+                    !c.appData.testPaused && selected(receiverRoom, receiver, c.producerId, c.kind);
+                  recoverVideoLayersAfterIdle(c, canForward);
+                  if (t.receiveKind === 'video' && c.type === 'simulcast') {
+                    videoAllocationChecks.set(c, watchVideoAllocation(c, t.transport, canForward));
+                  }
                   c.on("producerclose", () => {
                     peer!.consumers.delete(c.id);
                     send(ws, {
@@ -1330,6 +1352,7 @@ export async function start(
                   if(blackhole!==true && blackhole!==c.appData.transportId)await c.resume();
                   meter.mediaActive(peer.grant.connection);
                   c.appData.ready=true;
+                  videoAllocationChecks.get(c)?.();
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
                   break;
                 }

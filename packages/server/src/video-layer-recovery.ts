@@ -1,4 +1,80 @@
-import type { Consumer } from 'mediasoup/types';
+import type { Consumer, WebRtcTransport } from 'mediasoup/types';
+
+const allocationChecks = new WeakMap<WebRtcTransport, { at: number; pending: boolean }>();
+const allocationCheckDelays = [350, 700, 1400];
+
+export function watchVideoAllocation(
+  consumer: Consumer,
+  transport: WebRtcTransport,
+  canForward: () => boolean,
+): () => void {
+  let timer: NodeJS.Timeout | undefined;
+  let activeIngress = false;
+  let revision = 0;
+  const eligible = () =>
+    !consumer.closed && !consumer.paused && !consumer.producerPaused &&
+    !transport.closed && canForward();
+  const hasHigherIngress = (target: number) => {
+    const preferred = consumer.preferredLayers?.spatialLayer ?? -1;
+    return consumer.score.producerScores.some((score, index) => score > 0 && index > target && index <= preferred);
+  };
+
+  const schedule = (attempt: number, expectedRevision: number) => {
+    if (attempt >= allocationCheckDelays.length) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void check(attempt, expectedRevision).catch(() => {
+        if (!consumer.closed && !transport.closed) console.warn('Video allocation recheck failed', consumer.id);
+      });
+    }, allocationCheckDelays[attempt]);
+    timer.unref();
+  };
+  const check = async (attempt: number, expectedRevision: number) => {
+    if (!eligible() || expectedRevision !== revision) return;
+    if (!hasHigherIngress(consumer.currentLayers?.spatialLayer ?? -1)) {
+      schedule(attempt + 1, expectedRevision);
+      return;
+    }
+    const [state, [rate]] = await Promise.all([consumer.dump(), transport.getStats()]);
+    if (!eligible() || expectedRevision !== revision || !('targetSpatialLayer' in state) ||
+        !hasHigherIngress(state.targetSpatialLayer)) return;
+
+    const now = performance.now();
+    const last = allocationChecks.get(transport);
+    if ((!last || (!last.pending && now - last.at >= 400)) &&
+        (rate?.availableOutgoingBitrate ?? 0) > 1.25 * (rate?.rtpSendBitrate ?? 0)) {
+      const allocation = { at: now, pending: true };
+      allocationChecks.set(transport, allocation);
+      // A changed priority asks stock 3.32.1 to allocate using its current
+      // estimate. Restore the weight so the recheck has no lasting policy effect.
+      const priority = consumer.priority;
+      try {
+        await consumer.setPriority(priority === 255 ? 254 : priority + 1);
+        if (!consumer.closed && !transport.closed) await consumer.setPriority(priority);
+      } finally {
+        allocation.pending = false;
+      }
+    }
+    if (expectedRevision === revision && eligible()) schedule(attempt + 1, expectedRevision);
+  };
+  const recheck = () => {
+    clearTimeout(timer);
+    schedule(0, ++revision);
+  };
+  consumer.on('score', () => {
+    const hasIngress = consumer.score.producerScores.some(score => score > 0);
+    if (hasIngress && !activeIngress && eligible()) recheck();
+    activeIngress = hasIngress;
+  });
+  consumer.on('layerschange', layers => {
+    if (!layers && eligible() && hasHigherIngress(-1)) recheck();
+  });
+  consumer.observer.once('close', () => {
+    ++revision;
+    clearTimeout(timer);
+  });
+  return recheck;
+}
 
 export function recoverVideoLayersAfterIdle(consumer: Consumer, canForward: () => boolean): void {
   if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
