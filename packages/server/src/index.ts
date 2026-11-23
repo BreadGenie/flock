@@ -24,6 +24,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
+import { recoverVideoLayersAfterIdle } from './video-layer-recovery.js';
 import { openStore } from "./store.js";
 import {
   AuthError,
@@ -1220,6 +1221,11 @@ export async function start(
                   const receiver=peer;
                   c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});
                   c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
+                  const receiverRoom = room;
+                  recoverVideoLayersAfterIdle(c, () =>
+                    receiver.consumers.get(c.id) === c && c.appData.ready === true &&
+                    !c.appData.testPaused && selected(receiverRoom, receiver, c.producerId, c.kind)
+                  );
                   c.on("producerclose", () => {
                     peer!.consumers.delete(c.id);
                     send(ws, {
