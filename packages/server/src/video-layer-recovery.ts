@@ -1,145 +1,233 @@
 import type { Consumer, WebRtcTransport } from 'mediasoup/types';
 
-const allocationChecks = new WeakMap<WebRtcTransport, { at: number; pending: boolean }>();
-const allocationCheckDelays = [350, 700, 1400];
-
-export function watchVideoAllocation(
-  consumer: Consumer,
-  transport: WebRtcTransport,
-  canForward: () => boolean,
-): () => void {
-  let timer: NodeJS.Timeout | undefined;
-  let activeIngress = false;
-  let revision = 0;
-  const eligible = () =>
-    !consumer.closed && !consumer.paused && !consumer.producerPaused &&
-    !transport.closed && canForward();
-  const hasHigherIngress = (target: number) => {
-    const preferred = consumer.preferredLayers?.spatialLayer ?? -1;
-    return consumer.score.producerScores.some((score, index) => score > 0 && index > target && index <= preferred);
-  };
-
-  const schedule = (attempt: number, expectedRevision: number) => {
-    if (attempt >= allocationCheckDelays.length) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      void check(attempt, expectedRevision).catch(() => {
-        if (!consumer.closed && !transport.closed) console.warn('Video allocation recheck failed', consumer.id);
-      });
-    }, allocationCheckDelays[attempt]);
-    timer.unref();
-  };
-  const check = async (attempt: number, expectedRevision: number) => {
-    if (!eligible() || expectedRevision !== revision) return;
-    if (!hasHigherIngress(consumer.currentLayers?.spatialLayer ?? -1)) {
-      schedule(attempt + 1, expectedRevision);
-      return;
-    }
-    const [state, [rate]] = await Promise.all([consumer.dump(), transport.getStats()]);
-    if (!eligible() || expectedRevision !== revision || !('targetSpatialLayer' in state) ||
-        !hasHigherIngress(state.targetSpatialLayer)) return;
-
-    const now = performance.now();
-    const last = allocationChecks.get(transport);
-    if ((!last || (!last.pending && now - last.at >= 400)) &&
-        (rate?.availableOutgoingBitrate ?? 0) > 1.25 * (rate?.rtpSendBitrate ?? 0)) {
-      const allocation = { at: now, pending: true };
-      allocationChecks.set(transport, allocation);
-      // A changed priority asks stock 3.32.1 to allocate using its current
-      // estimate. Restore the weight so the recheck has no lasting policy effect.
-      const priority = consumer.priority;
-      try {
-        await consumer.setPriority(priority === 255 ? 254 : priority + 1);
-        if (!consumer.closed && !transport.closed) await consumer.setPriority(priority);
-      } finally {
-        allocation.pending = false;
-      }
-    }
-    if (expectedRevision === revision && eligible()) schedule(attempt + 1, expectedRevision);
-  };
-  const recheck = () => {
-    clearTimeout(timer);
-    schedule(0, ++revision);
-  };
-  consumer.on('score', () => {
-    const hasIngress = consumer.score.producerScores.some(score => score > 0);
-    if (hasIngress && !activeIngress && eligible()) recheck();
-    activeIngress = hasIngress;
-  });
-  consumer.on('layerschange', layers => {
-    if (!layers && eligible() && hasHigherIngress(-1)) recheck();
-  });
-  consumer.observer.once('close', () => {
-    ++revision;
-    clearTimeout(timer);
-  });
-  return recheck;
+export function supports332Receive(version: string): boolean {
+  return /^3\.32\.[1-9]\d*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
 }
 
-export function recoverVideoLayersAfterIdle(consumer: Consumer, canForward: () => boolean): void {
-  if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
+const settleMs = 450;
+const cooldownMs = 1000;
 
-  let delivered = Boolean(consumer.currentLayers);
-  let idle = false;
-  let retry: NodeJS.Timeout | undefined;
-  let reallocating = false;
+const systemClock = {
+  now: () => performance.now(),
+  schedule(delay: number, run: () => void) {
+    const timer = setTimeout(run, delay).unref();
+    return () => clearTimeout(timer);
+  },
+};
 
-  const clearRetry = () => {
-    clearTimeout(retry);
-    retry = undefined;
-  };
-  const hasIngress = () => consumer.score.producerScores.some(score => score > 0);
-  const needsAllocation = () =>
-    !consumer.closed && !consumer.paused && !consumer.producerPaused &&
-    !consumer.currentLayers && hasIngress() && canForward();
+type Observation = {
+  canForward: () => boolean;
+  scores?: readonly number[];
+  forwarded: boolean;
+  upshift?: number;
+};
 
-  const reallocate = async () => {
-    if (reallocating || !needsAllocation()) return;
-    reallocating = true;
-    try {
-      const state = await consumer.dump();
-      if (!('targetSpatialLayer' in state) || state.targetSpatialLayer !== -1 || !needsAllocation()) return;
+type Candidate = {
+  consumer: Consumer;
+  observation: Observation;
+  idleDue?: number;
+  upper?: { layer: number; due: number };
+};
 
-      // A new RTP burst can raise the Producer score before the allocator has
-      // measured the base layer. Resume asks for another allocation with the
-      // same bandwidth estimate and preferred layers.
-      await consumer.pause();
-      if (!consumer.closed && canForward()) await consumer.resume();
-    } finally {
-      reallocating = false;
+function upperLayer(scores: readonly number[], current: number, preferred: number, previous?: readonly number[]) {
+  for (let layer = Math.min(preferred, scores.length - 1); layer > current; layer--) {
+    if (scores[layer] > 0 && !(previous && previous[layer] > 0)) return layer;
+  }
+  return -1;
+}
+
+export class VideoAllocation {
+  private readonly observations = new Map<string, Observation>();
+  private readonly pending = new Map<string, Candidate>();
+  private timer?: { due: number; cancel: () => void };
+  private inFlight = false;
+  private disabled = false;
+  private nextCheck = 0;
+
+  static create(transport: WebRtcTransport, enabled: boolean, clock = systemClock) {
+    return enabled ? new VideoAllocation(transport, clock) : undefined;
+  }
+
+  private constructor(private readonly transport: WebRtcTransport, private readonly clock: typeof systemClock) {
+    transport.observer.once('close', () => {
+      this.disabled = true;
+      this.pending.clear();
+      this.observations.clear();
+      this.schedule();
+    });
+  }
+
+  register(consumer: Consumer, canForward: () => boolean) {
+    if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
+
+    const observation: Observation = { canForward, forwarded: false };
+    this.observations.set(consumer.id, observation);
+    consumer.on('score', () => this.scoreChanged(consumer, observation));
+    consumer.on('layerschange', layers => {
+      if (!layers || !observation.scores) return;
+      observation.forwarded = true;
+      if (observation.upshift !== undefined && layers.spatialLayer >= observation.upshift) {
+        observation.upshift = undefined;
+      }
+      const pending = this.pending.get(consumer.id);
+      if (!pending) return;
+      pending.idleDue = undefined;
+      if (pending.upper && layers.spatialLayer >= pending.upper.layer) pending.upper = undefined;
+      this.prune(pending);
+    });
+    consumer.observer.once('close', () => {
+      this.observations.delete(consumer.id);
+      this.drop(consumer.id);
+    });
+  }
+
+  ready(consumer: Consumer) {
+    const observation = this.observations.get(consumer.id);
+    if (!observation || observation.scores) return;
+    observation.scores = consumer.score.producerScores;
+    observation.forwarded = Boolean(consumer.currentLayers);
+  }
+
+  preferenceChanged(consumer: Consumer, previous: number | undefined) {
+    const observation = this.observations.get(consumer.id);
+    const preferred = consumer.preferredLayers?.spatialLayer;
+    if (consumer.type !== 'simulcast' || !observation?.scores || preferred === previous) return;
+
+    observation.upshift = undefined;
+    const pending = this.pending.get(consumer.id);
+    if (pending?.upper) {
+      pending.upper = undefined;
+      this.prune(pending);
     }
-  };
+    const current = consumer.currentLayers?.spatialLayer ?? -1;
+    if (preferred === undefined || previous === undefined || preferred <= previous ||
+        preferred <= current || !this.eligible(consumer, observation)) return;
 
-  const scheduleRetry = (delay: number, followUpDelay?: number) => {
-    retry = setTimeout(() => {
-      retry = undefined;
-      if (followUpDelay !== undefined) scheduleRetry(followUpDelay);
-      void reallocate().catch(() => {
-        if (!consumer.closed) console.warn('Video layer reallocation failed', consumer.id);
-      });
-    }, delay);
-    retry.unref();
-  };
+    observation.upshift = preferred;
+    const upper = upperLayer(consumer.score.producerScores, current, preferred);
+    if (upper !== -1) this.enqueue(consumer, observation, upper);
+  }
 
-  consumer.on('layerschange', layers => {
-    if (layers) {
-      delivered = true;
-      clearRetry();
-    }
-  });
-  consumer.on('score', () => {
-    if (!delivered) return;
-    if (!hasIngress()) {
-      idle = true;
-      clearRetry();
+  private scoreChanged(consumer: Consumer, observation: Observation) {
+    const previous = observation.scores;
+    if (!previous) return;
+    const scores = consumer.score.producerScores;
+    observation.scores = scores;
+    if (!this.eligible(consumer, observation) || !scores.some(score => score > 0)) {
+      this.drop(consumer.id);
       return;
     }
-    if (!idle) return;
-    idle = false;
 
-    // Give cameras an early chance to rejoin after their first rate samples.
-    // Keep the later check for slower streams whose base layer is not yet priced.
-    scheduleRetry(450, 1050);
-  });
-  consumer.observer.once('close', clearRetry);
+    const current = consumer.currentLayers?.spatialLayer ?? -1;
+    if (observation.forwarded && current === -1 && !previous.some(score => score > 0)) {
+      this.enqueue(consumer, observation);
+    }
+
+    const preferred = observation.upshift;
+    if (preferred === undefined) return;
+    const pending = this.pending.get(consumer.id);
+    if (pending?.upper && !(scores[pending.upper.layer] > 0)) {
+      pending.upper = undefined;
+      this.prune(pending);
+    }
+
+    const upper = upperLayer(scores, current, preferred, previous);
+    if (upper > (pending?.upper?.layer ?? -1)) this.enqueue(consumer, observation, upper);
+  }
+
+  private eligible(consumer: Consumer, observation: Observation) {
+    return !this.disabled && !this.transport.closed && !consumer.closed &&
+      !consumer.paused && !consumer.producerPaused && observation.canForward();
+  }
+
+  private enqueue(consumer: Consumer, observation: Observation, upper?: number) {
+    const pending = this.pending.get(consumer.id) ?? { consumer, observation };
+    const due = this.clock.now() + settleMs;
+    if (upper === undefined) pending.idleDue = due;
+    else pending.upper = { layer: upper, due };
+    this.pending.set(consumer.id, pending);
+    this.schedule();
+  }
+
+  private prune(pending: Candidate) {
+    if (pending.idleDue === undefined && !pending.upper) this.pending.delete(pending.consumer.id);
+    this.schedule();
+  }
+
+  private drop(id: string) {
+    if (this.pending.delete(id)) this.schedule();
+  }
+
+  private schedule() {
+    if (this.disabled || this.inFlight || !this.pending.size) {
+      this.timer?.cancel();
+      this.timer = undefined;
+      return;
+    }
+
+    let due = Infinity;
+    for (const { idleDue, upper } of this.pending.values()) {
+      due = Math.min(due, idleDue ?? Infinity, upper?.due ?? Infinity);
+    }
+    due = Math.max(due, this.nextCheck);
+    if (this.timer?.due === due) return;
+    this.timer?.cancel();
+    this.timer = {
+      due,
+      cancel: this.clock.schedule(Math.ceil(due - this.clock.now()), () => {
+        this.timer = undefined;
+        void this.check();
+      }),
+    };
+  }
+
+  private async check() {
+    const now = this.clock.now();
+    let trigger: Consumer | undefined;
+    for (const [id, pending] of this.pending) {
+      const { consumer, observation, upper, idleDue } = pending;
+      const idleMatured = idleDue !== undefined && idleDue <= now;
+      const upperMatured = upper !== undefined && upper.due <= now;
+      if (idleMatured) pending.idleDue = undefined;
+      if (upperMatured) pending.upper = undefined;
+      if (pending.idleDue === undefined && !pending.upper) this.pending.delete(id);
+      if (trigger || (!idleMatured && !upperMatured) || !this.eligible(consumer, observation)) continue;
+
+      const current = consumer.currentLayers?.spatialLayer ?? -1;
+      const scores = consumer.score.producerScores;
+      const recovering = idleMatured && current === -1 && scores.some(score => score > 0);
+      const upshifting = upperMatured && observation.upshift === consumer.preferredLayers?.spatialLayer &&
+        current < upper.layer && scores[upper.layer] > 0;
+      if (recovering || upshifting) trigger = consumer;
+    }
+
+    if (trigger) await this.reallocate(trigger);
+    this.schedule();
+  }
+
+  private async reallocate(consumer: Consumer) {
+    this.inFlight = true;
+    const priority = consumer.priority;
+    try {
+      await consumer.setPriority(priority === 255 ? 254 : priority + 1);
+    } catch {
+      if (!this.transport.closed && !consumer.closed) {
+        console.warn('Video allocation priority change failed', this.transport.id, consumer.id);
+      }
+    } finally {
+      if (!this.transport.closed && !consumer.closed) {
+        try {
+          await consumer.setPriority(priority);
+        } catch {
+          if (!this.transport.closed && !consumer.closed) {
+            this.disabled = true;
+            this.pending.clear();
+            console.warn('Video allocation priority restore failed', this.transport.id, consumer.id);
+          }
+        }
+      }
+      this.nextCheck = this.clock.now() + cooldownMs;
+      this.inFlight = false;
+    }
+  }
 }
