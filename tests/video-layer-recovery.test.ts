@@ -181,6 +181,62 @@ test('preference increases await a new upper encoding and ignore layers below th
   assert.deepEqual(consumer.requests, [2, 1]);
 });
 
+test('readiness settles an already positive upper encoding under the initial preference', async () => {
+  const { clock, add } = setup();
+  const consumer = new FakeConsumer();
+  consumer.preferredLayers = { spatialLayer: 2 };
+  consumer.layersChanged();
+  consumer.scoreChanged(10, 0, 10);
+  add(consumer);
+
+  assert.equal(clock.timers.size, 1);
+  await clock.tick(449);
+  assert.deepEqual(consumer.requests, []);
+  await clock.tick(1);
+  assert.deepEqual(consumer.requests, [2, 1]);
+});
+
+test('readiness waits for an upper score edge when only the base encoding is positive', async () => {
+  const { clock, add } = setup();
+  const consumer = new FakeConsumer();
+  consumer.preferredLayers = { spatialLayer: 2 };
+  consumer.layersChanged();
+  add(consumer);
+
+  assert.equal(clock.timers.size, 0);
+  consumer.layersChanged(0);
+  await clock.tick(67);
+  consumer.scoreChanged(10, 0, 10);
+  assert.equal(clock.timers.size, 1);
+  await clock.tick(449);
+  assert.deepEqual(consumer.requests, []);
+  await clock.tick(1);
+  assert.deepEqual(consumer.requests, [2, 1]);
+});
+
+test('1,000 Consumers ready together share one timer and transaction on their transport', async () => {
+  const { clock, add } = setup();
+  function join() {
+    const consumer = new FakeConsumer();
+    consumer.preferredLayers = { spatialLayer: 2 };
+    consumer.layersChanged();
+    consumer.scoreChanged(10, 10, 10);
+    return add(consumer);
+  }
+  const consumers = Array.from({ length: 1000 }, join);
+  assert.equal(clock.timers.size, 1);
+  await clock.tick(450);
+  assert.deepEqual(consumers.flatMap(c => c.requests), [2, 1]);
+  assert.equal(clock.timers.size, 0);
+
+  const later = join();
+  await clock.tick(999);
+  assert.deepEqual(later.requests, []);
+  await clock.tick(1);
+  assert.deepEqual(later.requests, [2, 1]);
+  assert.equal(clock.timers.size, 0);
+});
+
 test('idle recovery can resolve before an independent pin candidate matures', async () => {
   const { clock, add, prefer } = setup();
   const consumer = add();

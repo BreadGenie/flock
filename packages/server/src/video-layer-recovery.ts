@@ -86,6 +86,10 @@ export class VideoAllocation {
     if (!observation || observation.scores) return;
     observation.scores = consumer.score.producerScores;
     observation.forwarded = Boolean(consumer.currentLayers);
+    const preferred = consumer.preferredLayers?.spatialLayer;
+    if (consumer.type === 'simulcast' && preferred !== undefined) {
+      this.trackUpshift(consumer, observation, preferred);
+    }
   }
 
   preferenceChanged(consumer: Consumer, previous: number | undefined) {
@@ -99,9 +103,15 @@ export class VideoAllocation {
       pending.upper = undefined;
       this.prune(pending);
     }
-    const current = consumer.currentLayers?.spatialLayer ?? -1;
-    if (preferred === undefined || previous === undefined || preferred <= previous ||
-        preferred <= current || !this.eligible(consumer, observation)) return;
+    if (preferred !== undefined && previous !== undefined && preferred > previous) {
+      this.trackUpshift(consumer, observation, preferred);
+    }
+  }
+
+  private trackUpshift(consumer: Consumer, observation: Observation, preferred: number) {
+    // Before the first layerschange, sending the base encoding is ordinary startup.
+    const current = consumer.currentLayers?.spatialLayer ?? 0;
+    if (preferred <= current || !this.eligible(consumer, observation)) return;
 
     observation.upshift = preferred;
     const upper = upperLayer(consumer.score.producerScores, current, preferred);
@@ -131,7 +141,7 @@ export class VideoAllocation {
       this.prune(pending);
     }
 
-    const upper = upperLayer(scores, current, preferred, previous);
+    const upper = upperLayer(scores, Math.max(0, current), preferred, previous);
     if (upper > (pending?.upper?.layer ?? -1)) this.enqueue(consumer, observation, upper);
   }
 
