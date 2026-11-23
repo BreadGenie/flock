@@ -42,6 +42,9 @@ const transportCcExtension = 'http://www.ietf.org/id/draft-holmer-rmcat-transpor
 const absSendTimeExtension = 'http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time';
 
 function receiverRtpCapabilities(capabilities: mediasoup.types.RtpCapabilities): mediasoup.types.RtpCapabilities {
+  // The stock 3.31 Worker does not number audio in this feedback mode.
+  if (!mediasoup.version.startsWith('3.32.')) return capabilities;
+
   const codecs = capabilities.codecs ?? [];
   const extensions = capabilities.headerExtensions ?? [];
   const audio = codecs.filter(codec => codec.kind === 'audio');
