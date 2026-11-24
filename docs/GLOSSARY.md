@@ -97,6 +97,10 @@ _Avoid_: Media Session, logical publication
 The offered Publications available to a participant, independently of which ones its Receiver Demand selects.
 _Avoid_: Received tracks, Participant Roster
 
+**Authority Renewal**:
+The application of a fresh grant to an existing Participant Connection, retaining its identity and the media the grant still permits.
+_Avoid_: Rejoin, Publication Activation
+
 **Transport Lifecycle**:
 The creation, use, replacement and disposal of a Participant Connection's send and receive transports.
 _Avoid_: Participant Connection, Publication Activation
