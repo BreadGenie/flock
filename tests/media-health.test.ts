@@ -65,6 +65,7 @@ function fixture() {
     consumers: [...consumers.values()].map(c => ({id: c.id, paused: false})),
   });
   let readEvidence = async () => evidence();
+  let waitForRecreation = async () => {};
   const health = new MediaHealth({
     isCurrent: candidate => candidate === generation,
     isJoined: () => true,
@@ -89,6 +90,11 @@ function fixture() {
     repairReceiver: async (action, producer) => {
       wire.push(action);
       if (action === 'request_keyframe') return;
+      if (action === 'recreate_consumer') {
+        const original = consumers.get(producer.id);
+        await waitForRecreation();
+        if (consumers.get(producer.id) !== original) return consumers.get(producer.id);
+      }
       const replacement = receiver('receiver-' + ++consumerVersion);
       consumers.set(producer.id, replacement);
       return replacement;
@@ -103,7 +109,8 @@ function fixture() {
   return {
     health, publications, consumers, actions, errors, wire, delayedStats, evidence,
     startSender: () => publications.set('camera', sender()),
-    startReceiver: () => {paused = false; consumers.set('remote-publication', receiver()); health.noteSubscription('remote-publication');},
+    startReceiver: (id?: string) => {paused = false; consumers.set('remote-publication', receiver(id)); health.noteSubscription('remote-publication');},
+    waitForRecreation: (wait: typeof waitForRecreation) => {waitForRecreation = wait;},
     step: async (n = 1) => {for (let i = 0; i < n; i++) await health.sample(generation);},
     ingress: (value: boolean) => {sampleIngress = value;},
     busy: () => {busy = true;},
@@ -218,4 +225,33 @@ test('an evidence reply from a superseded activation does not update health or r
   assert.equal(f.health.lastEvidence, undefined);
   assert.deepEqual(f.health.snapshot(), []);
   assert.deepEqual(f.wire, []);
+});
+
+test('recreation from a superseded activation leaves the new Consumer repair budget fresh', async () => {
+  const f = fixture();
+  f.startReceiver();
+  await f.step(8);
+  assert.equal(f.health.snapshot()[0].attempts, 1);
+
+  const entered = pending<void>();
+  const finish = pending<void>();
+  f.waitForRecreation(() => {
+    entered.resolve();
+    return finish.promise;
+  });
+  const sampling = f.step();
+  await entered.promise;
+
+  f.supersede();
+  f.startReceiver('new-consumer');
+  assert.deepEqual(f.health.snapshot(), []);
+  finish.resolve();
+  await sampling;
+  assert.deepEqual(f.health.snapshot(), []);
+
+  f.waitForRecreation(async () => {});
+  await f.step(6);
+  assert.equal(f.health.snapshot()[0].attempts, 0);
+  await f.step();
+  assert.deepEqual(f.wire, ['request_keyframe', 'recreate_consumer', 'request_keyframe']);
 });
