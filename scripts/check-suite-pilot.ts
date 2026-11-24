@@ -1,3 +1,4 @@
+import {suitePilotTurn} from './turn-config.mjs';
 // Verify the actual persistent local pilot. Never print account credentials.
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
@@ -13,7 +14,7 @@ const browser=await chromium.launch({headless:true,args:['--use-fake-device-for-
 const pages=[];
 const relay=process.env.PILOT_CHECK_ICE==='relay';
 const sessions: {project:string;session:string}[]=[];
-const relayMin=50650,relayMax=50799;
+const {minPort:relayMin,maxPort:relayMax}=suitePilotTurn;
 try{
  for(const [user,password] of Object.entries(state.accounts)){
   const context=await browser.newContext({permissions:['microphone','camera']});
