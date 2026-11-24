@@ -1,6 +1,6 @@
 # 0027 — Use stock mediasoup with no fork
 
-Jetbridge pins the unmodified upstream mediasoup 3.31.0 Node bindings and
+Jetbridge pins the unmodified upstream mediasoup 3.32.1 Node bindings and
 Worker. The gateway and independent supervisor enforce deadlines and close
 expired media resources under [decision 0029](0029-gateway-media-authority.md).
 
@@ -39,7 +39,7 @@ Yarn locks the upstream npm package. The installer skips npm's Worker download
 and fetches the official Linux x64 kernel-6 Worker archive from the upstream
 release. The pin selects the same asset on kernel 6 and kernel 7 so the gateway
 and deployments all verify the previously qualified binary SHA-256
-`a1010026e5ea8a46d00a08fa4c853a6b222c177a1adbd14d14a65604a5474a82`.
+`10f54b0ba51e762dbb2b7f636af3650b46f5324f8c69194693671b9fa4873b92`.
 The gateway uses the public `createWorker` factory and verifies the binary
 before startup and replacement.
 

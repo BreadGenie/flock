@@ -21,3 +21,24 @@ export function configureOwnedTurn(config, passwordFile, cliPort, lines, cliMaxO
     `cli-max-output-sessions=${cliMaxOutputSessions}`, 'max-allocate-lifetime=300',
   ].join('\n')+'\n');
 }
+
+// Each configured URL can allocate one UDP relay port per peer connection,
+// even when the client reaches coturn over TCP. Budget both receives plus
+// the send connection and an overlapping send ICE restart per participant.
+function splitReceiveTurnProfile(participants, urls, minPort, maxPort) {
+  const userQuota = (2 + 1 + 1) * urls.length;
+  const totalQuota = participants * userQuota;
+  if (totalQuota > maxPort - minPort + 1)
+    throw new Error('Split receive TURN quota exceeds the relay port pool');
+  return Object.freeze({ urls: Object.freeze(urls), minPort, maxPort, userQuota, totalQuota });
+}
+
+// The pilot room permits 25 participants. The cross-host browser fixture
+// provisions two participants in browser_boot.py.
+export const suitePilotTurn = splitReceiveTurnProfile(25, [
+  'turn:103.48.90.246:13479?transport=udp',
+  'turn:103.48.90.246:13479?transport=tcp',
+], 50650, 50849);
+export const suiteCrosshostTurn = splitReceiveTurnProfile(2, [
+  'turn:103.48.90.246:13478?transport=udp',
+], 50620, 50640);

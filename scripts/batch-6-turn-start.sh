@@ -3,10 +3,10 @@ set -euo pipefail
 hostname
 docker exec -i jetbridge-batch6-stack /work/python/bin/python3.14 - <<'PY'
 from pathlib import Path
-repo=Path('/home/t3code/projects/jetbridge');secret=(repo/'.dev/data/turn-secret').read_text().strip()
-lines=['listening-ip=127.0.0.1','relay-ip=127.0.0.1','listening-port=3478','min-port=52000','max-port=52999','no-tls','realm=jetbridge-scale','use-auth-secret','static-auth-secret='+secret,'no-multicast-peers','no-tcp-relay','user-quota=8','total-quota=64','relay-threads=2','allow-loopback-peers','allowed-peer-ip=127.0.0.1','denied-peer-ip=0.0.0.0-255.255.255.255','denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff','pidfile=/work/run/turn-private.pid','log-file=stdout','simple-log']
+# The direct-UDP scale matrix advertises no TURN URLs. This listener only
+# answers the private binding probe below and has zero relay participants.
+lines=['listening-ip=127.0.0.1','listening-port=3478','stun-only','no-tls','no-dtls','no-cli','pidfile=/work/run/turn-private.pid','log-file=stdout','simple-log']
 p=Path('/work/private-turn.conf');p.write_text('\n'.join(lines)+'\n');p.chmod(0o600)
-print('PRIVATE_TURN_CONFIG_WRITTEN',str(p),'secret omitted')
 PY
 docker exec -d -e LD_LIBRARY_PATH=/home/t3code/projects/jetbridge/.dev/turn/lib -e JETBRIDGE_DATA_DIR=/home/t3code/projects/jetbridge/.dev/data jetbridge-batch6-stack bash -c '/home/t3code/projects/jetbridge/.dev/turn/bin/turnserver -c /work/private-turn.conf > /work/logs/turn-corrected.log 2>&1'
 docker exec -i jetbridge-batch6-stack /work/python/bin/python3.14 - <<'PY'
