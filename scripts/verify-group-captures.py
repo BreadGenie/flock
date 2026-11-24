@@ -29,7 +29,7 @@ def frames(path):
 
 
 def audio(path, retired=False):
-    library = ctypes.CDLL(str(ROOT / '.dev/pulse-deps/root/usr/lib/x86_64-linux-gnu/libopus.so.0'))
+    library = ctypes.CDLL(str(ROOT / '.dev/browser-deps/pulse-deps/root/usr/lib/x86_64-linux-gnu/libopus.so.0'))
     library.opus_decoder_create.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
     library.opus_decoder_create.restype = ctypes.c_void_p
     library.opus_decode_float.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_int, ctypes.c_int]

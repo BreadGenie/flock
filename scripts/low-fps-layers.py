@@ -57,11 +57,11 @@ def select_worker(tree, package, env):
 
 
 def firefox_audio(tmp, env, stack):
-    lib = ab.ROOT / ".dev/pulse-deps/root/usr/lib"
+    lib = ab.ROOT / ".dev/browser-deps/pulse-deps/root/usr/lib"
     pulse_modules = lib / "pulse-17.0+dfsg1/modules"
     env["LD_LIBRARY_PATH"] = ":".join(map(str, [
         lib / "x86_64-linux-gnu", lib / "x86_64-linux-gnu/pulseaudio", pulse_modules,
-        ab.ROOT / ".dev/firefox-deps/root/usr/lib/x86_64-linux-gnu",
+        ab.ROOT / ".dev/browser-deps/firefox-deps/root/usr/lib/x86_64-linux-gnu",
         env.get("LD_LIBRARY_PATH", ""),
     ])).rstrip(":")
     sock = tmp / "pulse.sock"

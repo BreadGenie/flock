@@ -410,11 +410,11 @@ def main():
                      "SEAMLESS_GAP_INTERVALS", "SEAMLESS_PACKET_OUTPUT", "SEAMLESS_TEST_RTC_PORT", "SEAMLESS_TEST_STALL"):
             env.pop(name, None)
         if args.browser == "firefox":
-            lib = ROOT / ".dev/pulse-deps/root/usr/lib"
+            lib = ROOT / ".dev/browser-deps/pulse-deps/root/usr/lib"
             pulse_modules = lib / "pulse-17.0+dfsg1/modules"
             env["LD_LIBRARY_PATH"] = ":".join(map(str, [
                 lib / "x86_64-linux-gnu", lib / "x86_64-linux-gnu/pulseaudio", pulse_modules,
-                ROOT / ".dev/firefox-deps/root/usr/lib/x86_64-linux-gnu",
+                ROOT / ".dev/browser-deps/firefox-deps/root/usr/lib/x86_64-linux-gnu",
                 env.get("LD_LIBRARY_PATH", ""),
             ])).rstrip(":")
             sock = Path(tmp) / "pulse.sock"
