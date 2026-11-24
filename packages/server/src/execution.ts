@@ -12,7 +12,7 @@ export type ExecutionShard={id:string;generation:string;project:string;session:s
 export function workerPortPlan(base:number,count:number,production=true){
  if(!Number.isSafeInteger(count)||count<1||count>32)throw Error('Worker count must be an integer from 1 to 32');
  const ports=Array.from({length:count},(_,i)=>base+i);
- if(!Number.isSafeInteger(base)||ports.some(p=>p<1024||p>65535||(p>=50200&&p<=50400)||(production&&p>=50090&&p<=50199)))throw Error('Worker port plan overlaps a reserved range or is invalid');
+ if(!Number.isSafeInteger(base)||ports.some(p=>p<1024||p>65535||(p>=50200&&p<=50478)||(production&&p>=50090&&p<=50199)))throw Error('Worker port plan overlaps a reserved range or is invalid');
  return ports;
 }
 const codecs:NonNullable<mediasoup.types.RouterOptions['mediaCodecs']>=[{kind:'audio',mimeType:'audio/opus',clockRate:48000,channels:2},{kind:'video',mimeType:'video/VP8',clockRate:90000,parameters:{'x-google-start-bitrate':1000}}];

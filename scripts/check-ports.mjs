@@ -10,7 +10,7 @@ const ports=workerPortPlan(Number(env.RTC_PORT),Number(env.JETBRIDGE_WORKERS??Ma
 const bindings=[['tcp',env.SERVER_PORT,'127.0.0.1'],['tcp',env.DEMO_PORT,'127.0.0.1'],...ports.map(port=>['udp',port,env.RTC_LISTEN_IP??'127.0.0.1'])];
 if(turn){
  bindings.push(['tcp',env.TURN_PORT,turnIP],['udp',env.TURN_PORT,turnIP],['tcp',env.TURN_TLS_PORT,turnIP],['tcp',env.TURN_CLI_PORT??5766,'127.0.0.1']);
- const lo=Number(env.TURN_MIN_PORT??50200), hi=Number(env.TURN_MAX_PORT??50400);
+ const lo=Number(env.TURN_MIN_PORT??50200), hi=Number(env.TURN_MAX_PORT??50478);
  if(lo>hi || hi-lo>10000) throw Error('Invalid TURN relay range');
  for(let p=lo;p<=hi;p++)bindings.push(['udp',p,turnIP]);
 }
