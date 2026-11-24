@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {EventEmitter} from 'node:events';
 import assert from 'node:assert/strict';
 import {Call} from '../packages/sdk-core/src/index.js';
 import {Producer} from '../node_modules/mediasoup-client/lib/Producer.js';
@@ -8,6 +9,15 @@ class Track extends EventTarget {
  stop(){this.stops++;this.readyState='ended';}
 }
 const make=(track:any,id='p')=>new Producer({id,localId:'0',track,rtpParameters:{} as any,stopTracks:false});
+async function scriptSend(c:any,id:string){
+ const send=Object.assign(new EventEmitter(),{
+  id:'send',direction:'send',observer:new EventEmitter(),
+  produce:async({track}:any)=>make(track,id),
+  close(){this.observer.emit('close');},
+ });
+ c.createMediaDevice=async()=>({load:async()=>{},createSendTransport:()=>send});
+ await c.transports.prepare({rtpCapabilities:{}},new Set(['publish_audio']),{iceServers:[]},c.generation);
+}
 // The real dependency completion seam: queue resolved, Producer not assigned yet.
 // Private setup only supplies authenticated media ownership, without sockets/devices.
 for(const transfer of ['renewal-retained','renewal-published','repair-retained','repair-published','leave','unpublish'])test(`resolved AwaitQueue replacement respects ${transfer} ownership`,async()=>{
@@ -47,10 +57,10 @@ test('rollback failure retires broken Producer and retains old live capture afte
  assert.equal(errors.length,1);assert.match(errors[0].message,/rollback/);
  const original=globalThis.MediaStream;globalThis.MediaStream=class {constructor(public tracks:any[]){}getTracks(){return this.tracks;}} as any;
  try {
-  c.send={produce:async({track}:any)=>make(track,'reconciled')};
+  await scriptSend(c,'reconciled');
   assert.equal(await c.publishMic(),old);assert.equal(c.publications.get('mic').track,old);assert.equal(old.readyState,'live');assert.equal(c.retained.size,0);
   await c.unpublish('mic');assert.equal(old.stops,1);assert.equal(c.retained.size,0);
- }finally{c.send=undefined;globalThis.MediaStream=original;}
+ }finally{await c.leave();globalThis.MediaStream=original;}
 });
 test('superseded native replacement rolls back to working input when newer acquisition fails',async()=>{
  const old=new Track(),candidate=new Track(),p=make(old),c:any=new Call();c.state='joined';c.publications.set('mic',p);c.request=async()=>({});
@@ -69,10 +79,10 @@ test('renewal republish keeps retained ownership while waiting for obsolete repl
  p.on('@replacetrack',(_t,ok)=>{release=ok;entered();});
  try{
   const first=c.replaceInput('mic','candidate').catch((e:Error)=>e);await started;
-  c.generation++;c.retained.set('mic',old);p.close();c.publications.clear();c.send={produce:async({track}:any)=>make(track,'renewed')};
+  c.generation++;c.retained.set('mic',old);p.close();c.publications.clear();await scriptSend(c,'renewed');
   const next=c.publishMic();assert.equal(c.retained.get('mic'),old);release();assert.match((await first).message,/superseded/);
   assert.equal(await next,old);assert.equal(c.publications.get('mic').track,old);assert.equal(old.readyState,'live');assert.equal(c.retained.size,0);assert.equal(candidate.stops,1);
-  c.send=undefined;await c.leave();assert.equal(old.stops,1);
+  await c.leave();assert.equal(old.stops,1);
  }finally{globalThis.MediaStream=original;}
 });
 for(const owner of ['retained','published'])test(`candidate transferred after Producer completion remains live under ${owner} owner`,async()=>{

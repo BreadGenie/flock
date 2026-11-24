@@ -5,6 +5,9 @@ export type {Caption,CaptionEvent,CaptionStatus,CaptionsState} from './captions.
 import {RoomDataClient} from "./room-data.js";
 export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
+import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
+import {renewMedia, type MediaRenewalReply} from "./renewal.js";
+import {MediaHealth, sourceCounters, type SenderRepair, type ReceiverRepair, type ProducerEvidence} from "./media-health.js";
 export class AuthorizationError extends Error {
   constructor(
     public readonly code: string,
@@ -58,15 +61,6 @@ const authCodes = new Set([
   "session_ended",
   "session_required",
 ]);
-function sourceCounters(rows:any[],type:string){
-  const reports=rows.filter(r=>r.type===type&&!r.isRemote);
-  const result:Record<string,number|undefined>={};
-  for(const field of ['packetsSent','bytesSent','packetsReceived','bytesReceived','framesEncoded','framesDecoded','totalAudioEnergy']){
-    const values=reports.map(r=>r[field]).filter((v):v is number=>typeof v==='number'&&Number.isFinite(v));
-    result[field]=values.length?values.reduce((a,b)=>a+b,0):undefined;
-  }
-  return result;
-}
 /** Immutable authority selected by the trusted backend, independent of placement. */
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
 export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1}> & SessionIdentity;
@@ -394,18 +388,32 @@ export class Call {
     return work;
   }
   private localConnection?:string;
-  private serverEvidence: any;
   private lastCloseReason?:string;
-  private seenProducers = new Set<string>();
-  private serverPackets = new Map<string,number>();
-  private healthTimer?: ReturnType<typeof setTimeout>;
-  private healthEpoch = 0;
-  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; started?:boolean; confirmed?:boolean; maxAttempts?:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
+  private health = new MediaHealth<Source,types.Producer,types.Consumer>({
+    isCurrent:generation=>generation===this.generation,
+    isJoined:()=>this.state==='joined',
+    hidden:()=>typeof document!=="undefined" && document.visibilityState==="hidden",
+    evidence:()=>this.request("mediaEvidence",{detail:'health'}),
+    publications:()=>this.publications,
+    consumers:()=>this.consumers,
+    receiveTransports:()=>{const [,recv,audio]=this.transports.all();return [recv,audio];},
+    receiveSlot:kind=>this.transports.receiveSlot(kind),
+    sourceActive:producer=>this.sourceActive(producer),
+    policyPaused:id=>this.policyPaused.has(id),
+    tombstoned:id=>this.tombstones.has(id),
+    subscribe:producer=>this.subscribe(producer.id,producer.connection,producer.kind),
+    closeConsumer:(id,consumer)=>this.closeHealthConsumer(id,consumer),
+    repairSender:(action,source,producer,track,generation)=>this.repairHealthSender(action,source,producer,track,generation),
+    repairReceiver:(action,producer,consumer,generation)=>this.repairHealthReceiver(action,producer,consumer,generation),
+    finishSample:()=>this.pruneActivityMeters(),
+    measure:(id,phase,work)=>this.measureHealthPhase(id,phase,work),
+    observeStats:rows=>this.recordNativeStats(rows),
+    onUpdate:()=>this.onMediaHealth?.(this.mediaHealth()),
+    record:(id,action)=>this.recordHealth(id,action),
+    exhausted:()=>this.reportError(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted")),
+  });
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
-  private transportRepairs = new Set<string>();
-  private mediaIce: {iceServers:RTCIceServer[];iceTransportPolicy?:"all"|"relay"} = {iceServers:[]};
   private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
-  private statsReads = new WeakMap<object,Promise<any[]>>();
   private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
   private healthPhases: {at:number;endedAt:number;ms:number;activation:number;id:string;phase:string}[] = [];
   private layerSyncs = new Map<string,{spatial?:number;changedAt:number;revision:number;pending:boolean;timer?:ReturnType<typeof setTimeout>}>();
@@ -466,31 +474,18 @@ export class Call {
     finally{this.recordHealthPhase(id,phase,at,activation);}
   }
   /** Per-path evidence, independent of signaling join state. */
-  mediaHealth() {return [...this.healthPaths].map(([id,p])=>({id,state:p.state,attempts:p.attempts,packets:p.packets,expectedActivity:p.expectedActivity}));}
+  mediaHealth() {return this.health.snapshot();}
   private recordHealth(id:string, action:string) {
     this.healthEvents.push({at:Date.now(),activation:this.generation,id,action});
     if(this.healthEvents.length>60)this.healthEvents.shift();
   }
-  private async boundedStats(media: {getStats():Promise<RTCStatsReport>}): Promise<any[]> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let pending=this.statsReads.get(media);
-    if(!pending){
-      pending=media.getStats().then(r=>[...r.values()]).catch(()=>[]);
-      this.statsReads.set(media,pending);
-      const read=pending;
-      void pending.finally(()=>{if(this.statsReads.get(media)===read)this.statsReads.delete(media);});
+  private recordNativeStats(rows:any[]) {
+    for(const r of rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
+      const values:Record<string,number>={};
+      for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
+      this.reportMedia.push({at:Date.now(),kind:r.kind==='audio'?'audio':'video',values});
     }
-    try {
-      const rows=await this.measureHealthPhase('id' in media?String(media.id):'native','native_stats',()=>Promise.race([pending!,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]));
-      for(const r of rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
-        const values:Record<string,number>={};
-        for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
-        this.reportMedia.push({at:Date.now(),kind:r.kind==='audio'?'audio':'video',values});
-      }
-      this.reportMedia=this.reportMedia.slice(-64);return rows;
-    }
-    catch {return [];}
-    finally {clearTimeout(timer);}
+    this.reportMedia=this.reportMedia.slice(-64);
   }
   private sourceActive(p:types.Producer): boolean {
     const track=p.track;
@@ -524,189 +519,78 @@ export class Call {
     return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
   }
   private senderRepairs=new Map<types.Producer,{done:Promise<void>;renewed:boolean}>();
-  private startHealth() {
-    clearTimeout(this.healthTimer);
-    const epoch=++this.healthEpoch, generation=this.generation;
-    const tick=async()=>{
-      if(epoch!==this.healthEpoch || generation!==this.generation || this.state!=="joined")return;
-      const started=performance.now();
-      try {await this.measureHealthPhase('health','sample',()=>this.sampleHealth(generation));} catch { /* unavailable is unknown */ }
-      if(epoch===this.healthEpoch && generation===this.generation)this.onMediaHealth?.(this.mediaHealth());
-      // The sample's native/signaling work belongs inside the cadence. Adding
-      // another full interval stretches every confidence and escalation window.
-      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,Math.max(0,500-(performance.now()-started)));
-    };
-    this.healthTimer=setTimeout(tick,500);
+  private async repairHealthSender(action:SenderRepair,source:Source,p:types.Producer,track:MediaStreamTrack,generation:number) {
+    if(action==='replace_track'){
+      let repaired!:()=>void;
+      const repair={done:new Promise<void>(resolve=>{repaired=resolve;}),renewed:false};
+      this.senderRepairs.set(p,repair);
+      try {
+        this.retained.set(source,track);
+        await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
+        if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){
+          if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();return;
+        }
+        await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
+        if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
+          // Renewal used to restore disabled encoders by republishing. Repair
+          // only this faulty source and retain its exact receiver demand.
+          const parameters=p.rtpSender.getParameters(),layer=this.senderDemand.get(p.id)?.layer??2;
+          parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});
+          await p.rtpSender.setParameters(parameters);
+        }
+      } catch(error) {
+        if(generation!==this.generation || this.publications.get(source)!==p){
+          if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
+        }
+        else if(!p.track)await p.replaceTrack({track});
+        throw error;
+      } finally {
+        this.senderRepairs.delete(p);repaired();
+        if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
+      }
+      return;
+    }
+    if(action==='restart_send_ice' && this.transports.send){
+      const send=this.transports.send,iceParameters=await this.request("restartIce",{transportId:send.id});
+      if(generation===this.generation && this.transports.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
+      return;
+    }
+    if(action==='replace_send_transport'){
+      await this.measureHealthPhase(p.id,'replace_send_transport',()=>this.replaceMediaTransport("send",generation));
+      return this.publications.get(source);
+    }
+    this.retained.set(source,track);this.publications.delete(source);p.close();
+    await this.request("closeProducer",{producerId:p.id});
+    if(generation!==this.generation || !this.desired.has(source))return;
+    await this.measureHealthPhase(p.id,'republish',()=>this.publish(source));
+    const replacement=this.publications.get(source);
+    // Republish keeps capture activity observation when it retains the track.
+    if(replacement?.track===track){
+      const video=this.videoMeters.get(p.id);
+      if(video){this.videoMeters.delete(p.id);this.videoMeters.set(replacement.id,video);}
+      const audio=this.meters.get(p.id);
+      if(audio){this.meters.delete(p.id);this.meters.set(replacement.id,audio);}
+    }
+    return replacement;
   }
-  private async sampleHealth(generation:number) {
-    if(typeof document!=="undefined" && document.visibilityState==="hidden"){for(const p of this.healthPaths.values()){p.flat=0;p.moving=0;p.packets=undefined;if(p.state!=="exhausted")p.state="unknown";}return;}
-    // A snapshot may not delete Consumers announced while that read was pending.
-    const inventoryConsumers=[...this.consumers];
-    let evidence:any;
-    try {evidence=await this.request("mediaEvidence",{detail:'health'});}catch{}
-    if(generation!==this.generation)return;
-    this.serverEvidence=evidence;
-    for(const [source,p] of this.publications){
-      // Exact SFU ingress is already the preferred source counter. A native
-      // sender-stats fallback must not delay receive health when it is present.
-      const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
-      const rows=typeof ingress==='number'?[]:await this.boundedStats(p);
-      if(generation!==this.generation)return;
-      const r=sourceCounters(rows,"outbound-rtp");
-      const active=this.sourceActive(p);
-      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active,typeof ingress==="number"?"ingress":"sender");
-      // Preserve the initial three-second confidence window; confirmed
-      // escalations need only two observations at the faster sample cadence.
-      // After republish, a fresh flat RTP observation plus ongoing capture
-      // confirms the earlier repairs failed; do not repeat their confidence wait.
-      if(!path || path.flat<(path.confirmed?(path.attempts===3?1:2):6) || path.attempts>=4 || this.publications.get(source)!==p)continue;
-      path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
-      this.recordHealth(p.id,["replace_track","restart_send_ice","republish","replace_send_transport"][path.attempts-1]);
-      const track=p.track;
-      if(!track)continue;
-      if(path.attempts===1){
-        let repaired!:()=>void;
-        const repair={done:new Promise<void>(resolve=>{repaired=resolve;}),renewed:false};
-        this.senderRepairs.set(p,repair);
-        try {
-          this.retained.set(source,track);
-          await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
-          if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){
-            if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();continue;
-          }
-          await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
-          if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
-            // Renewal used to restore disabled encoders by republishing. Repair
-            // only this faulty source and retain its exact receiver demand.
-            const parameters=p.rtpSender.getParameters(),layer=this.senderDemand.get(p.id)?.layer??2;
-            parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});
-            await p.rtpSender.setParameters(parameters);
-          }
-        } catch(error) {
-          if(generation!==this.generation || this.publications.get(source)!==p){
-            if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
-          }
-          else if(!p.track)await p.replaceTrack({track});
-          throw error;
-        } finally {
-          this.senderRepairs.delete(p);repaired();
-          if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
-        }
-      }else if(path.attempts===2 && this.send){
-        const send=this.send,iceParameters=await this.request("restartIce",{transportId:send.id});
-        if(generation===this.generation && this.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
-      }else if(path.attempts===4){
-        await this.measureHealthPhase(p.id,'replace_send_transport',()=>this.replaceMediaTransport("send",generation));
-        const replacement=this.publications.get(source);
-        if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-        return;
-      }else{
-        this.retained.set(source,track);this.publications.delete(source);p.close();
-        await this.request("closeProducer",{producerId:p.id});
-        if(generation===this.generation && this.desired.has(source)){
-          await this.measureHealthPhase(p.id,'republish',()=>this.publish(source));
-          const replacement=this.publications.get(source);
-          if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-          // Republish retains the capture track. Preserve its independent
-          // activity observer while resetting the new activation's RTP baseline.
-          if(replacement?.track===track){
-            const video=this.videoMeters.get(p.id);
-            if(video){this.videoMeters.delete(p.id);this.videoMeters.set(replacement.id,video);}
-            const audio=this.meters.get(p.id);
-            if(audio){this.meters.delete(p.id);this.meters.set(replacement.id,audio);}
-          }
-        }
-      }
+  private closeHealthConsumer(id:string,c:types.Consumer) {
+    this.consumers.delete(id);c.close();this.onTrackClosed?.(id);
+    return this.request("closeConsumer",{consumerId:c.id});
+  }
+  private async repairHealthReceiver(action:ReceiverRepair,producer:ProducerEvidence,c:types.Consumer,generation:number) {
+    if(action==='request_keyframe'){await this.requestVideoKeyFrame(c);return;}
+    if(action==='replace_recv_transport'){
+      await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport(this.transports.receiveSlot(c.kind),generation));
+      return this.consumers.get(producer.id);
     }
-    if(evidence){
-      // A transport snapshot reads the native connection once instead of once
-      // per track. Receiver identities fence every counter in the shared report.
-      const [videoRows,audioRows]=await Promise.all([
-        this.recv?this.boundedStats(this.recv):[],
-        this.recvAudio?this.boundedStats(this.recvAudio):[],
-      ]);
-      if(generation!==this.generation)return;
-      for(const producer of evidence.producers){
-        if(producer.connection===evidence.connection||this.policyPaused.has(producer.id))continue;
-        if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
-        const packets=sourceCounters(producer.stats,"inbound-rtp").packetsReceived;
-        const previous=this.serverPackets.get(producer.id);
-        if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
-        if(!this.seenProducers.has(producer.id) && !this.tombstones.has(producer.id))this.subscribe(producer.id,producer.connection,producer.kind);
-        const c=this.consumers.get(producer.id);
-        if(!c)continue;
-        const ssrcs=new Set(c.rtpParameters.encodings?.flatMap(e=>typeof e.ssrc==='number'?[e.ssrc]:[])??[]);
-        const receiveRows=this.separateReceiveKinds && c.kind==='audio' ? audioRows : videoRows;
-        const rows=receiveRows.length?receiveRows.filter(r=>r.type==='inbound-rtp' &&
-          (ssrcs.has(r.ssrc)||r.trackIdentifier===c.track.id)):await this.boundedStats(c);
-        if(generation!==this.generation)return;
-        const r=rows.find(r=>r.type==="inbound-rtp");
-        // Sparse DTX and static sources provide insufficient evidence of expected media.
-        const eligible=!producer.paused && typeof packets==="number" && typeof previous==="number" && packets-previous>5;
-        // A natively muted receiver plus positive exact-Producer ingress is
-        // independent evidence of no delivery, even before its first RTP report.
-        const paused=evidence.consumers.find((v:any)=>v.id===c.id)?.paused===true;
-        const count=(c.kind==="video" ? r?.framesDecoded : r?.packetsReceived) ?? ((paused||c.track.muted)?0:undefined);
-        const path=this.observeHealth(c.id,count,eligible);
-        // A second recreation on the same failed video transport adds no repair.
-        if(path)path.maxAttempts=c.kind==="video"?3:4;
-        if(!path || path.flat<(path.confirmed?2:6) || path.attempts>=(path.maxAttempts??4) || this.consumers.get(producer.id)!==c)continue;
-        path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
-        if(c.kind==="video" && path.attempts===1){
-          this.recordHealth(c.id,"request_keyframe");
-          await this.requestVideoKeyFrame(c);continue;
-        }
-        if(path.attempts===path.maxAttempts){
-          this.recordHealth(c.id,"replace_recv_transport");
-          await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport(this.separateReceiveKinds && c.kind==='audio' ? 'recv-audio' : 'recv',generation));
-          const replacement=this.consumers.get(producer.id);
-          if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-          return;
-        }
-        this.recordHealth(c.id,"recreate_consumer");
-        this.consumers.delete(producer.id);c.close();this.onTrackClosed?.(producer.id);
-        await this.request("closeConsumer",{consumerId:c.id});
-        if(generation!==this.generation || this.tombstones.has(producer.id))continue;
-        this.subscribe(producer.id,producer.connection,producer.kind);await this.subscriptions;
-        const replacement=this.consumers.get(producer.id);
-        if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-      }
-      const current=new Set([...this.publications.values(),...this.consumers.values()].map(p=>p.id));
-      for(const id of this.healthPaths.keys())if(!current.has(id))this.healthPaths.delete(id);
-      const known=new Set<string>(evidence.producers.map((p:any)=>p.id));
-      for(const [id,c] of inventoryConsumers)if(!known.has(id)&&!this.policyPaused.has(id)&&this.consumers.get(id)===c){
-        this.consumers.delete(id);c.close();this.onTrackClosed?.(id);
-        await this.request("closeConsumer",{consumerId:c.id});
-      }
-      for(const id of this.serverPackets.keys())if(!known.has(id))this.serverPackets.delete(id);
-      for(const id of this.seenProducers)if(!known.has(id))this.seenProducers.delete(id);
-    }
+    await this.closeHealthConsumer(producer.id,c);
+    if(generation!==this.generation || this.tombstones.has(producer.id))return;
+    this.subscribe(producer.id,producer.connection,producer.kind);await this.subscriptions;
+    return this.consumers.get(producer.id);
+  }
+  private pruneActivityMeters() {
     for(const [id,meter] of this.videoMeters)if(![...this.publications.values()].some(p=>p.id===id)){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(id);}
     for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
-  }
-  private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver") {
-    let path=this.healthPaths.get(id);
-    if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
-    // A positive counter proves this activation has started; subsequent stalls
-    // need confidence, not a fresh initial-media startup grace.
-    if(typeof packets==="number" && packets>0)path.started=true;
-    // Sender egress and SFU ingress do not share a counter baseline.
-    if(path.counterOrigin!==counterOrigin){path.counterOrigin=counterOrigin;path.packets=undefined;path.reset=false;path.flat=0;path.moving=0;}
-    path.expectedActivity=eligible?"active":"unknown";
-    if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;
-    if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
-    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible || path.reset){if(path.state!=="exhausted")path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
-    if(packets>path.packets){path.flat=0;if(++path.moving>=3){path.state="healthy";path.confirmed=false;}}
-    else if(path.started || path.attempts>0 || Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
-    path.packets=packets;
-    if(path.flat>=(path.confirmed?2:6) && path.attempts>=(path.maxAttempts??4)){
-      path.state="exhausted";
-      if(!path.reported){
-        path.reported=true;
-        this.recordHealth(id,"exhausted");this.reportError(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
-      }
-    }
-    return path;
   }
   private recoveryEpoch = 0;
   private recovering = false;
@@ -724,24 +608,13 @@ export class Call {
   onError?: (error: Error) => void;
   onStateChange?: (state: State) => void;
   private socket?: WebSocket;
-  private device?: Device;
-  private send?: types.Transport;
-  private recv?: types.Transport;
-  private recvAudio?: types.Transport;
-  private separateReceiveKinds = false;
-
-  private receiveTransport(kind: string | undefined) {
-    return this.separateReceiveKinds && kind === 'audio' ? this.recvAudio : this.recv;
-  }
-
-  private receiveTransportRequest(direction: 'recv' | 'recv-audio' | 'send') {
-    if (direction === 'send') return {direction};
-    return {direction:'recv', ...(this.separateReceiveKinds ? {receiveKind:direction==='recv-audio'?'audio':'video'} : {})};
-  }
-
-  private mediaTransports() {
-    return [this.send, this.recv, this.recvAudio];
-  }
+  private transports = new TransportLifecycle({
+    createDevice: () => this.createMediaDevice(),
+    isCurrent: generation => generation === this.generation,
+    obsoleteSetup: () => new JetbridgeError("obsolete_activation", "Media setup superseded"),
+    recordPhase: (id, phase, at, generation) => this.recordHealthPhase(id, phase, at, generation),
+    request: (method, data) => this.request(method, data),
+  });
   private generation = 0;
   private tombstones = new Set<string>();
   private sequence = 0;
@@ -775,8 +648,8 @@ export class Call {
     const kind=this.announced.get(p.id)?.kind;
     // Audio Selection can announce readiness before the publication arrives.
     // Wait for its kind before choosing a dedicated receive transport.
-    if(this.separateReceiveKinds&&!kind)return;
-    if(!this.receiveTransport(kind)||this.state!=='joined'){
+    if(!this.transports.canRoute(kind))return;
+    if(!this.transports.receive(kind)||this.state!=='joined'){
       if(!this.buffered.some(b=>b.id===p.id))this.buffered.push({...p,expected:true});
     }else this.subscribe(p.id,p.connection,kind);
   }
@@ -838,14 +711,24 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
         // can reset unrelated Firefox receive reports and delay speaker reuse.
         const {producerId,selected,connection}=m.data;
         this.policySelection.set(producerId,selected);
-        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.track.enabled=true;}else {this.seenProducers.delete(producerId);this.queuePublication({id:producerId,connection,expected:true});}}
-        else {this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.track.enabled=false;else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
+        if(selected){
+          this.policyPaused.delete(producerId);
+          const c=this.consumers.get(producerId);
+          this.health.demandChanged(producerId,true,c?.id);
+          if(c)c.track.enabled=true;
+          else this.queuePublication({id:producerId,connection,expected:true});
+        }else{
+          this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);
+          const c=this.consumers.get(producerId);
+          this.health.demandChanged(producerId,false,c?.id);
+          if(c){if(c.kind==='audio')c.track.enabled=false;else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}
+        }
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
         this.queuePublication(m.data);
@@ -1038,112 +921,53 @@ export class Call {
     this.applySharedStage(joined.sharedStage);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
     const ice = {iceServers:this.renewalIceServers(joined.iceServers??[]), iceTransportPolicy:this.options.iceTransportPolicy};
-    this.mediaIce=ice;
     if(this.actions.size===0){
+      this.transports.ice=ice;
       this.localConnection=joined.connection;
       this.applySharedStage(joined.sharedStage);
       await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
-      const device = await this.createMediaDevice();
-      check();
-      this.device = device;
-      this.separateReceiveKinds = joined.separateReceiveKinds === true && device.handlerName === 'Firefox120';
-      await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
-      check();
-      if ([...this.actions].some(a => a.startsWith("publish_"))) {
-        const sendOptions = await this.request("createTransport", {direction:"send"});
-        check();
-        this.send = this.device.createSendTransport({...sendOptions, ...ice});
-      }
-      if (this.actions.has("subscribe")) {
-        const recvOptions = await this.request("createTransport", this.receiveTransportRequest("recv"));
-        check();
-        this.recv = this.device.createRecvTransport({...recvOptions, ...ice});
-        if(this.separateReceiveKinds){
-          const audioOptions = await this.request("createTransport", this.receiveTransportRequest("recv-audio"));
-          check();
-          this.recvAudio = this.device.createRecvTransport({...audioOptions, ...ice});
-        }
-      }
-      for (const t of this.mediaTransports()){
-        if(!t)continue;
-        t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${t.direction}:${state}`,Date.now(),generation));
-        t.observer.on('close',()=>this.recordHealthPhase(t.id,`${t.direction}:closed`,Date.now(),generation));
-        t.on("connect", ({ dtlsParameters }, ok, fail) => {
-          if (generation !== this.generation) return fail(new Error("Obsolete transport"));
-          this.request("connectTransport", {
-            transportId: t.id,
-            dtlsParameters,
-          }).then(() => ok(), fail);
-        });
-      }
-      const send = this.send;
-      send?.on("produce", ({ kind, rtpParameters, appData }, ok, fail) => {
-        if (generation !== this.generation) return fail(new Error("Obsolete transport"));
-        this.request("produce", {
-          transportId: send.id,
-          kind,
-          rtpParameters,source:appData.source,
-        }).then(ok, fail);
-      });
-      this.localConnection=joined.connection;
-      await this.trackRosterSize(joined);
-      if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
-      check();this.change("joined");
-      const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
-      for(const p of startup){
-        if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&this.announced.get(p.id)?.source!=='screen'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
-        this.queuePublication(p);
-      }
-      await this.subscriptions;
-      this.startHealth();
+    await this.transports.prepare(joined,this.actions,ice,generation);
+    check();this.localConnection=joined.connection;
+    await this.trackRosterSize(joined);
+    if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
+    check();this.change("joined");
+    const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
+    for(const p of startup){
+      if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&this.announced.get(p.id)?.source!=='screen'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
+      this.queuePublication(p);
+    }
+    await this.subscriptions;
+    this.health.start(this.generation);
   }
   /** Replace only the exhausted direction; native close remains authority gated. */
-  private async replaceMediaTransport(direction:"send"|"recv"|"recv-audio", generation:number) {
-    if(generation!==this.generation || this.renewing)return;
-    if(this.transportRepairs.has(direction))return;
-    this.transportRepairs.add(direction);
-    const old=direction==="send"?this.send:direction==="recv-audio"?this.recvAudio:this.recv;
-    if(!old || !this.device)return;
-    if(direction==="send"){
-      for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
-      this.publications.clear();this.send=undefined;
-    }else{
-      if(direction==='recv-audio')this.recvAudio=undefined;else this.recv=undefined;
+  private async replaceMediaTransport(slot:TransportSlot, generation:number) {
+    if(this.renewing)return;
+    const transport=await this.transports.replace(slot,generation,()=>{
+      if(slot==='send'){
+        for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
+        this.publications.clear();
+        return;
+      }
+      const owns=(kind?:string)=>this.transports.receiveSlot(kind)===slot;
       for(const [id,c] of this.consumers){
-        if(this.separateReceiveKinds && (direction==='recv-audio')!==(c.kind==='audio'))continue;
+        if(!owns(c.kind))continue;
         c.close();this.consumers.delete(id);this.onTrackClosed?.(id);
       }
-      if(!this.separateReceiveKinds || direction==='recv-audio')this.closeRetiredAudio();
+      if(owns('audio'))this.closeRetiredAudio();
       for(const id of this.pendingSubscriptions.keys()){
-        if(!this.separateReceiveKinds || (direction==='recv-audio')===(this.announced.get(id)?.kind==='audio'))this.pendingSubscriptions.delete(id);
+        if(owns(this.announced.get(id)?.kind))this.pendingSubscriptions.delete(id);
       }
-      if(!this.separateReceiveKinds)this.subscriptions=Promise.resolve();
-    }
-    old.close();await this.request("closeTransport",{transportId:old.id});
-    if(generation!==this.generation)return;
-    const options=await this.request("createTransport",this.receiveTransportRequest(direction));
-    if(generation!==this.generation){await this.request("closeTransport",{transportId:options.id});return;}
-    const t=direction==="send"?this.device.createSendTransport({...options,...this.mediaIce}):this.device.createRecvTransport({...options,...this.mediaIce});
-    t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${direction}:${state}`,Date.now(),generation));
-    t.observer.on('close',()=>this.recordHealthPhase(t.id,`${direction}:closed`,Date.now(),generation));
-    t.on("connect",({dtlsParameters},ok,fail)=>{
-      if(generation!==this.generation)return fail(new Error("Obsolete transport"));
-      this.request("connectTransport",{transportId:t.id,dtlsParameters}).then(ok,fail);
+      if(owns('audio')&&owns('video'))this.subscriptions=Promise.resolve();
     });
-    if(direction==="send"){
-      this.send=t;
-      t.on("produce",({kind,rtpParameters,appData},ok,fail)=>{
-        if(generation!==this.generation)return fail(new Error("Obsolete transport"));
-        this.request("produce",{transportId:t.id,kind,rtpParameters,source:appData.source}).then(ok,fail);
-      });
+    if(!transport||generation!==this.generation)return;
+    if(slot==='send'){
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
     }else{
-      if(direction==='recv-audio')this.recvAudio=t;else this.recv=t;
       const evidence=await this.request("mediaEvidence",{detail:'health'});
       if(generation!==this.generation)return;
-      for(const p of evidence.producers)if(p.connection!==evidence.connection&&!this.tombstones.has(p.id)&&this.receiveTransport(p.kind)===t)this.subscribe(p.id,p.connection,p.kind);
+      for(const p of evidence.producers)if(p.connection!==evidence.connection&&!this.tombstones.has(p.id)&&this.transports.receive(p.kind)===transport)this.subscribe(p.id,p.connection,p.kind);
       await this.subscriptions;
     }
   }
@@ -1169,7 +993,7 @@ export class Call {
     if (this.state !== "joined" || !this.options.recovery)
       throw new JetbridgeError("invalid_state", "Joined call and fresh-grant callback required");
     const generation = this.generation;
-    let renewed: any;
+    let renewed!: MediaRenewalReply;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const grant = await this.options.recovery.freshGrant("renew");
@@ -1187,13 +1011,38 @@ export class Call {
       }
     }
     if (generation !== this.generation) return;
+    await renewMedia(renewed,{
+      isCurrent:()=>generation===this.generation,
+      applyActions:actions=>this.applyRenewedActions(actions),
+      transports:this.transports,
+      selectIceServers:iceServers=>this.renewalIceServers(iceServers),
+      senderRepairs:()=>this.senderRepairs.values(),
+      restartIce:transportId=>this.request('restartIce',{transportId}),
+      selectionFailed:()=>new JetbridgeError('ice_refresh_failed','Fresh relay path not selected'),
+      expand:reply=>this.transports.expand(reply,this.actions,generation,async()=>{
+        this.health.clearSubscriptions();this.registerPublications(reply.producers??[]);
+        for(const p of reply.producers??[])this.queuePublication(p);
+        await this.subscriptions;
+      }),
+      restoreSubscriptions:async reply=>{
+        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();
+        this.registerPublications(reply.producers??[]);
+        for(const p of reply.producers??[])this.queuePublication(p);
+        await this.subscriptions;
+      },
+      schedule:expires=>this.scheduleRenewal(expires),
+      close:()=>{this.socket?.close();this.dispose();},
+      reportError:error=>this.reportError(error),
+    });
+  }
+  private applyRenewedActions(actions:string[]) {
     clearTimeout(this.renewalTimer);
     // Renewal keeps the media activation and its transport callbacks alive.
     // Pending input replacements retain the existing renewal cancellation rule;
     // pending first publication is still owned by its original capture intent.
     for (const source of this.publications.keys()) this.sourceIntents.delete(source);
     const subscribed=this.actions.has("subscribe");
-    this.actions = new Set(renewed.actions);
+    this.actions = new Set(actions);
     for (const source of [...this.desired]) {
       const action = source === "mic" ? "publish_audio" : source === "screen" ? "publish_screen" : "publish_video";
       if (this.actions.has(action) && (source !== "camera" || this.actions.has("publish_screen"))) continue;
@@ -1209,67 +1058,7 @@ export class Call {
       this.consumers.clear();this.closeRetiredAudio();
     }
     this.emitLocalTracks();
-    const refreshIce=renewed.relayUnavailable!==true;
-    if(refreshIce)this.mediaIce={...this.mediaIce,iceServers:this.renewalIceServers(renewed.iceServers??[])};
-    try {
-      const repairs=[...this.senderRepairs.values()].map(repair=>{repair.renewed=true;return repair.done;});
-      const blockedSender=repairs.length>0;
-      const refresh=this.mediaTransports().map(async (transport,index)=>{
-        if(!refreshIce)return;
-        if(index===0 && blockedSender)await Promise.all(repairs);
-        if(generation!==this.generation)return;
-        if(!transport || transport.closed)return;
-        const previous=await this.relayState(transport);
-        if(generation!==this.generation || transport.closed)return;
-        await transport.updateIceServers({iceServers:this.mediaIce.iceServers});
-        if(generation!==this.generation || transport.closed)return;
-        const iceParameters=await this.request('restartIce',{transportId:transport.id});
-        if(generation!==this.generation || transport.closed)return;
-        await transport.restartIce({iceParameters});
-        if(previous?.relay){
-          // SDP completion precedes nomination. Keep media on the old path
-          // until the fresh allocation is selected, rather than reporting a
-          // completed credential rollover while still using an old allocation.
-          const deadline=Date.now()+5000;
-          while(generation===this.generation && !transport.closed){
-            const current=await this.relayState(transport);
-            if(current && (previous.ufrag&&current.ufrag?previous.ufrag!==current.ufrag:previous.id!==current.id))break;
-            // Firefox reuses the stats ID for a new TURN/TCP or TLS allocation.
-            // Its relay port still identifies the new allocation.
-            if(previous.port && current?.port && previous.port!==current.port)break;
-            if(Date.now()>=deadline)throw new JetbridgeError('ice_refresh_failed','Fresh relay path not selected');
-            await new Promise(resolve=>setTimeout(resolve,20));
-          }
-        }
-      });
-      if(blockedSender){
-        // A native track-detach repair may be awaiting completion on the send
-        // queue. The fresh authority ACK must not wait for that source repair.
-        // Keep its ICE update queued on the same transport and fence failures.
-        void refresh[0].catch(error=>{if(generation===this.generation){this.socket?.close();this.dispose();this.reportError(error as Error);}});
-        await Promise.all(refresh.slice(1));
-      }else await Promise.all(refresh);
-      if(generation!==this.generation)return;
-      // A grant may add an entire direction that did not exist at admission.
-      if(!this.send && [...this.actions].some(a=>a.startsWith('publish_'))) await this.addRenewedDirection('send',generation,renewed);
-      if(!this.recv && this.actions.has('subscribe')) await this.addRenewedDirection('recv',generation,renewed);
-      if(generation!==this.generation)return;
-      if(!subscribed && this.actions.has('subscribe')){
-        this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();
-        this.registerPublications(renewed.producers??[]);
-        for(const p of renewed.producers??[])this.queuePublication(p);
-        await this.subscriptions;
-      }
-      if(generation!==this.generation)return;
-      this.scheduleRenewal(renewed.expires_at);
-    } catch(error) {if(generation===this.generation){this.socket?.close();this.dispose();}throw error;}
-  }
-  private async relayState(transport:types.Transport):Promise<{id:string;ufrag?:string;port?:number;relay:boolean}|undefined>{
-    const stats=await transport.getStats(),rows=[...stats.values()];
-    const active=rows.find(row=>row.type==='transport'&&row.selectedCandidatePairId);
-    const pair=active?stats.get(active.selectedCandidatePairId):rows.find(row=>row.type==='candidate-pair'&&row.selected===true)??rows.find(row=>row.type==='candidate-pair'&&row.nominated&&row.state==='succeeded');
-    const local=pair&&stats.get(pair.localCandidateId);
-    return local?{id:local.id,ufrag:local.usernameFragment,port:local.port,relay:local.candidateType==='relay'}:undefined;
+    return subscribed;
   }
   private async createMediaDevice():Promise<Device>{
     const {Device}=await import('mediasoup-client');
@@ -1295,48 +1084,10 @@ export class Call {
       return !protocol || (protocol==='tls'?url.startsWith('turns:'):url.startsWith('turn:')&&url.includes(`transport=${protocol}`));
     })})).filter(server=>server.urls.length);
   }
-  private async addRenewedDirection(direction:"send"|"recv"|"recv-audio",generation:number,renewed:any){
-    if(generation!==this.generation)return;
-    // Permission expansion may add a previously unauthorized direction.
-    if(!this.device){
-      const device=await this.createMediaDevice();
-      if(generation!==this.generation)return;
-      this.device=device;
-      this.separateReceiveKinds = renewed.separateReceiveKinds === true && device.handlerName === 'Firefox120';
-      await this.device.load({routerRtpCapabilities:renewed.rtpCapabilities});
-    }
-    if(generation!==this.generation)return;
-    const options=await this.request('createTransport',this.receiveTransportRequest(direction));
-    if(generation!==this.generation){await this.request('closeTransport',{transportId:options.id});return;}
-    const t=direction==='send'?this.device.createSendTransport({...options,...this.mediaIce}):this.device.createRecvTransport({...options,...this.mediaIce});
-    t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${direction}:${state}`,Date.now(),generation));
-    t.observer.on('close',()=>this.recordHealthPhase(t.id,`${direction}:closed`,Date.now(),generation));
-    t.on('connect',({dtlsParameters},ok,fail)=>{
-      if(generation!==this.generation)return fail(new Error('Obsolete transport'));
-      this.request('connectTransport',{transportId:t.id,dtlsParameters}).then(ok,fail);
-    });
-    if(direction==='send'){
-      this.send=t;
-      t.on('produce',({kind,rtpParameters,appData},ok,fail)=>{
-        if(generation!==this.generation)return fail(new Error('Obsolete transport'));
-        this.request('produce',{transportId:t.id,kind,rtpParameters,source:appData.source}).then(ok,fail);
-      });
-    }else if(direction==='recv-audio'){
-      this.recvAudio=t;
-    }else {
-      this.recv=t;
-      if(this.separateReceiveKinds && !this.recvAudio)await this.addRenewedDirection('recv-audio',generation,renewed);
-      if(generation!==this.generation)return;
-      this.seenProducers.clear();this.registerPublications(renewed.producers??[]);
-      for(const p of renewed.producers??[])this.queuePublication(p);
-      await this.subscriptions;
-    }
-  }
-
   /** Refresh ICE credentials on established transports without a new connection. */
   async restartIce() {
     if (this.state !== 'joined') throw new JetbridgeError('invalid_state','Join before restarting ICE');
-    const results = await Promise.allSettled(this.mediaTransports().map(async transport => {
+    const results = await Promise.allSettled(this.transports.all().map(async transport => {
       if (!transport || transport.closed) return;
       const iceParameters = await this.request('restartIce',{transportId:transport.id});
       await transport.restartIce({iceParameters});
@@ -1347,11 +1098,12 @@ export class Call {
   async selectedCandidates() {
     const result = [];
     let hasReceivePair = false;
-    for (const transport of this.mediaTransports()) {
+    const transports=this.transports.all(), [,,audio]=transports;
+    for (const transport of transports) {
       if (!transport) continue;
       // Report one selected pair per direction. Use the audio receive pair
       // when the video receive transport has yet to nominate a pair.
-      if (transport === this.recvAudio && hasReceivePair) continue;
+      if (transport === audio && hasReceivePair) continue;
       const stats = await transport.getStats();
       const rows = [...stats.values()];
       const transportStats = rows.find(row => row.type === "transport" && row.selectedCandidatePairId);
@@ -1395,18 +1147,18 @@ export class Call {
   private pendingSubscriptions=new Map<string,Promise<void>>();
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
     if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
-    this.seenProducers.add(id);
-    const generation = this.generation, recv = this.receiveTransport(kind), device = this.device;
-    const current = () => generation === this.generation && this.receiveTransport(kind) === recv &&
+    this.health.noteSubscription(id);
+    const generation = this.generation, recv = this.transports.receive(kind);
+    const current = () => generation === this.generation && this.transports.receive(kind) === recv &&
       this.state === "joined" && this.actions.has("subscribe") && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
     const work=(async () => {
-      if (!current() || this.consumers.has(id) || !recv || !device) return;
+      if (!current() || this.consumers.has(id) || !recv) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
         try {
           const options = await this.request("consume", {
-            transportId: recv.id, producerId: id, rtpCapabilities: device.rtpCapabilities,
+            transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
           });
           serverId = options.id;
           if (!current()) return;
@@ -1427,7 +1179,7 @@ export class Call {
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
-            if (generation === this.generation && this.receiveTransport(kind)===recv) {
+            if (generation === this.generation && this.transports.receive(kind)===recv) {
               try {
                 await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
               } catch (error) {
@@ -1465,10 +1217,10 @@ export class Call {
       throw new JetbridgeError("invalid_state", "Join before publishing");
     if (this.publications.has(source))
       return this.publications.get(source)!.track!;
-    if (!this.send) throw new AuthorizationError("action_denied", "Publication is not authorized");
-    const generation = this.generation, send = this.send;
+    if (!this.transports.send) throw new AuthorizationError("action_denied", "Publication is not authorized");
+    const generation = this.generation, send = this.transports.send;
     const current = () => generation === this.generation && this.state === "joined" &&
-      this.sourceIntents.get(source) === intent && this.send === send;
+      this.sourceIntents.get(source) === intent && this.transports.send === send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
     // Keep the transfer owner until produce commits, including while waiting
     // for an obsolete replacement to release the source tail.
@@ -1567,7 +1319,7 @@ export class Call {
       }
       const meter=this.videoMeters.get(producer.id);if(meter){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(producer.id);}
       const audio=this.meters.get(producer.id);if(audio){void audio.context.close();this.meters.delete(producer.id);}
-      this.healthPaths.delete(producer.id);
+      this.health.forgetPath(producer.id);
       if(oldProcessing && oldProcessing!==candidate){this.disposeProcessor(source,oldProcessing);oldProcessing.raw.stop();if(oldProcessing.track!==old)oldProcessing.track.stop();}
       old?.stop();
       for(const extra of stream.getTracks())if(extra!==track)extra.stop();
@@ -1624,7 +1376,7 @@ export class Call {
   async createProblemReport():Promise<string>{
     const allowedStates=['new','connecting','connected','disconnected','failed','closed','checking','completed'];
     const media=await Promise.all([...this.publications.values(),...this.consumers.values()].slice(0,32).map(async m=>{
-      const rows=await this.boundedStats(m);
+      const rows=await this.health.readStats(m);
       return rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4).map(r=>{
         const values:Record<string,number>={};
         for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
@@ -1651,7 +1403,7 @@ export class Call {
       const media=[...this.publications].map(([source,p])=>({direction:"send",source,producerId:p.id,consumerId:undefined as string|undefined,kind:p.kind,track:p.track,media:p as types.Producer|types.Consumer}));
       media.push(...[...this.consumers].map(([id,c])=>({direction:"recv",source:undefined as any,producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c})));
       return Promise.all(media.slice(0,32).map(async entry=>{
-        const rows=await this.boundedStats(entry.media);
+        const rows=await this.health.readStats(entry.media);
         const r=entry.direction==="send"?sourceCounters(rows,"outbound-rtp"):rows.find(r=>r.type==="inbound-rtp"&&!r.isRemote);
         const counters:Record<string,number|null>={};
         for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
@@ -1671,8 +1423,8 @@ export class Call {
       }
       return {...row,delta};
     });
-    const paths=await Promise.all(this.mediaTransports().filter((t):t is types.Transport=>!!t).map(async t=>{
-      const rows=await this.boundedStats(t);
+    const paths=await Promise.all(this.transports.all().filter((t):t is types.Transport=>!!t).map(async t=>{
+      const rows=await this.health.readStats(t);
       const selected=rows.find(r=>r.type==="transport"&&r.selectedCandidatePairId)?.selectedCandidatePairId;
       const pair=rows.find(r=>r.id===selected)||rows.find(r=>r.type==="candidate-pair"&&(r.selected||(r.nominated&&r.state==="succeeded")));
       const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
@@ -1680,7 +1432,7 @@ export class Call {
     }));
     // Background health uses the cheap source/selection projection. A problem
     // report explicitly requests the full OS/Worker observations once.
-    let diagnosticEvidence=this.serverEvidence;
+    let diagnosticEvidence=this.health.lastEvidence;
     if(this.state==='joined'&&this.socket?.readyState===WebSocket.OPEN){
       try{diagnosticEvidence=await this.request('mediaEvidence');}catch{}
     }
@@ -1769,11 +1521,10 @@ export class Call {
     this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
-    this.transportRepairs.clear();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();
-    ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
+    this.health.reset();
     for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
     this.sourceIntents.clear();
     this.sourceTails.clear();this.senderRepairs.clear();
@@ -1789,14 +1540,7 @@ export class Call {
     for (const c of this.consumers.values()) c.close();
     this.publications.clear();this.emitLocalTracks();this.onMediaHealth?.([]);
     this.consumers.clear();
-    this.send?.close();
-    this.recv?.close();
-    this.recvAudio?.close();
-    this.send = undefined;
-    this.recv = undefined;
-    this.recvAudio = undefined;
-    this.separateReceiveKinds = false;
-    this.device = undefined;
+    this.transports.dispose();
     this.buffered = [];
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);

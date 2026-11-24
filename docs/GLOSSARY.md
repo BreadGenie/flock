@@ -97,6 +97,26 @@ _Avoid_: Media Session, logical publication
 The offered Publications available to a participant, independently of which ones its Receiver Demand selects.
 _Avoid_: Received tracks, Participant Roster
 
+**Authority Renewal**:
+The application of a fresh grant to an existing Participant Connection, retaining its identity and the media the grant still permits.
+_Avoid_: Rejoin, Publication Activation
+
+**Transport Lifecycle**:
+The creation, use, replacement and disposal of a Participant Connection's send and receive transports.
+_Avoid_: Participant Connection, Publication Activation
+
+**Transport Slot**:
+A place for one transport on a Participant Connection, identified by send or receive direction and, for split receive, by media kind.
+_Avoid_: Publication, Consumer
+
+**Media Health**:
+The observed delivery state of a Publication Activation or Consumer, assessed using media progress and evidence of expected activity.
+_Avoid_: Signalling state, connection status
+
+**Bounded Repair**:
+A limited sequence of recovery attempts for an impaired media path. An exhausted path reports its outcome and keeps its attempt history.
+_Avoid_: Authority Renewal, rejoin
+
 **Counter Origin**:
 The observation point and counter family used for a media-health baseline, such as SDK sender RTP, SFU Producer ingress, or native receiver decode. Changing origins starts a fresh baseline; comparing their totals does not establish a counter reset or packet loss.
 _Avoid_: Publication Activation, accepted usage

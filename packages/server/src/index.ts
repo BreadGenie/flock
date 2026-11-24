@@ -26,6 +26,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
 import { supports332Receive, VideoAllocation } from './video-layer-recovery.js';
 import { openStore } from "./store.js";
+import {renewParticipantConnection} from "./renewal.js";
 import {
   AuthError,
   scope,
@@ -1022,43 +1023,24 @@ export async function start(
                 case "rosterSnapshot": result=readRoster!(b);break;
                 case "rosterDeltas": result=room.roster.deltas(b.cursor,Math.max(1,Math.min(64,Number.isSafeInteger(b.limit)?b.limit:64)));break;
                 case "renew": {
-                  const before = bootMs();
-                  const g = await store.call<Grant>("consume-grant", {token:b.token,project:peer.grant.project,room:peer.grant.room,protocol:1,renew_connection:peer.grant.connection,operation_id:randomUUID()});
-                  pool.assertAuthority();
-                  if (bootMs() >= peer.authority) throw new AuthError("authority_expired","Late renewal");
-                  // Apply the new policy before extending any native deadline.
-                  // A reduced grant cannot borrow its old authority's streams.
-                  const demoted=peer.grant.role==='cohost'&&g.role==='member';
-                  peer.grant = g;
-                  if(demoted)room.captions.remove(g.connection);
-                  room.captions.authorityChanged(g.connection);
-                  let stopped=false;
-                  for(const [id,p] of peer.producers){
-                    const allowed=p.kind==='audio'?g.actions.includes('publish_audio'):
-                      p.appData.source==='screen'?g.actions.includes('publish_screen'):
-                      g.actions.includes('publish_video')&&g.actions.includes('publish_screen');
-                    if(allowed)continue;
-                    // Close denied endpoint Consumers explicitly so the
-                    // inventory broadcast is the single removal notification.
-                    for(const receiver of room.peers)for(const c of [...receiver.consumers.values()])if(c.producerId===id)c.close();
-                    p.close();peer.producers.delete(id);stopped=true;
-                    for(const other of room.peers)if(other!==peer)send(other.ws,{event:'producerClosed',data:{id}});
-                  }
-                  if(!g.actions.includes('subscribe'))for(const [id,c] of peer.consumers){
-                    c.close();peer.consumers.delete(id);stopped=true;
-                    send(ws,{event:'receiverEvicted',data:{producerId:c.producerId}});
-                  }
-                  if(stopped)await pool.barrier();
-                  reconcileAudio(room);reconcileVideo(room);recomputeStage(room);
-                  const next = before + (g.exp*1000-Date.now()) - 100;
-                  for (const {transport} of peer.transports.values()) await deadlines(transport,next,peer.shard.lease);
-                  peer.grant = g; peer.authority = next;
-                  if(peer.producers.size)await refreshOrigins(room,peer);
-                  pool.assertAuthority();
-                  const relay=turn.credentials(g);
-                  meter.renew(g.connection,g.exp);
-                  clearTimeout(peer.timer);
-                  peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
+                  const {grant:g,relay}=await renewParticipantConnection(peer,room.peers,b.token,{
+                    nowBoot:bootMs,nowWall:Date.now,
+                    consumeGrant:request=>store.call<Grant>("consume-grant",request),
+                    assertAuthority:()=>pool.assertAuthority(),
+                    refreshCaptions:(connection,demoted)=>{
+                      if(demoted)room!.captions.remove(connection);
+                      room!.captions.authorityChanged(connection);
+                    },
+                    producerClosed:(receiver,id)=>send(receiver.ws,{event:'producerClosed',data:{id}}),
+                    receiverEvicted:producerId=>send(ws,{event:'receiverEvicted',data:{producerId}}),
+                    barrier:()=>pool.barrier(),
+                    reconcile:()=>{reconcileAudio(room!);reconcileVideo(room!);recomputeStage(room!);},
+                    deadline:deadlines,
+                    refreshOrigins:()=>refreshOrigins(room!,peer!),
+                    relay:grant=>turn.credentials(grant),
+                    meterRenewal:(connection,exp)=>meter.renew(connection,exp),
+                    expire:()=>expire(peer!,room!,"grant_expired"),
+                  });
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,
                     ...(receive332 ? { separateReceiveKinds: true } : {}),

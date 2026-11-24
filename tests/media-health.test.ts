@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {MediaHealth, type ProducerEvidence} from '../packages/sdk-core/src/media-health.js';
+
+function pending<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(ok => {resolve = ok;});
+  return {promise, resolve};
+}
+
+const report = (...rows: object[]) => new Map(rows.map((row, i) => [String(i), row])) as RTCStatsReport;
+const yieldTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+
+function fixture() {
+  let generation = 1;
+  let packets = 0;
+  let selected = true;
+  let policyPaused = false;
+  let captureActive = true;
+  let sampleIngress = true;
+  let hidden = false;
+  let nativeSenderReads = 0;
+  const actions: [string, string][] = [];
+  const errors: Error[] = [];
+  const wire: string[] = [];
+  const publications = new Map<string, ReturnType<typeof sender>>();
+  const consumers = new Map<string, ReturnType<typeof receiver>>();
+  let paused = true;
+  const delayedStats = pending<RTCStatsReport>();
+  let busy = false;
+  let producerVersion = 0;
+  let consumerVersion = 0;
+
+  function sender(id = 'sender') {
+    return {
+      id, track: {},
+      getStats: async () => {
+        nativeSenderReads++;
+        return busy ? delayedStats.promise : report({type: 'outbound-rtp', packetsSent: 100});
+      },
+    };
+  }
+  function receiver(id = 'receiver') {
+    return {
+      id, kind: 'video', track: {id: 'track', muted: false}, rtpParameters: {encodings: [{ssrc: 42}]},
+      getStats: async () => assert.fail('Use the shared receive report'),
+    };
+  }
+  const primary = {
+    id: 'primary-transport',
+    getStats: async () => report({type: 'inbound-rtp', ssrc: 43, framesDecoded: 80}, {type: 'inbound-rtp', ssrc: 42, framesDecoded: 4}),
+  };
+  const evidence = () => ({
+    connection: 'local',
+    producers: [
+      ...[...publications.values()].map((p): ProducerEvidence => ({
+        id: p.id, connection: 'local', kind: 'video',
+        stats: sampleIngress ? [{type: 'inbound-rtp', packetsReceived: 100}] : [],
+      })),
+      ...[...consumers.keys()].map((id): ProducerEvidence => ({
+        id, connection: 'remote', kind: 'video', expected: selected, paused,
+        stats: [{type: 'inbound-rtp', packetsReceived: packets += 10}],
+      })),
+    ],
+    consumers: [...consumers.values()].map(c => ({id: c.id, paused: false})),
+  });
+  let readEvidence = async () => evidence();
+  const health = new MediaHealth({
+    isCurrent: candidate => candidate === generation,
+    isJoined: () => true,
+    hidden: () => hidden,
+    evidence: () => readEvidence(),
+    publications: () => publications,
+    consumers: () => consumers,
+    receiveTransports: () => [primary, undefined],
+    receiveSlot: () => 'recv',
+    sourceActive: () => captureActive,
+    policyPaused: () => policyPaused,
+    tombstoned: () => false,
+    subscribe: p => {wire.push('subscribe ' + p.id); health.noteSubscription(p.id);},
+    closeConsumer: async id => {consumers.delete(id);},
+    repairSender: async (action, source) => {
+      wire.push(action);
+      if (action !== 'republish' && action !== 'replace_send_transport') return;
+      const replacement = sender('sender-' + ++producerVersion);
+      publications.set(source, replacement);
+      return replacement;
+    },
+    repairReceiver: async (action, producer) => {
+      wire.push(action);
+      if (action === 'request_keyframe') return;
+      const replacement = receiver('receiver-' + ++consumerVersion);
+      consumers.set(producer.id, replacement);
+      return replacement;
+    },
+    finishSample: () => {},
+    measure: (_id, _phase, work) => work(),
+    observeStats: () => {},
+    onUpdate: () => {},
+    record: (id, action) => actions.push([id, action]),
+    exhausted: () => {errors.push(Object.assign(Error('Media recovery exhausted'), {code: 'media_recovery_exhausted'}));},
+  });
+  return {
+    health, publications, consumers, actions, errors, wire, delayedStats, evidence,
+    startSender: () => publications.set('camera', sender()),
+    startReceiver: () => {paused = false; consumers.set('remote-publication', receiver()); health.noteSubscription('remote-publication');},
+    step: async (n = 1) => {for (let i = 0; i < n; i++) await health.sample(generation);},
+    ingress: (value: boolean) => {sampleIngress = value;},
+    busy: () => {busy = true;},
+    nativeSenderReads: () => nativeSenderReads,
+    activity: (value: boolean) => {captureActive = value;},
+    visibility: (value: boolean) => {hidden = !value;},
+    selection: (value: boolean) => {
+      selected = value;
+      policyPaused = !value;
+      health.demandChanged('remote-publication', value, consumers.get('remote-publication')?.id);
+    },
+    receiveEvidence: (read: typeof readEvidence) => {readEvidence = read;},
+    supersede: () => {generation++; health.reset();},
+  };
+}
+
+test('receiver demand changes reset confidence before bounded video repair and one exhausted event', async () => {
+  const f = fixture();
+  f.startReceiver();
+  await f.step(6);
+  assert.deepEqual(f.health.snapshot(), [{id: 'receiver', state: 'degraded', attempts: 0, packets: 4, expectedActivity: 'active'}]);
+
+  f.selection(false);
+  await f.step(8);
+  assert.deepEqual(f.health.snapshot(), []);
+  assert.deepEqual(f.wire, []);
+
+  f.selection(true);
+  await f.step(6);
+  assert.deepEqual(f.wire, []);
+  await f.step();
+  assert.deepEqual(f.wire, ['request_keyframe']);
+  await f.step(2);
+  assert.deepEqual(f.wire, ['request_keyframe', 'recreate_consumer']);
+  await f.step(3);
+  assert.deepEqual(f.wire, ['request_keyframe', 'recreate_consumer', 'replace_recv_transport']);
+  await f.step(8);
+  assert.deepEqual(f.health.snapshot(), [{id: 'receiver-2', state: 'exhausted', attempts: 3, packets: 4, expectedActivity: 'active'}]);
+  assert.deepEqual(f.actions, [
+    ['receiver', 'request_keyframe'], ['receiver', 'recreate_consumer'],
+    ['receiver-1', 'replace_recv_transport'], ['receiver-2', 'exhausted'],
+  ]);
+  assert.equal(f.errors.length, 1);
+  assert.match(f.errors[0].message, /Media recovery exhausted/);
+});
+
+test('sender Counter Origin changes and inactivity start fresh confidence before escalation', async () => {
+  const f = fixture();
+  f.startSender();
+  await f.step(6);
+  assert.deepEqual(f.wire, []);
+  assert.equal(f.nativeSenderReads(), 0);
+  f.ingress(false);
+  await f.step(5);
+  assert.deepEqual(f.wire, []);
+  f.activity(false);
+  await f.step();
+  assert.equal(f.health.snapshot()[0].expectedActivity, 'unknown');
+  f.activity(true);
+  await f.step(6);
+  assert.deepEqual(f.wire, ['replace_track']);
+  await f.step(4);
+  assert.deepEqual(f.wire, ['replace_track', 'restart_send_ice', 'republish']);
+  await f.step(2);
+  assert.deepEqual(f.wire, ['replace_track', 'restart_send_ice', 'republish', 'replace_send_transport']);
+  await f.step(8);
+  assert.equal(f.health.snapshot().find(p => p.id === 'sender-2')?.state, 'exhausted');
+  assert.equal(f.errors.length, 1);
+});
+
+test('a hidden page resets the RTP baseline without running a media repair', async () => {
+  const f = fixture();
+  f.startSender();
+  await f.step(6);
+  f.visibility(false);
+  await f.step(2);
+  assert.deepEqual(f.health.snapshot(), [{id: 'sender', state: 'unknown', attempts: 0, packets: undefined, expectedActivity: 'active'}]);
+  f.visibility(true);
+  await f.step(6);
+  assert.deepEqual(f.wire, []);
+  await f.step();
+  assert.deepEqual(f.wire, ['replace_track']);
+});
+
+test('a busy native sender stats read times out and is shared across samples', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const f = fixture();
+  f.startSender();
+  f.ingress(false);
+  f.busy();
+  for (let i = 0; i < 2; i++) {
+    const sampling = f.step();
+    await yieldTurn();
+    t.mock.timers.tick(1500);
+    await sampling;
+    assert.equal(f.health.snapshot()[0].state, 'unknown');
+  }
+  assert.equal(f.nativeSenderReads(), 1);
+  assert.deepEqual(f.wire, []);
+  f.delayedStats.resolve(report({type: 'outbound-rtp', packetsSent: 1}));
+});
+
+test('an evidence reply from a superseded activation does not update health or repair media', async () => {
+  const f = fixture();
+  f.startSender();
+  const read = pending<ReturnType<typeof f.evidence>>();
+  f.receiveEvidence(() => read.promise);
+  const sampling = f.step();
+  f.supersede();
+  read.resolve(f.evidence());
+  await sampling;
+  assert.equal(f.health.lastEvidence, undefined);
+  assert.deepEqual(f.health.snapshot(), []);
+  assert.deepEqual(f.wire, []);
+});
