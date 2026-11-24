@@ -24,6 +24,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
+import { supports332Receive, VideoAllocation } from './video-layer-recovery.js';
 import { openStore } from "./store.js";
 import {
   AuthError,
@@ -36,6 +37,9 @@ import { bootMs, deadlines, streamDeadlines, deadlineBatch, verifyNative } from 
 import { metering } from "./metering/gateway.js";
 import { openStallTrace } from "./stall-trace.js";
 type Transport = mediasoup.types.WebRtcTransport;
+
+const receive332 = supports332Receive(mediasoup.version);
+
 type Peer = {
   shard:ExecutionShard;
   releaseHome:()=>void;
@@ -44,7 +48,7 @@ type Peer = {
   demandProtocol:boolean;
   ws: WebSocket;
   grant: Grant;
-  transports: Map<string, { transport: Transport; direction: string }>;
+  transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation }>;
   producers: Map<string, mediasoup.types.Producer>;
   consumers: Map<string, mediasoup.types.Consumer>;
   timer?: NodeJS.Timeout;
@@ -899,6 +903,7 @@ export async function start(
                   ...relay,
                   execution:{shard:peer.shard.id,generation:peer.shard.generation},
                   rtpCapabilities: peer.shard.router.rtpCapabilities,
+                  ...(receive332 ? { separateReceiveKinds: true } : {}),
                   producers: [...room.peers].flatMap((p) =>
                     p === peer
                       ? []
@@ -1056,6 +1061,7 @@ export async function start(
                   peer.timer = setTimeout(() => expire(peer!,room!,"grant_expired"), Math.max(1,next-bootMs()));
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,
+                    ...(receive332 ? { separateReceiveKinds: true } : {}),
                     participants:[{connection:g.connection,subject:g.subject,local:true}],rosterProtocol:1,receiverDemandProtocol:1,maxVisibleCameras,sharedStage:stageView(room!),
                     memberCount:room.peers.size,
                     producers:[...room.peers].flatMap(p=>p===peer?[]:[...p.producers.values()].filter(producer=>!producer.closed).map(producer=>({...describePublication(producer,p),expected:selected(room!,peer!,producer.id,producer.kind)}))),
@@ -1065,10 +1071,16 @@ export async function start(
                 case "createTransport": {
                   if (b.direction === "recv") requireAction("subscribe");
                   if (b.direction === "send" && !peer.grant.actions.some(a=>a.startsWith("publish_"))) throw new AuthError("action_denied","publish");
+                  const receiveKind = b.receiveKind;
+                  if (receiveKind !== undefined &&
+                      (!receive332 || b.direction !== 'recv' || !['audio', 'video'].includes(receiveKind))) {
+                    throw new Error("Invalid receive transport kind");
+                  }
                   if (
                     !["send", "recv"].includes(b.direction) ||
                     [...peer.transports.values()].some(
-                      (t) => t.direction === b.direction,
+                      (t) => t.direction === b.direction &&
+                        (receiveKind === undefined || t.receiveKind === undefined || t.receiveKind === receiveKind),
                     )
                   )
                     throw new Error("Invalid or duplicate transport");
@@ -1085,6 +1097,9 @@ export async function start(
                   peer.transports.set(t.id, {
                     transport: t,
                     direction: b.direction,
+                    receiveKind,
+                    allocation: b.direction === 'recv' && receiveKind !== 'audio' ?
+                      VideoAllocation.create(t, receive332) : undefined,
                   });
                   result = {
                     id: t.id,
@@ -1171,7 +1186,13 @@ export async function start(
                         c.close();peer.consumers.delete(id);
                         send(ws,{event:"receiverPolicy",data:{producerId:c.producerId,selected:false,revision:peer.demand.revision}});
                       }else if(c.kind==='video'){
-                        const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer))await c.setPreferredLayers(layer);
+                        const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);
+                        if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer)){
+                          const allocation = peer.transports.get(String(c.appData.transportId))?.allocation;
+                          const previous = c.preferredLayers?.spatialLayer;
+                          await c.setPreferredLayers(layer);
+                          allocation?.preferenceChanged(c, previous);
+                        }
                       }
                     }
                     for(const request of peer.demand.requests(()=>videoDefaults(room!,peer!))){
@@ -1188,7 +1209,8 @@ export async function start(
                   const source = [...room.peers].find(
                     (p) => p !== peer && p.producers.has(b.producerId),
                   );
-                  if(t.direction!=='recv'||!source)throw new AuthError('scope_mismatch','Producer unavailable in this room');
+                  if(t.direction!=='recv'||!source||
+                    (t.receiveKind && t.receiveKind!==source.producers.get(b.producerId)!.kind))throw new AuthError('scope_mismatch','Producer unavailable in this room');
                   if(!selected(room,peer,b.producerId,source.producers.get(b.producerId)!.kind))throw new AuthError('policy_paused','Source outside receiver demand');
                   if (
                     [...peer.consumers.values()].some(
@@ -1220,6 +1242,12 @@ export async function start(
                   const receiver=peer;
                   c.observer.on('close',()=>{if(receiver.consumers.get(c.id)===c)receiver.consumers.delete(c.id);});
                   c.on('layerschange',layers=>send(ws,{event:'consumerLayers',data:{consumerId:c.id,producerId:c.producerId,layers,revision:peer!.demand.revision}}));
+                  const receiverRoom = room;
+                  t.allocation?.register(c, () =>
+                    receiver.consumers.get(c.id) === c && receiver.transports.get(t.transport.id) === t &&
+                    c.appData.ready === true && !c.appData.testPaused &&
+                    dailyEligible(receiver) && dailyEligible(source) &&
+                    selected(receiverRoom, receiver, c.producerId, c.kind));
                   c.on("producerclose", () => {
                     peer!.consumers.delete(c.id);
                     send(ws, {
@@ -1302,6 +1330,7 @@ export async function start(
                   meter.mediaActive(peer.grant.connection);
                   c.appData.ready=true;
                   if (c.closed || peer.consumers.get(c.id) !== c) throw new AuthError("scope_mismatch", "Consumer closed during readiness");
+                  peer.transports.get(String(c.appData.transportId))?.allocation?.ready(c);
                   break;
                 }
                 case "closeProducer": {

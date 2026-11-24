@@ -14,10 +14,14 @@ test('default TURN capacity fits two ten-person calls and fifty percent allocati
   execFileSync(process.execPath,[resolve('scripts/configure-turn.mjs')],{cwd:root,env:{...process.env,JETBRIDGE_DATA_DIR:data}});
   const config=readFileSync(join(root,'.dev/turnserver.conf'),'utf8');
   const value=(name:string)=>Number(config.match(new RegExp('^'+name+'=(\\d+)$','m'))?.[1]);
-  // 20 people × two transports × three configured candidate protocols = 120,
-  // plus 60 allocations for overlapping teardown/recovery during a loaded run.
-  assert.ok(value('total-quota')>=180,'total allocation quota must cover the 180-allocation local qualification budget');
-  assert.ok(value('total-quota')<=value('max-port')-value('min-port')+1,'quota must fit the existing UDP relay port pool');
-  assert.equal(value('user-quota'),8,'per-credential allocation bound remains unchanged');
+  const participants=2*10, peerConnections=3, turnUrls=3;
+  const steadyPerCredential=peerConnections*turnUrls;
+  const fitsSendRestart=(quota:number)=>steadyPerCredential+turnUrls<=quota;
+  assert.equal(fitsSendRestart(8),false,'the old limit cannot cover a split participant and a send restart');
+  assert.ok(fitsSendRestart(value('user-quota')),'per-credential quota must cover three PeerConnections and one send restart');
+  const aggregateQuota=value('total-quota');
+  assert.ok(aggregateQuota>=participants*steadyPerCredential*1.5,'aggregate quota must cover steady state plus fifty percent reserve');
+  assert.ok(aggregateQuota<=value('max-port')-value('min-port')+1,'aggregate quota must fit the UDP relay pool');
+  assert.ok(aggregateQuota<=value('cli-max-output-sessions'),'the supervisor must be able to list all allocations');
  }finally{rmSync(root,{recursive:true,force:true});}
 });
