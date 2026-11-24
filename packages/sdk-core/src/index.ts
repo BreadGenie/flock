@@ -5,6 +5,7 @@ export type {Caption,CaptionEvent,CaptionStatus,CaptionsState} from './captions.
 import {RoomDataClient} from "./room-data.js";
 export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
+import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
 export class AuthorizationError extends Error {
   constructor(
     public readonly code: string,
@@ -402,8 +403,6 @@ export class Call {
   private healthEpoch = 0;
   private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; started?:boolean; confirmed?:boolean; maxAttempts?:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
-  private transportRepairs = new Set<string>();
-  private mediaIce: {iceServers:RTCIceServer[];iceTransportPolicy?:"all"|"relay"} = {iceServers:[]};
   private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
   private statsReads = new WeakMap<object,Promise<any[]>>();
   private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
@@ -592,9 +591,9 @@ export class Call {
           this.senderRepairs.delete(p);repaired();
           if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
         }
-      }else if(path.attempts===2 && this.send){
-        const send=this.send,iceParameters=await this.request("restartIce",{transportId:send.id});
-        if(generation===this.generation && this.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
+      }else if(path.attempts===2 && this.transports.send){
+        const send=this.transports.send,iceParameters=await this.request("restartIce",{transportId:send.id});
+        if(generation===this.generation && this.transports.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
       }else if(path.attempts===4){
         await this.measureHealthPhase(p.id,'replace_send_transport',()=>this.replaceMediaTransport("send",generation));
         const replacement=this.publications.get(source);
@@ -621,9 +620,10 @@ export class Call {
     if(evidence){
       // A transport snapshot reads the native connection once instead of once
       // per track. Receiver identities fence every counter in the shared report.
+      const [,recv,recvAudio]=this.transports.all();
       const [videoRows,audioRows]=await Promise.all([
-        this.recv?this.boundedStats(this.recv):[],
-        this.recvAudio?this.boundedStats(this.recvAudio):[],
+        recv?this.boundedStats(recv):[],
+        recvAudio?this.boundedStats(recvAudio):[],
       ]);
       if(generation!==this.generation)return;
       for(const producer of evidence.producers){
@@ -636,7 +636,7 @@ export class Call {
         const c=this.consumers.get(producer.id);
         if(!c)continue;
         const ssrcs=new Set(c.rtpParameters.encodings?.flatMap(e=>typeof e.ssrc==='number'?[e.ssrc]:[])??[]);
-        const receiveRows=this.separateReceiveKinds && c.kind==='audio' ? audioRows : videoRows;
+        const receiveRows=this.transports.receiveSlot(c.kind)==='recv-audio' ? audioRows : videoRows;
         const rows=receiveRows.length?receiveRows.filter(r=>r.type==='inbound-rtp' &&
           (ssrcs.has(r.ssrc)||r.trackIdentifier===c.track.id)):await this.boundedStats(c);
         if(generation!==this.generation)return;
@@ -658,7 +658,7 @@ export class Call {
         }
         if(path.attempts===path.maxAttempts){
           this.recordHealth(c.id,"replace_recv_transport");
-          await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport(this.separateReceiveKinds && c.kind==='audio' ? 'recv-audio' : 'recv',generation));
+          await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport(this.transports.receiveSlot(c.kind),generation));
           const replacement=this.consumers.get(producer.id);
           if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
           return;
@@ -724,24 +724,13 @@ export class Call {
   onError?: (error: Error) => void;
   onStateChange?: (state: State) => void;
   private socket?: WebSocket;
-  private device?: Device;
-  private send?: types.Transport;
-  private recv?: types.Transport;
-  private recvAudio?: types.Transport;
-  private separateReceiveKinds = false;
-
-  private receiveTransport(kind: string | undefined) {
-    return this.separateReceiveKinds && kind === 'audio' ? this.recvAudio : this.recv;
-  }
-
-  private receiveTransportRequest(direction: 'recv' | 'recv-audio' | 'send') {
-    if (direction === 'send') return {direction};
-    return {direction:'recv', ...(this.separateReceiveKinds ? {receiveKind:direction==='recv-audio'?'audio':'video'} : {})};
-  }
-
-  private mediaTransports() {
-    return [this.send, this.recv, this.recvAudio];
-  }
+  private transports = new TransportLifecycle({
+    createDevice: () => this.createMediaDevice(),
+    isCurrent: generation => generation === this.generation,
+    obsoleteSetup: () => new JetbridgeError("obsolete_activation", "Media setup superseded"),
+    recordPhase: (id, phase, at, generation) => this.recordHealthPhase(id, phase, at, generation),
+    request: (method, data) => this.request(method, data),
+  });
   private generation = 0;
   private tombstones = new Set<string>();
   private sequence = 0;
@@ -775,8 +764,8 @@ export class Call {
     const kind=this.announced.get(p.id)?.kind;
     // Audio Selection can announce readiness before the publication arrives.
     // Wait for its kind before choosing a dedicated receive transport.
-    if(this.separateReceiveKinds&&!kind)return;
-    if(!this.receiveTransport(kind)||this.state!=='joined'){
+    if(!this.transports.canRoute(kind))return;
+    if(!this.transports.receive(kind)||this.state!=='joined'){
       if(!this.buffered.some(b=>b.id===p.id))this.buffered.push({...p,expected:true});
     }else this.subscribe(p.id,p.connection,kind);
   }
@@ -1038,112 +1027,53 @@ export class Call {
     this.applySharedStage(joined.sharedStage);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
     const ice = {iceServers:this.renewalIceServers(joined.iceServers??[]), iceTransportPolicy:this.options.iceTransportPolicy};
-    this.mediaIce=ice;
     if(this.actions.size===0){
+      this.transports.ice=ice;
       this.localConnection=joined.connection;
       this.applySharedStage(joined.sharedStage);
       await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
-      const device = await this.createMediaDevice();
-      check();
-      this.device = device;
-      this.separateReceiveKinds = joined.separateReceiveKinds === true && device.handlerName === 'Firefox120';
-      await this.device.load({ routerRtpCapabilities: joined.rtpCapabilities });
-      check();
-      if ([...this.actions].some(a => a.startsWith("publish_"))) {
-        const sendOptions = await this.request("createTransport", {direction:"send"});
-        check();
-        this.send = this.device.createSendTransport({...sendOptions, ...ice});
-      }
-      if (this.actions.has("subscribe")) {
-        const recvOptions = await this.request("createTransport", this.receiveTransportRequest("recv"));
-        check();
-        this.recv = this.device.createRecvTransport({...recvOptions, ...ice});
-        if(this.separateReceiveKinds){
-          const audioOptions = await this.request("createTransport", this.receiveTransportRequest("recv-audio"));
-          check();
-          this.recvAudio = this.device.createRecvTransport({...audioOptions, ...ice});
-        }
-      }
-      for (const t of this.mediaTransports()){
-        if(!t)continue;
-        t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${t.direction}:${state}`,Date.now(),generation));
-        t.observer.on('close',()=>this.recordHealthPhase(t.id,`${t.direction}:closed`,Date.now(),generation));
-        t.on("connect", ({ dtlsParameters }, ok, fail) => {
-          if (generation !== this.generation) return fail(new Error("Obsolete transport"));
-          this.request("connectTransport", {
-            transportId: t.id,
-            dtlsParameters,
-          }).then(() => ok(), fail);
-        });
-      }
-      const send = this.send;
-      send?.on("produce", ({ kind, rtpParameters, appData }, ok, fail) => {
-        if (generation !== this.generation) return fail(new Error("Obsolete transport"));
-        this.request("produce", {
-          transportId: send.id,
-          kind,
-          rtpParameters,source:appData.source,
-        }).then(ok, fail);
-      });
-      this.localConnection=joined.connection;
-      await this.trackRosterSize(joined);
-      if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
-      check();this.change("joined");
-      const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
-      for(const p of startup){
-        if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&this.announced.get(p.id)?.source!=='screen'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
-        this.queuePublication(p);
-      }
-      await this.subscriptions;
-      this.startHealth();
+    await this.transports.prepare(joined,this.actions,ice,generation);
+    check();this.localConnection=joined.connection;
+    await this.trackRosterSize(joined);
+    if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
+    check();this.change("joined");
+    const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
+    for(const p of startup){
+      if(this.demandConfigured&&this.announced.get(p.id)?.kind==='video'&&this.announced.get(p.id)?.source!=='screen'&&![...this.visibleDemand,...this.pinnedDemand].some(d=>d.producerId===p.id))continue;
+      this.queuePublication(p);
+    }
+    await this.subscriptions;
+    this.startHealth();
   }
   /** Replace only the exhausted direction; native close remains authority gated. */
-  private async replaceMediaTransport(direction:"send"|"recv"|"recv-audio", generation:number) {
-    if(generation!==this.generation || this.renewing)return;
-    if(this.transportRepairs.has(direction))return;
-    this.transportRepairs.add(direction);
-    const old=direction==="send"?this.send:direction==="recv-audio"?this.recvAudio:this.recv;
-    if(!old || !this.device)return;
-    if(direction==="send"){
-      for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
-      this.publications.clear();this.send=undefined;
-    }else{
-      if(direction==='recv-audio')this.recvAudio=undefined;else this.recv=undefined;
+  private async replaceMediaTransport(slot:TransportSlot, generation:number) {
+    if(this.renewing)return;
+    const transport=await this.transports.replace(slot,generation,()=>{
+      if(slot==='send'){
+        for(const [source,p] of this.publications){if(p.track)this.retained.set(source,p.track);p.close();}
+        this.publications.clear();
+        return;
+      }
+      const owns=(kind?:string)=>this.transports.receiveSlot(kind)===slot;
       for(const [id,c] of this.consumers){
-        if(this.separateReceiveKinds && (direction==='recv-audio')!==(c.kind==='audio'))continue;
+        if(!owns(c.kind))continue;
         c.close();this.consumers.delete(id);this.onTrackClosed?.(id);
       }
-      if(!this.separateReceiveKinds || direction==='recv-audio')this.closeRetiredAudio();
+      if(owns('audio'))this.closeRetiredAudio();
       for(const id of this.pendingSubscriptions.keys()){
-        if(!this.separateReceiveKinds || (direction==='recv-audio')===(this.announced.get(id)?.kind==='audio'))this.pendingSubscriptions.delete(id);
+        if(owns(this.announced.get(id)?.kind))this.pendingSubscriptions.delete(id);
       }
-      if(!this.separateReceiveKinds)this.subscriptions=Promise.resolve();
-    }
-    old.close();await this.request("closeTransport",{transportId:old.id});
-    if(generation!==this.generation)return;
-    const options=await this.request("createTransport",this.receiveTransportRequest(direction));
-    if(generation!==this.generation){await this.request("closeTransport",{transportId:options.id});return;}
-    const t=direction==="send"?this.device.createSendTransport({...options,...this.mediaIce}):this.device.createRecvTransport({...options,...this.mediaIce});
-    t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${direction}:${state}`,Date.now(),generation));
-    t.observer.on('close',()=>this.recordHealthPhase(t.id,`${direction}:closed`,Date.now(),generation));
-    t.on("connect",({dtlsParameters},ok,fail)=>{
-      if(generation!==this.generation)return fail(new Error("Obsolete transport"));
-      this.request("connectTransport",{transportId:t.id,dtlsParameters}).then(ok,fail);
+      if(owns('audio')&&owns('video'))this.subscriptions=Promise.resolve();
     });
-    if(direction==="send"){
-      this.send=t;
-      t.on("produce",({kind,rtpParameters,appData},ok,fail)=>{
-        if(generation!==this.generation)return fail(new Error("Obsolete transport"));
-        this.request("produce",{transportId:t.id,kind,rtpParameters,source:appData.source}).then(ok,fail);
-      });
+    if(!transport||generation!==this.generation)return;
+    if(slot==='send'){
       for(const source of [...this.retained.keys()])if(this.desired.has(source))await this.publish(source);
     }else{
-      if(direction==='recv-audio')this.recvAudio=t;else this.recv=t;
       const evidence=await this.request("mediaEvidence",{detail:'health'});
       if(generation!==this.generation)return;
-      for(const p of evidence.producers)if(p.connection!==evidence.connection&&!this.tombstones.has(p.id)&&this.receiveTransport(p.kind)===t)this.subscribe(p.id,p.connection,p.kind);
+      for(const p of evidence.producers)if(p.connection!==evidence.connection&&!this.tombstones.has(p.id)&&this.transports.receive(p.kind)===transport)this.subscribe(p.id,p.connection,p.kind);
       await this.subscriptions;
     }
   }
@@ -1210,18 +1140,18 @@ export class Call {
     }
     this.emitLocalTracks();
     const refreshIce=renewed.relayUnavailable!==true;
-    if(refreshIce)this.mediaIce={...this.mediaIce,iceServers:this.renewalIceServers(renewed.iceServers??[])};
+    if(refreshIce)this.transports.ice={...this.transports.ice,iceServers:this.renewalIceServers(renewed.iceServers??[])};
     try {
       const repairs=[...this.senderRepairs.values()].map(repair=>{repair.renewed=true;return repair.done;});
       const blockedSender=repairs.length>0;
-      const refresh=this.mediaTransports().map(async (transport,index)=>{
+      const refresh=this.transports.all().map(async (transport,index)=>{
         if(!refreshIce)return;
         if(index===0 && blockedSender)await Promise.all(repairs);
         if(generation!==this.generation)return;
         if(!transport || transport.closed)return;
         const previous=await this.relayState(transport);
         if(generation!==this.generation || transport.closed)return;
-        await transport.updateIceServers({iceServers:this.mediaIce.iceServers});
+        await transport.updateIceServers({iceServers:this.transports.ice.iceServers});
         if(generation!==this.generation || transport.closed)return;
         const iceParameters=await this.request('restartIce',{transportId:transport.id});
         if(generation!==this.generation || transport.closed)return;
@@ -1251,8 +1181,11 @@ export class Call {
       }else await Promise.all(refresh);
       if(generation!==this.generation)return;
       // A grant may add an entire direction that did not exist at admission.
-      if(!this.send && [...this.actions].some(a=>a.startsWith('publish_'))) await this.addRenewedDirection('send',generation,renewed);
-      if(!this.recv && this.actions.has('subscribe')) await this.addRenewedDirection('recv',generation,renewed);
+      await this.transports.expand(renewed,this.actions,generation,async()=>{
+        this.seenProducers.clear();this.registerPublications(renewed.producers??[]);
+        for(const p of renewed.producers??[])this.queuePublication(p);
+        await this.subscriptions;
+      });
       if(generation!==this.generation)return;
       if(!subscribed && this.actions.has('subscribe')){
         this.policySelection.clear();this.policyPaused.clear();this.exhaustedSubscriptions.clear();
@@ -1295,48 +1228,10 @@ export class Call {
       return !protocol || (protocol==='tls'?url.startsWith('turns:'):url.startsWith('turn:')&&url.includes(`transport=${protocol}`));
     })})).filter(server=>server.urls.length);
   }
-  private async addRenewedDirection(direction:"send"|"recv"|"recv-audio",generation:number,renewed:any){
-    if(generation!==this.generation)return;
-    // Permission expansion may add a previously unauthorized direction.
-    if(!this.device){
-      const device=await this.createMediaDevice();
-      if(generation!==this.generation)return;
-      this.device=device;
-      this.separateReceiveKinds = renewed.separateReceiveKinds === true && device.handlerName === 'Firefox120';
-      await this.device.load({routerRtpCapabilities:renewed.rtpCapabilities});
-    }
-    if(generation!==this.generation)return;
-    const options=await this.request('createTransport',this.receiveTransportRequest(direction));
-    if(generation!==this.generation){await this.request('closeTransport',{transportId:options.id});return;}
-    const t=direction==='send'?this.device.createSendTransport({...options,...this.mediaIce}):this.device.createRecvTransport({...options,...this.mediaIce});
-    t.on('connectionstatechange',state=>this.recordHealthPhase(t.id,`${direction}:${state}`,Date.now(),generation));
-    t.observer.on('close',()=>this.recordHealthPhase(t.id,`${direction}:closed`,Date.now(),generation));
-    t.on('connect',({dtlsParameters},ok,fail)=>{
-      if(generation!==this.generation)return fail(new Error('Obsolete transport'));
-      this.request('connectTransport',{transportId:t.id,dtlsParameters}).then(ok,fail);
-    });
-    if(direction==='send'){
-      this.send=t;
-      t.on('produce',({kind,rtpParameters,appData},ok,fail)=>{
-        if(generation!==this.generation)return fail(new Error('Obsolete transport'));
-        this.request('produce',{transportId:t.id,kind,rtpParameters,source:appData.source}).then(ok,fail);
-      });
-    }else if(direction==='recv-audio'){
-      this.recvAudio=t;
-    }else {
-      this.recv=t;
-      if(this.separateReceiveKinds && !this.recvAudio)await this.addRenewedDirection('recv-audio',generation,renewed);
-      if(generation!==this.generation)return;
-      this.seenProducers.clear();this.registerPublications(renewed.producers??[]);
-      for(const p of renewed.producers??[])this.queuePublication(p);
-      await this.subscriptions;
-    }
-  }
-
   /** Refresh ICE credentials on established transports without a new connection. */
   async restartIce() {
     if (this.state !== 'joined') throw new JetbridgeError('invalid_state','Join before restarting ICE');
-    const results = await Promise.allSettled(this.mediaTransports().map(async transport => {
+    const results = await Promise.allSettled(this.transports.all().map(async transport => {
       if (!transport || transport.closed) return;
       const iceParameters = await this.request('restartIce',{transportId:transport.id});
       await transport.restartIce({iceParameters});
@@ -1347,11 +1242,12 @@ export class Call {
   async selectedCandidates() {
     const result = [];
     let hasReceivePair = false;
-    for (const transport of this.mediaTransports()) {
+    const transports=this.transports.all(), [,,audio]=transports;
+    for (const transport of transports) {
       if (!transport) continue;
       // Report one selected pair per direction. Use the audio receive pair
       // when the video receive transport has yet to nominate a pair.
-      if (transport === this.recvAudio && hasReceivePair) continue;
+      if (transport === audio && hasReceivePair) continue;
       const stats = await transport.getStats();
       const rows = [...stats.values()];
       const transportStats = rows.find(row => row.type === "transport" && row.selectedCandidatePairId);
@@ -1396,17 +1292,17 @@ export class Call {
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
     if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
     this.seenProducers.add(id);
-    const generation = this.generation, recv = this.receiveTransport(kind), device = this.device;
-    const current = () => generation === this.generation && this.receiveTransport(kind) === recv &&
+    const generation = this.generation, recv = this.transports.receive(kind);
+    const current = () => generation === this.generation && this.transports.receive(kind) === recv &&
       this.state === "joined" && this.actions.has("subscribe") && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
     const work=(async () => {
-      if (!current() || this.consumers.has(id) || !recv || !device) return;
+      if (!current() || this.consumers.has(id) || !recv) return;
       for (let attempt = 0; attempt < 3 && current(); attempt++) {
         let consumer: types.Consumer | undefined;
         let serverId: string | undefined;
         try {
           const options = await this.request("consume", {
-            transportId: recv.id, producerId: id, rtpCapabilities: device.rtpCapabilities,
+            transportId: recv.id, producerId: id, rtpCapabilities: this.transports.rtpCapabilities,
           });
           serverId = options.id;
           if (!current()) return;
@@ -1427,7 +1323,7 @@ export class Call {
         } finally {
           if (!consumer || this.consumers.get(id) !== consumer) {
             consumer?.close();
-            if (generation === this.generation && this.receiveTransport(kind)===recv) {
+            if (generation === this.generation && this.transports.receive(kind)===recv) {
               try {
                 await this.request("closeConsumer", serverId ? {consumerId:serverId} : {producerId:id});
               } catch (error) {
@@ -1465,10 +1361,10 @@ export class Call {
       throw new JetbridgeError("invalid_state", "Join before publishing");
     if (this.publications.has(source))
       return this.publications.get(source)!.track!;
-    if (!this.send) throw new AuthorizationError("action_denied", "Publication is not authorized");
-    const generation = this.generation, send = this.send;
+    if (!this.transports.send) throw new AuthorizationError("action_denied", "Publication is not authorized");
+    const generation = this.generation, send = this.transports.send;
     const current = () => generation === this.generation && this.state === "joined" &&
-      this.sourceIntents.get(source) === intent && this.send === send;
+      this.sourceIntents.get(source) === intent && this.transports.send === send;
     const retained = this.retained.get(source) ?? (source==='screen'?undefined:this.previews.get(source));
     // Keep the transfer owner until produce commits, including while waiting
     // for an obsolete replacement to release the source tail.
@@ -1671,7 +1567,7 @@ export class Call {
       }
       return {...row,delta};
     });
-    const paths=await Promise.all(this.mediaTransports().filter((t):t is types.Transport=>!!t).map(async t=>{
+    const paths=await Promise.all(this.transports.all().filter((t):t is types.Transport=>!!t).map(async t=>{
       const rows=await this.boundedStats(t);
       const selected=rows.find(r=>r.type==="transport"&&r.selectedCandidatePairId)?.selectedCandidatePairId;
       const pair=rows.find(r=>r.id===selected)||rows.find(r=>r.type==="candidate-pair"&&(r.selected||(r.nominated&&r.state==="succeeded")));
@@ -1769,7 +1665,6 @@ export class Call {
     this.closeRetiredAudio();
     this.exhaustedSubscriptions.clear();this.policySelection.clear();this.policyPaused.clear();this.senderDemand.clear();this.demandRevision=0;
     ++this.generation;
-    this.transportRepairs.clear();
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();
@@ -1789,14 +1684,7 @@ export class Call {
     for (const c of this.consumers.values()) c.close();
     this.publications.clear();this.emitLocalTracks();this.onMediaHealth?.([]);
     this.consumers.clear();
-    this.send?.close();
-    this.recv?.close();
-    this.recvAudio?.close();
-    this.send = undefined;
-    this.recv = undefined;
-    this.recvAudio = undefined;
-    this.separateReceiveKinds = false;
-    this.device = undefined;
+    this.transports.dispose();
     this.buffered = [];
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
