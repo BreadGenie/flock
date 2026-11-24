@@ -235,6 +235,7 @@ export class MediaHealth<Source, P extends Sender, C extends Receiver> {
           : path.attempts === path.maxAttempts ? 'replace_recv_transport' : 'recreate_consumer';
         adapters.record(consumer.id, action);
         const replacement = await adapters.repairReceiver(action, producer, consumer, generation);
+        if (!adapters.isCurrent(generation)) return;
         if (replacement) this.carryPath(replacement.id, path);
         if (action === 'replace_recv_transport') return;
       }
