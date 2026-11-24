@@ -16,6 +16,7 @@ process.env.TURN_HEALTH_FILE=base+'/turn-health.json';
 const cliPort=15766, cliPassword=base+'/data/turn-cli-password';
 const {urls,minPort,maxPort,userQuota,totalQuota}=suitePilotTurn;
 process.env.TURN_URLS=urls.join(',');
+if(!existsSync(process.env.TURN_SECRET_FILE))writeFileSync(process.env.TURN_SECRET_FILE,randomBytes(32).toString('hex'),{mode:0o600});
 const turnLines=['listening-ip=172.16.0.2','relay-ip=172.16.0.2','external-ip=103.48.90.246/172.16.0.2','listening-port=13479',`min-port=${minPort}`,`max-port=${maxPort}`,'realm=suite-local-pilot','fingerprint','use-auth-secret','static-auth-secret='+readFileSync(process.env.TURN_SECRET_FILE,'utf8').trim(),'no-tls','no-dtls','no-multicast-peers','no-tcp-relay',`user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=1','log-file=stdout','simple-log','pidfile='+base+'/turn.pid','allowed-peer-ip=172.16.0.2','allowed-peer-ip=103.48.90.246','denied-peer-ip=0.0.0.0-255.255.255.255','denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'];
 configureOwnedTurn(base+'/turn.conf',cliPassword,cliPort,turnLines,totalQuota+64);
 const gunicorn=resolve('.dev/control-bench/env/bin/gunicorn');
