@@ -7,6 +7,7 @@ export * from "./room-data.js";
 import type { Device, types } from "mediasoup-client";
 import {TransportLifecycle, type TransportSlot} from "./transport-lifecycle.js";
 import {renewMedia, type MediaRenewalReply} from "./renewal.js";
+import {MediaHealth, sourceCounters, type SenderRepair, type ReceiverRepair, type ProducerEvidence} from "./media-health.js";
 export class AuthorizationError extends Error {
   constructor(
     public readonly code: string,
@@ -60,15 +61,6 @@ const authCodes = new Set([
   "session_ended",
   "session_required",
 ]);
-function sourceCounters(rows:any[],type:string){
-  const reports=rows.filter(r=>r.type===type&&!r.isRemote);
-  const result:Record<string,number|undefined>={};
-  for(const field of ['packetsSent','bytesSent','packetsReceived','bytesReceived','framesEncoded','framesDecoded','totalAudioEnergy']){
-    const values=reports.map(r=>r[field]).filter((v):v is number=>typeof v==='number'&&Number.isFinite(v));
-    result[field]=values.length?values.reduce((a,b)=>a+b,0):undefined;
-  }
-  return result;
-}
 /** Immutable authority selected by the trusted backend, independent of placement. */
 export type SessionIdentity = Readonly<{session:string;incarnation:number}>;
 export type JoinGrant = Readonly<{token:string;project:string;room:string;lobbyProtocol?:1}> & SessionIdentity;
@@ -396,16 +388,32 @@ export class Call {
     return work;
   }
   private localConnection?:string;
-  private serverEvidence: any;
   private lastCloseReason?:string;
-  private seenProducers = new Set<string>();
-  private serverPackets = new Map<string,number>();
-  private healthTimer?: ReturnType<typeof setTimeout>;
-  private healthEpoch = 0;
-  private healthPaths = new Map<string, {since:number; packets?:number; flat:number; moving:number; attempts:number; started?:boolean; confirmed?:boolean; maxAttempts?:number; reported?:boolean; reset?:boolean; counterOrigin?:string; expectedActivity?:"active"|"unknown"; state:MediaHealthState}>();
+  private health = new MediaHealth<Source,types.Producer,types.Consumer>({
+    isCurrent:generation=>generation===this.generation,
+    isJoined:()=>this.state==='joined',
+    hidden:()=>typeof document!=="undefined" && document.visibilityState==="hidden",
+    evidence:()=>this.request("mediaEvidence",{detail:'health'}),
+    publications:()=>this.publications,
+    consumers:()=>this.consumers,
+    receiveTransports:()=>{const [,recv,audio]=this.transports.all();return [recv,audio];},
+    receiveSlot:kind=>this.transports.receiveSlot(kind),
+    sourceActive:producer=>this.sourceActive(producer),
+    policyPaused:id=>this.policyPaused.has(id),
+    tombstoned:id=>this.tombstones.has(id),
+    subscribe:producer=>this.subscribe(producer.id,producer.connection,producer.kind),
+    closeConsumer:(id,consumer)=>this.closeHealthConsumer(id,consumer),
+    repairSender:(action,source,producer,track,generation)=>this.repairHealthSender(action,source,producer,track,generation),
+    repairReceiver:(action,producer,consumer,generation)=>this.repairHealthReceiver(action,producer,consumer,generation),
+    finishSample:()=>this.pruneActivityMeters(),
+    measure:(id,phase,work)=>this.measureHealthPhase(id,phase,work),
+    observeStats:rows=>this.recordNativeStats(rows),
+    onUpdate:()=>this.onMediaHealth?.(this.mediaHealth()),
+    record:(id,action)=>this.recordHealth(id,action),
+    exhausted:()=>this.reportError(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted")),
+  });
   private videoMeters = new Map<string,{video:HTMLVideoElement;canvas:HTMLCanvasElement;pixels?:Uint8ClampedArray}>();
   private meters = new Map<string, {context:AudioContext; analyser:AnalyserNode; values:Float32Array<ArrayBuffer>}>();
-  private statsReads = new WeakMap<object,Promise<any[]>>();
   private healthEvents: {at:number;activation:number;id:string;action:string}[] = [];
   private healthPhases: {at:number;endedAt:number;ms:number;activation:number;id:string;phase:string}[] = [];
   private layerSyncs = new Map<string,{spatial?:number;changedAt:number;revision:number;pending:boolean;timer?:ReturnType<typeof setTimeout>}>();
@@ -466,31 +474,18 @@ export class Call {
     finally{this.recordHealthPhase(id,phase,at,activation);}
   }
   /** Per-path evidence, independent of signaling join state. */
-  mediaHealth() {return [...this.healthPaths].map(([id,p])=>({id,state:p.state,attempts:p.attempts,packets:p.packets,expectedActivity:p.expectedActivity}));}
+  mediaHealth() {return this.health.snapshot();}
   private recordHealth(id:string, action:string) {
     this.healthEvents.push({at:Date.now(),activation:this.generation,id,action});
     if(this.healthEvents.length>60)this.healthEvents.shift();
   }
-  private async boundedStats(media: {getStats():Promise<RTCStatsReport>}): Promise<any[]> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let pending=this.statsReads.get(media);
-    if(!pending){
-      pending=media.getStats().then(r=>[...r.values()]).catch(()=>[]);
-      this.statsReads.set(media,pending);
-      const read=pending;
-      void pending.finally(()=>{if(this.statsReads.get(media)===read)this.statsReads.delete(media);});
+  private recordNativeStats(rows:any[]) {
+    for(const r of rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
+      const values:Record<string,number>={};
+      for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
+      this.reportMedia.push({at:Date.now(),kind:r.kind==='audio'?'audio':'video',values});
     }
-    try {
-      const rows=await this.measureHealthPhase('id' in media?String(media.id):'native','native_stats',()=>Promise.race([pending!,new Promise<any[]>(resolve=>{timer=setTimeout(()=>resolve([]),1500);})]));
-      for(const r of rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4)){
-        const values:Record<string,number>={};
-        for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
-        this.reportMedia.push({at:Date.now(),kind:r.kind==='audio'?'audio':'video',values});
-      }
-      this.reportMedia=this.reportMedia.slice(-64);return rows;
-    }
-    catch {return [];}
-    finally {clearTimeout(timer);}
+    this.reportMedia=this.reportMedia.slice(-64);
   }
   private sourceActive(p:types.Producer): boolean {
     const track=p.track;
@@ -524,190 +519,78 @@ export class Call {
     return meter.values.reduce((sum,v)=>sum+v*v,0)/meter.values.length>0.00001;
   }
   private senderRepairs=new Map<types.Producer,{done:Promise<void>;renewed:boolean}>();
-  private startHealth() {
-    clearTimeout(this.healthTimer);
-    const epoch=++this.healthEpoch, generation=this.generation;
-    const tick=async()=>{
-      if(epoch!==this.healthEpoch || generation!==this.generation || this.state!=="joined")return;
-      const started=performance.now();
-      try {await this.measureHealthPhase('health','sample',()=>this.sampleHealth(generation));} catch { /* unavailable is unknown */ }
-      if(epoch===this.healthEpoch && generation===this.generation)this.onMediaHealth?.(this.mediaHealth());
-      // The sample's native/signaling work belongs inside the cadence. Adding
-      // another full interval stretches every confidence and escalation window.
-      if(epoch===this.healthEpoch && generation===this.generation)this.healthTimer=setTimeout(tick,Math.max(0,500-(performance.now()-started)));
-    };
-    this.healthTimer=setTimeout(tick,500);
+  private async repairHealthSender(action:SenderRepair,source:Source,p:types.Producer,track:MediaStreamTrack,generation:number) {
+    if(action==='replace_track'){
+      let repaired!:()=>void;
+      const repair={done:new Promise<void>(resolve=>{repaired=resolve;}),renewed:false};
+      this.senderRepairs.set(p,repair);
+      try {
+        this.retained.set(source,track);
+        await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
+        if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){
+          if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();return;
+        }
+        await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
+        if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
+          // Renewal used to restore disabled encoders by republishing. Repair
+          // only this faulty source and retain its exact receiver demand.
+          const parameters=p.rtpSender.getParameters(),layer=this.senderDemand.get(p.id)?.layer??2;
+          parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});
+          await p.rtpSender.setParameters(parameters);
+        }
+      } catch(error) {
+        if(generation!==this.generation || this.publications.get(source)!==p){
+          if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
+        }
+        else if(!p.track)await p.replaceTrack({track});
+        throw error;
+      } finally {
+        this.senderRepairs.delete(p);repaired();
+        if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
+      }
+      return;
+    }
+    if(action==='restart_send_ice' && this.transports.send){
+      const send=this.transports.send,iceParameters=await this.request("restartIce",{transportId:send.id});
+      if(generation===this.generation && this.transports.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
+      return;
+    }
+    if(action==='replace_send_transport'){
+      await this.measureHealthPhase(p.id,'replace_send_transport',()=>this.replaceMediaTransport("send",generation));
+      return this.publications.get(source);
+    }
+    this.retained.set(source,track);this.publications.delete(source);p.close();
+    await this.request("closeProducer",{producerId:p.id});
+    if(generation!==this.generation || !this.desired.has(source))return;
+    await this.measureHealthPhase(p.id,'republish',()=>this.publish(source));
+    const replacement=this.publications.get(source);
+    // Republish keeps capture activity observation when it retains the track.
+    if(replacement?.track===track){
+      const video=this.videoMeters.get(p.id);
+      if(video){this.videoMeters.delete(p.id);this.videoMeters.set(replacement.id,video);}
+      const audio=this.meters.get(p.id);
+      if(audio){this.meters.delete(p.id);this.meters.set(replacement.id,audio);}
+    }
+    return replacement;
   }
-  private async sampleHealth(generation:number) {
-    if(typeof document!=="undefined" && document.visibilityState==="hidden"){for(const p of this.healthPaths.values()){p.flat=0;p.moving=0;p.packets=undefined;if(p.state!=="exhausted")p.state="unknown";}return;}
-    // A snapshot may not delete Consumers announced while that read was pending.
-    const inventoryConsumers=[...this.consumers];
-    let evidence:any;
-    try {evidence=await this.request("mediaEvidence",{detail:'health'});}catch{}
-    if(generation!==this.generation)return;
-    this.serverEvidence=evidence;
-    for(const [source,p] of this.publications){
-      // Exact SFU ingress is already the preferred source counter. A native
-      // sender-stats fallback must not delay receive health when it is present.
-      const ingress=sourceCounters(evidence?.producers.find((v:any)=>v.id===p.id)?.stats??[],"inbound-rtp").packetsReceived;
-      const rows=typeof ingress==='number'?[]:await this.boundedStats(p);
-      if(generation!==this.generation)return;
-      const r=sourceCounters(rows,"outbound-rtp");
-      const active=this.sourceActive(p);
-      const path=this.observeHealth(p.id,typeof ingress==="number"?ingress:r?.packetsSent,active,typeof ingress==="number"?"ingress":"sender");
-      // Preserve the initial three-second confidence window; confirmed
-      // escalations need only two observations at the faster sample cadence.
-      // After republish, a fresh flat RTP observation plus ongoing capture
-      // confirms the earlier repairs failed; do not repeat their confidence wait.
-      if(!path || path.flat<(path.confirmed?(path.attempts===3?1:2):6) || path.attempts>=4 || this.publications.get(source)!==p)continue;
-      path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
-      this.recordHealth(p.id,["replace_track","restart_send_ice","republish","replace_send_transport"][path.attempts-1]);
-      const track=p.track;
-      if(!track)continue;
-      if(path.attempts===1){
-        let repaired!:()=>void;
-        const repair={done:new Promise<void>(resolve=>{repaired=resolve;}),renewed:false};
-        this.senderRepairs.set(p,repair);
-        try {
-          this.retained.set(source,track);
-          await this.measureHealthPhase(p.id,'track_detach',()=>p.replaceTrack({track:null}));
-          if(generation!==this.generation || this.publications.get(source)!==p || !this.desired.has(source)){
-            if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();continue;
-          }
-          await this.measureHealthPhase(p.id,'track_attach',()=>p.replaceTrack({track}));
-          if(repair.renewed && generation===this.generation && this.publications.get(source)===p && p.kind==='video' && p.rtpSender){
-            // Renewal used to restore disabled encoders by republishing. Repair
-            // only this faulty source and retain its exact receiver demand.
-            const parameters=p.rtpSender.getParameters(),layer=this.senderDemand.get(p.id)?.layer??2;
-            parameters.encodings.forEach((encoding,index)=>{encoding.active=index<=layer;});
-            await p.rtpSender.setParameters(parameters);
-          }
-        } catch(error) {
-          if(generation!==this.generation || this.publications.get(source)!==p){
-            if(![...this.retained.values()].includes(track)&&![...this.publications.values()].some(p=>p.track===track))track.stop();
-          }
-          else if(!p.track)await p.replaceTrack({track});
-          throw error;
-        } finally {
-          this.senderRepairs.delete(p);repaired();
-          if(generation===this.generation && this.publications.get(source)===p && this.retained.get(source)===track)this.retained.delete(source);
-        }
-      }else if(path.attempts===2 && this.transports.send){
-        const send=this.transports.send,iceParameters=await this.request("restartIce",{transportId:send.id});
-        if(generation===this.generation && this.transports.send===send)await this.measureHealthPhase(send.id,'restart_send_ice',()=>send.restartIce({iceParameters}));
-      }else if(path.attempts===4){
-        await this.measureHealthPhase(p.id,'replace_send_transport',()=>this.replaceMediaTransport("send",generation));
-        const replacement=this.publications.get(source);
-        if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-        return;
-      }else{
-        this.retained.set(source,track);this.publications.delete(source);p.close();
-        await this.request("closeProducer",{producerId:p.id});
-        if(generation===this.generation && this.desired.has(source)){
-          await this.measureHealthPhase(p.id,'republish',()=>this.publish(source));
-          const replacement=this.publications.get(source);
-          if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-          // Republish retains the capture track. Preserve its independent
-          // activity observer while resetting the new activation's RTP baseline.
-          if(replacement?.track===track){
-            const video=this.videoMeters.get(p.id);
-            if(video){this.videoMeters.delete(p.id);this.videoMeters.set(replacement.id,video);}
-            const audio=this.meters.get(p.id);
-            if(audio){this.meters.delete(p.id);this.meters.set(replacement.id,audio);}
-          }
-        }
-      }
+  private closeHealthConsumer(id:string,c:types.Consumer) {
+    this.consumers.delete(id);c.close();this.onTrackClosed?.(id);
+    return this.request("closeConsumer",{consumerId:c.id});
+  }
+  private async repairHealthReceiver(action:ReceiverRepair,producer:ProducerEvidence,c:types.Consumer,generation:number) {
+    if(action==='request_keyframe'){await this.requestVideoKeyFrame(c);return;}
+    if(action==='replace_recv_transport'){
+      await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport(this.transports.receiveSlot(c.kind),generation));
+      return this.consumers.get(producer.id);
     }
-    if(evidence){
-      // A transport snapshot reads the native connection once instead of once
-      // per track. Receiver identities fence every counter in the shared report.
-      const [,recv,recvAudio]=this.transports.all();
-      const [videoRows,audioRows]=await Promise.all([
-        recv?this.boundedStats(recv):[],
-        recvAudio?this.boundedStats(recvAudio):[],
-      ]);
-      if(generation!==this.generation)return;
-      for(const producer of evidence.producers){
-        if(producer.connection===evidence.connection||this.policyPaused.has(producer.id))continue;
-        if(producer.expected===false){const c=this.consumers.get(producer.id);if(c)this.healthPaths.delete(c.id);continue;}
-        const packets=sourceCounters(producer.stats,"inbound-rtp").packetsReceived;
-        const previous=this.serverPackets.get(producer.id);
-        if(typeof packets==="number")this.serverPackets.set(producer.id,packets);
-        if(!this.seenProducers.has(producer.id) && !this.tombstones.has(producer.id))this.subscribe(producer.id,producer.connection,producer.kind);
-        const c=this.consumers.get(producer.id);
-        if(!c)continue;
-        const ssrcs=new Set(c.rtpParameters.encodings?.flatMap(e=>typeof e.ssrc==='number'?[e.ssrc]:[])??[]);
-        const receiveRows=this.transports.receiveSlot(c.kind)==='recv-audio' ? audioRows : videoRows;
-        const rows=receiveRows.length?receiveRows.filter(r=>r.type==='inbound-rtp' &&
-          (ssrcs.has(r.ssrc)||r.trackIdentifier===c.track.id)):await this.boundedStats(c);
-        if(generation!==this.generation)return;
-        const r=rows.find(r=>r.type==="inbound-rtp");
-        // Sparse DTX and static sources provide insufficient evidence of expected media.
-        const eligible=!producer.paused && typeof packets==="number" && typeof previous==="number" && packets-previous>5;
-        // A natively muted receiver plus positive exact-Producer ingress is
-        // independent evidence of no delivery, even before its first RTP report.
-        const paused=evidence.consumers.find((v:any)=>v.id===c.id)?.paused===true;
-        const count=(c.kind==="video" ? r?.framesDecoded : r?.packetsReceived) ?? ((paused||c.track.muted)?0:undefined);
-        const path=this.observeHealth(c.id,count,eligible);
-        // A second recreation on the same failed video transport adds no repair.
-        if(path)path.maxAttempts=c.kind==="video"?3:4;
-        if(!path || path.flat<(path.confirmed?2:6) || path.attempts>=(path.maxAttempts??4) || this.consumers.get(producer.id)!==c)continue;
-        path.flat=0;path.state="recovering";path.confirmed=true;path.attempts++;
-        if(c.kind==="video" && path.attempts===1){
-          this.recordHealth(c.id,"request_keyframe");
-          await this.requestVideoKeyFrame(c);continue;
-        }
-        if(path.attempts===path.maxAttempts){
-          this.recordHealth(c.id,"replace_recv_transport");
-          await this.measureHealthPhase(c.id,'replace_recv_transport',()=>this.replaceMediaTransport(this.transports.receiveSlot(c.kind),generation));
-          const replacement=this.consumers.get(producer.id);
-          if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-          return;
-        }
-        this.recordHealth(c.id,"recreate_consumer");
-        this.consumers.delete(producer.id);c.close();this.onTrackClosed?.(producer.id);
-        await this.request("closeConsumer",{consumerId:c.id});
-        if(generation!==this.generation || this.tombstones.has(producer.id))continue;
-        this.subscribe(producer.id,producer.connection,producer.kind);await this.subscriptions;
-        const replacement=this.consumers.get(producer.id);
-        if(replacement)this.healthPaths.set(replacement.id,{...path,packets:undefined,since:Date.now()});
-      }
-      const current=new Set([...this.publications.values(),...this.consumers.values()].map(p=>p.id));
-      for(const id of this.healthPaths.keys())if(!current.has(id))this.healthPaths.delete(id);
-      const known=new Set<string>(evidence.producers.map((p:any)=>p.id));
-      for(const [id,c] of inventoryConsumers)if(!known.has(id)&&!this.policyPaused.has(id)&&this.consumers.get(id)===c){
-        this.consumers.delete(id);c.close();this.onTrackClosed?.(id);
-        await this.request("closeConsumer",{consumerId:c.id});
-      }
-      for(const id of this.serverPackets.keys())if(!known.has(id))this.serverPackets.delete(id);
-      for(const id of this.seenProducers)if(!known.has(id))this.seenProducers.delete(id);
-    }
+    await this.closeHealthConsumer(producer.id,c);
+    if(generation!==this.generation || this.tombstones.has(producer.id))return;
+    this.subscribe(producer.id,producer.connection,producer.kind);await this.subscriptions;
+    return this.consumers.get(producer.id);
+  }
+  private pruneActivityMeters() {
     for(const [id,meter] of this.videoMeters)if(![...this.publications.values()].some(p=>p.id===id)){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(id);}
     for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
-  }
-  private observeHealth(id:string, packets:number|undefined, eligible:boolean, counterOrigin="receiver") {
-    let path=this.healthPaths.get(id);
-    if(!path){path={since:Date.now(),flat:0,moving:0,attempts:0,state:"checking"};this.healthPaths.set(id,path);}
-    // A positive counter proves this activation has started; subsequent stalls
-    // need confidence, not a fresh initial-media startup grace.
-    if(typeof packets==="number" && packets>0)path.started=true;
-    // Sender egress and SFU ingress do not share a counter baseline.
-    if(path.counterOrigin!==counterOrigin){path.counterOrigin=counterOrigin;path.packets=undefined;path.reset=false;path.flat=0;path.moving=0;}
-    path.expectedActivity=eligible?"active":"unknown";
-    if(typeof packets==="number" && typeof path.packets==="number" && packets<path.packets)path.reset=true;
-    if(path.reset && typeof packets==="number" && typeof path.packets==="number" && packets>path.packets)path.reset=false;
-    if(typeof packets!=="number" || path.packets===undefined || packets<path.packets || !eligible || path.reset){if(path.state!=="exhausted")path.state="unknown";path.flat=0;path.moving=0;path.packets=packets;return path;}
-    if(packets>path.packets){path.flat=0;if(++path.moving>=3){path.state="healthy";path.confirmed=false;}}
-    else if(path.started || path.attempts>0 || Date.now()-path.since>=3000){path.moving=0;path.flat++;path.state="degraded";}
-    path.packets=packets;
-    if(path.flat>=(path.confirmed?2:6) && path.attempts>=(path.maxAttempts??4)){
-      path.state="exhausted";
-      if(!path.reported){
-        path.reported=true;
-        this.recordHealth(id,"exhausted");this.reportError(new JetbridgeError("media_recovery_exhausted","Media recovery exhausted"));
-      }
-    }
-    return path;
   }
   private recoveryEpoch = 0;
   private recovering = false;
@@ -828,14 +711,24 @@ export class Call {
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
       } else if(m.event==='receiverEvicted'){
-        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.healthPaths.delete(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
+        const id=m.data.producerId,c=this.consumers.get(id);if(c){this.health.forgetPath(c.id);this.consumers.delete(id);if(c.kind==='audio')this.retireAudio(id,c);else c.close();this.onTrackClosed?.(id);}
       } else if(m.event==='receiverPolicy'){
         // The SFU gates RTP. Muting warm tracks avoids SDP renegotiation that
         // can reset unrelated Firefox receive reports and delay speaker reuse.
         const {producerId,selected,connection}=m.data;
         this.policySelection.set(producerId,selected);
-        if(selected){this.policyPaused.delete(producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);c.track.enabled=true;}else {this.seenProducers.delete(producerId);this.queuePublication({id:producerId,connection,expected:true});}}
-        else {this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);this.serverPackets.delete(producerId);const c=this.consumers.get(producerId);if(c){this.healthPaths.delete(c.id);if(c.kind==='audio')c.track.enabled=false;else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}}
+        if(selected){
+          this.policyPaused.delete(producerId);
+          const c=this.consumers.get(producerId);
+          this.health.demandChanged(producerId,true,c?.id);
+          if(c)c.track.enabled=true;
+          else this.queuePublication({id:producerId,connection,expected:true});
+        }else{
+          this.policyPaused.add(producerId);this.buffered=this.buffered.filter(p=>p.id!==producerId);
+          const c=this.consumers.get(producerId);
+          this.health.demandChanged(producerId,false,c?.id);
+          if(c){if(c.kind==='audio')c.track.enabled=false;else {c.close();this.consumers.delete(producerId);this.onTrackClosed?.(producerId);}}
+        }
       } else if (m.event === "producer") {
         this.registerPublications([m.data]);
         this.queuePublication(m.data);
@@ -1046,7 +939,7 @@ export class Call {
       this.queuePublication(p);
     }
     await this.subscriptions;
-    this.startHealth();
+    this.health.start(this.generation);
   }
   /** Replace only the exhausted direction; native close remains authority gated. */
   private async replaceMediaTransport(slot:TransportSlot, generation:number) {
@@ -1127,7 +1020,7 @@ export class Call {
       restartIce:transportId=>this.request('restartIce',{transportId}),
       selectionFailed:()=>new JetbridgeError('ice_refresh_failed','Fresh relay path not selected'),
       expand:reply=>this.transports.expand(reply,this.actions,generation,async()=>{
-        this.seenProducers.clear();this.registerPublications(reply.producers??[]);
+        this.health.clearSubscriptions();this.registerPublications(reply.producers??[]);
         for(const p of reply.producers??[])this.queuePublication(p);
         await this.subscriptions;
       }),
@@ -1254,7 +1147,7 @@ export class Call {
   private pendingSubscriptions=new Map<string,Promise<void>>();
   private subscribe(id: string, connection?: string, kind = this.announced.get(id)?.kind) {
     if(this.exhaustedSubscriptions.has(id)||this.pendingSubscriptions.has(id))return;
-    this.seenProducers.add(id);
+    this.health.noteSubscription(id);
     const generation = this.generation, recv = this.transports.receive(kind);
     const current = () => generation === this.generation && this.transports.receive(kind) === recv &&
       this.state === "joined" && this.actions.has("subscribe") && !this.tombstones.has(id) && !this.policyPaused.has(id) && !this.exhaustedSubscriptions.has(id);
@@ -1426,7 +1319,7 @@ export class Call {
       }
       const meter=this.videoMeters.get(producer.id);if(meter){meter.video.pause();meter.video.srcObject=null;this.videoMeters.delete(producer.id);}
       const audio=this.meters.get(producer.id);if(audio){void audio.context.close();this.meters.delete(producer.id);}
-      this.healthPaths.delete(producer.id);
+      this.health.forgetPath(producer.id);
       if(oldProcessing && oldProcessing!==candidate){this.disposeProcessor(source,oldProcessing);oldProcessing.raw.stop();if(oldProcessing.track!==old)oldProcessing.track.stop();}
       old?.stop();
       for(const extra of stream.getTracks())if(extra!==track)extra.stop();
@@ -1483,7 +1376,7 @@ export class Call {
   async createProblemReport():Promise<string>{
     const allowedStates=['new','connecting','connected','disconnected','failed','closed','checking','completed'];
     const media=await Promise.all([...this.publications.values(),...this.consumers.values()].slice(0,32).map(async m=>{
-      const rows=await this.boundedStats(m);
+      const rows=await this.health.readStats(m);
       return rows.filter(r=>['inbound-rtp','outbound-rtp','remote-inbound-rtp'].includes(r.type)).slice(0,4).map(r=>{
         const values:Record<string,number>={};
         for(const key of ['packetsLost','packetsReceived','packetsSent','jitter','roundTripTime','freezeCount','totalFreezesDuration','framesDecoded','framesEncoded'])if(typeof r[key]==='number'&&Number.isFinite(r[key]))values[key]=r[key];
@@ -1510,7 +1403,7 @@ export class Call {
       const media=[...this.publications].map(([source,p])=>({direction:"send",source,producerId:p.id,consumerId:undefined as string|undefined,kind:p.kind,track:p.track,media:p as types.Producer|types.Consumer}));
       media.push(...[...this.consumers].map(([id,c])=>({direction:"recv",source:undefined as any,producerId:id,consumerId:c.id,kind:c.kind,track:c.track,media:c})));
       return Promise.all(media.slice(0,32).map(async entry=>{
-        const rows=await this.boundedStats(entry.media);
+        const rows=await this.health.readStats(entry.media);
         const r=entry.direction==="send"?sourceCounters(rows,"outbound-rtp"):rows.find(r=>r.type==="inbound-rtp"&&!r.isRemote);
         const counters:Record<string,number|null>={};
         for(const field of ["packetsSent","bytesSent","packetsReceived","bytesReceived","framesEncoded","framesDecoded","totalAudioEnergy"]){counters[field]=typeof r?.[field]==="number"?r[field]:null;}
@@ -1531,7 +1424,7 @@ export class Call {
       return {...row,delta};
     });
     const paths=await Promise.all(this.transports.all().filter((t):t is types.Transport=>!!t).map(async t=>{
-      const rows=await this.boundedStats(t);
+      const rows=await this.health.readStats(t);
       const selected=rows.find(r=>r.type==="transport"&&r.selectedCandidatePairId)?.selectedCandidatePairId;
       const pair=rows.find(r=>r.id===selected)||rows.find(r=>r.type==="candidate-pair"&&(r.selected||(r.nominated&&r.state==="succeeded")));
       const local=rows.find(r=>r.id===pair?.localCandidateId),remote=rows.find(r=>r.id===pair?.remoteCandidateId);
@@ -1539,7 +1432,7 @@ export class Call {
     }));
     // Background health uses the cheap source/selection projection. A problem
     // report explicitly requests the full OS/Worker observations once.
-    let diagnosticEvidence=this.serverEvidence;
+    let diagnosticEvidence=this.health.lastEvidence;
     if(this.state==='joined'&&this.socket?.readyState===WebSocket.OPEN){
       try{diagnosticEvidence=await this.request('mediaEvidence');}catch{}
     }
@@ -1631,7 +1524,7 @@ export class Call {
     for(const id of this.layerSyncs.keys())this.clearDecoderLayer(id);
     this.keyframeRequests.clear();
     for(const m of this.videoMeters.values()){m.video.pause();m.video.srcObject=null;}this.videoMeters.clear();
-    ++this.healthEpoch;clearTimeout(this.healthTimer);this.healthPaths.clear();this.seenProducers.clear();this.serverPackets.clear();this.serverEvidence=undefined;
+    this.health.reset();
     for(const meter of this.meters.values())void meter.context.close();this.meters.clear();
     this.sourceIntents.clear();
     this.sourceTails.clear();this.senderRepairs.clear();
