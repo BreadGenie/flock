@@ -85,6 +85,9 @@ _Avoid_: Shared Stage, publication authority
 The requested spatial and temporal quality of a video publication for a receiver.
 _Avoid_: Delivered layer, capture quality
 
+**Silent-Layer Fallback**:
+A receiver's temporary use of a live lower simulcast encoding while its selected encoding is silent.
+
 **Publication**:
 An audio or video source offered by a Participant Connection in a Media Session.
 _Avoid_: Receiver track, Participant Connection

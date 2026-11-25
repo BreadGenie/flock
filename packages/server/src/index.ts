@@ -24,7 +24,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
-import { supports332Receive, VideoAllocation } from './video-layer-recovery.js';
+import { firefoxCameraKeyFrameDelayMs, supports332Receive, VideoAllocation } from './video-layer-recovery.js';
 import { openStore } from "./store.js";
 import {renewParticipantConnection} from "./renewal.js";
 import {
@@ -47,6 +47,7 @@ type Peer = {
   drained:()=>Promise<void>;
   demand: ReceiverDemand;
   demandProtocol:boolean;
+  firefox:boolean;
   ws: WebSocket;
   grant: Grant;
   transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation }>;
@@ -107,6 +108,7 @@ export async function start(
   const captureDecoder=process.env.FFMPEG_PATH??(existsSync(localDecoder)?localDecoder:'ffmpeg');
   const captureGateway=generation.replaceAll('-','');
   const rooms = new Map<string, Room>();
+  const cameraIngress = new WeakMap<mediasoup.types.Producer, NonNullable<ReturnType<typeof VideoAllocation.watchFirefoxCamera>>>();
   const roomDataSessions=new Map<string,{project:string;room:string;session:string;data:RoomData}>();
   const nativeClosures = new Map<string,Promise<void>>();
   const attachments = new Set<{connection:string;project:string;room:string;session:string;shard:ExecutionShard;revoked:boolean}>();
@@ -871,6 +873,7 @@ export async function start(
                 peer = {
                   shard:home.shard,releaseHome:home.release,drained:()=>queue,
                   demand:admissionDemand,demandProtocol:b.receiverDemandProtocol===1,
+                  firefox:/\bFirefox\/\d/.test(req.headers['user-agent'] ?? ''),
                   ws,
                   authority: bootMs() + (g.exp * 1000 - Date.now()) - 100,
                   grant: g,
@@ -1125,12 +1128,17 @@ export async function start(
                   const t = ownTransport();
                   if (t.direction !== "send" || peer.producers.size >= 3)
                     throw new Error("Publication limit or wrong transport");
+                  const firefoxCamera = receive332 && peer.firefox && b.kind === 'video' && b.source !== 'screen' &&
+                    Array.isArray(b.rtpParameters?.encodings) && b.rtpParameters.encodings.length > 1;
                   const p = await t.transport.produce({
                     kind: b.kind,
+                    keyFrameRequestDelay: firefoxCamera ? firefoxCameraKeyFrameDelayMs : undefined,
                     rtpParameters: b.rtpParameters,
                     appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
                   });
                   if (stallTrace) await stallTrace.watch(p, peer.shard.worker.pid);
+                  const ingress = VideoAllocation.watchFirefoxCamera(p, firefoxCamera);
+                  if (ingress) cameraIngress.set(p, ingress);
                   meter.mediaActive(peer.grant.connection);
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;
@@ -1171,9 +1179,8 @@ export async function start(
                         const layer=peer.demand.layer(c.producerId),old=previousVideo.get(c.producerId);
                         if(layer&&(!old||old.spatialLayer!==layer.spatialLayer||old.temporalLayer!==layer.temporalLayer)){
                           const allocation = peer.transports.get(String(c.appData.transportId))?.allocation;
-                          const previous = c.preferredLayers?.spatialLayer;
-                          await c.setPreferredLayers(layer);
-                          allocation?.preferenceChanged(c, previous);
+                          if (allocation) await allocation.setPreference(c, layer);
+                          else await c.setPreferredLayers(layer);
                         }
                       }
                     }
@@ -1216,7 +1223,13 @@ export async function start(
                     await streamDeadlines(t.transport,c.id,source.authority,source.shard.lease,peer.shard.lease);
                   }catch(error){c?.close();pipe.release();throw error;}
                   try{
-                    if(c.kind==='video'){const layer=peer.demand.layer(c.producerId);if(layer)await c.setPreferredLayers(layer);}
+                    if (c.kind === 'video') {
+                      const layer = peer.demand.layer(c.producerId);
+                      if (layer) {
+                        if (t.allocation) await t.allocation.setPreference(c, layer);
+                        else await c.setPreferredLayers(layer);
+                      }
+                    }
                     if(c.closed||t.transport.closed||!room.peers.has(peer)||!room.peers.has(source)||!source.producers.has(b.producerId)||source.producers.get(b.producerId)!.closed)throw new AuthError('scope_mismatch','Subscription obsolete');
                     if(!selected(room,peer,c.producerId,c.kind))throw new AuthError('policy_paused','Demand changed');
                   }catch(error){c.close();throw error;}
@@ -1229,7 +1242,7 @@ export async function start(
                     receiver.consumers.get(c.id) === c && receiver.transports.get(t.transport.id) === t &&
                     c.appData.ready === true && !c.appData.testPaused &&
                     dailyEligible(receiver) && dailyEligible(source) &&
-                    selected(receiverRoom, receiver, c.producerId, c.kind));
+                    selected(receiverRoom, receiver, c.producerId, c.kind), cameraIngress.get(origin));
                   c.on("producerclose", () => {
                     peer!.consumers.delete(c.id);
                     send(ws, {

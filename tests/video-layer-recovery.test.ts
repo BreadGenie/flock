@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import type { Consumer, WebRtcTransport } from 'mediasoup/types';
+import type { Consumer, ConsumerLayers, Producer, WebRtcTransport } from 'mediasoup/types';
 import { supports332Receive, VideoAllocation } from '../packages/server/src/video-layer-recovery.js';
 
 class FakeClock {
@@ -47,7 +47,13 @@ class FakeConsumer extends EventEmitter {
   canForward = true;
   priority = 1;
   score = { producerScores: [10, 0, 0] };
-  preferredLayers = { spatialLayer: 0 };
+  preferredLayers: ConsumerLayers = { spatialLayer: 0 };
+  layerRequests: ConsumerLayers[] = [];
+
+  async setPreferredLayers(layers: ConsumerLayers) {
+    this.layerRequests.push(layers);
+    this.preferredLayers = layers;
+  }
   currentLayers?: { spatialLayer: number } = { spatialLayer: 0 };
   requests: number[] = [];
 
@@ -94,7 +100,7 @@ function setup(clock = new FakeClock(), version = '3.32.1') {
     consumer.preferredLayers = { spatialLayer };
     allocation?.preferenceChanged(consumer.asConsumer(), previous);
   }
-  return { clock, transport, add, prefer };
+  return { clock, transport, allocation: allocation!, add, prefer };
 }
 
 test('the receive profile covers stable patches from 3.32.1 through 3.32.x', () => {
@@ -381,4 +387,73 @@ test('3.31.0 registers no allocation timer or requests', async () => {
   assert.equal(clock.timers.size, 0);
   await clock.tick(5000);
   assert.deepEqual(consumer.requests, []);
+});
+
+test('a silent Firefox camera layer falls back once for all affected receivers and restores stable demand', async () => {
+  const { clock, allocation } = setup();
+  const packets = [0, 0, 0];
+  let reads = 0;
+  const producer = {
+    type: 'simulcast',
+    kind: 'video',
+    closed: false,
+    paused: false,
+    appData: { source: 'camera' },
+    observer: new EventEmitter(),
+    rtpParameters: { encodings: [{ rid: 'low' }, { rid: 'mid' }, { rid: 'high' }] },
+    async getStats() {
+      reads++;
+      return ['high', 'low', 'mid'].map((rid, i) => ({
+        rid, packetCount: packets[[2, 0, 1][i]], packetsRepaired: 0, score: 10,
+      }));
+    },
+  } as unknown as Producer;
+  const ingress = VideoAllocation.watchFirefoxCamera(producer, true, clock);
+  const receivers = [2, 2, 0].map(layer => {
+    const c = new FakeConsumer();
+    c.layersChanged(layer);
+    c.preferredLayers = { spatialLayer: layer, temporalLayer: 1 };
+    c.scoreChanged(10, 10, 10);
+    allocation.register(c.asConsumer(), () => c.canForward, ingress);
+    allocation.ready(c.asConsumer());
+    return c;
+  });
+  const [first, second, base] = receivers;
+  async function feed(ticks: number, upper: boolean, middle = true) {
+    for (let tick = 0; tick < ticks; tick++) {
+      packets[0] += 10;
+      if (middle) packets[1] += 10;
+      if (upper) packets[2] += 10;
+      await clock.tick(75);
+    }
+  }
+
+  await feed(3, true);
+  await feed(3, false);
+  assert.deepEqual(first.layerRequests, []);
+  await feed(1, false);
+  assert.deepEqual(first.layerRequests, [{ spatialLayer: 1, temporalLayer: 1 }]);
+  assert.equal(reads, 7);
+  assert.deepEqual(second.layerRequests, first.layerRequests);
+  assert.deepEqual(base.layerRequests, []);
+  assert.deepEqual(first.requests, []);
+
+  // The native Worker can take a keyframe to finish the switch.
+  first.layersChanged(1);
+  second.layersChanged(1);
+  await feed(2, true);
+  await feed(5, false);
+  assert.equal(first.layerRequests.length, 1);
+
+  await allocation.setPreference(second.asConsumer(), { spatialLayer: 0, temporalLayer: 0 });
+  await allocation.setPreference(second.asConsumer(), { spatialLayer: 2, temporalLayer: 0 });
+  assert.deepEqual(second.preferredLayers, { spatialLayer: 1, temporalLayer: 0 });
+  await feed(8, true);
+  assert.deepEqual(first.layerRequests.map(request => request.spatialLayer), [1, 2]);
+  assert.deepEqual(second.layerRequests.map(request => request.spatialLayer), [1, 0, 1, 2]);
+  assert.deepEqual(second.preferredLayers, { spatialLayer: 2, temporalLayer: 0 });
+  assert.deepEqual(base.layerRequests, []);
+
+  for (const c of receivers) c.close();
+  assert.equal(clock.timers.size, 0);
 });
