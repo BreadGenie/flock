@@ -1,4 +1,5 @@
-import type { Consumer, WebRtcTransport } from 'mediasoup/types';
+import type { Consumer, ConsumerLayers, Producer, WebRtcTransport } from 'mediasoup/types';
+import { SimulcastIngress } from './simulcast-ingress.js';
 
 export function supports332Receive(version: string): boolean {
   return /^3\.32\.[1-9]\d*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version);
@@ -21,6 +22,14 @@ type Observation = {
   forwarded: boolean;
   upshift?: number;
   idle?: IdleCandidate;
+  fallback?: {
+    ingress: SimulcastIngress;
+    demand: ConsumerLayers;
+    suspendedLayer?: number;
+    applied?: ConsumerLayers;
+    writing?: Promise<void>;
+    dirty?: boolean;
+  };
 };
 
 type IdleCandidate = { due: number; followUp: boolean };
@@ -51,6 +60,13 @@ export class VideoAllocation {
     return enabled ? new VideoAllocation(transport, clock) : undefined;
   }
 
+  static watchFirefoxCamera(producer: Producer, firefox: boolean, clock = systemClock) {
+    if (firefox && producer.type === 'simulcast' && producer.kind === 'video' &&
+      producer.appData.source === 'camera' && (producer.rtpParameters.encodings?.length ?? 0) > 1) {
+      return new SimulcastIngress(producer, clock, settleMs, cooldownMs);
+    }
+  }
+
   private constructor(private readonly transport: WebRtcTransport, private readonly clock: typeof systemClock) {
     transport.observer.once('close', () => {
       this.disabled = true;
@@ -60,14 +76,20 @@ export class VideoAllocation {
     });
   }
 
-  register(consumer: Consumer, canForward: () => boolean) {
+  register(consumer: Consumer, canForward: () => boolean, ingress?: SimulcastIngress) {
     if (consumer.type !== 'simulcast' && consumer.type !== 'svc') return;
 
     const observation: Observation = { canForward, forwarded: false };
     this.observations.set(consumer.id, observation);
+    const demand = consumer.preferredLayers;
+    if (ingress && demand && consumer.type === 'simulcast') {
+      observation.fallback = { ingress, demand, applied: demand };
+    }
+    const dispatch = () => this.dispatchFallback(consumer, observation);
     consumer.on('score', () => this.scoreChanged(consumer, observation));
     consumer.on('layerschange', layers => {
       if (!layers || !observation.scores) return;
+      if (observation.fallback) dispatch();
       observation.forwarded = true;
       observation.idle = undefined;
       if (observation.upshift !== undefined && layers.spatialLayer >= observation.upshift) {
@@ -79,6 +101,12 @@ export class VideoAllocation {
       if (pending.upper && layers.spatialLayer >= pending.upper.layer) pending.upper = undefined;
       this.prune(pending);
     });
+    if (observation.fallback) {
+      const unsubscribe = observation.fallback.ingress.subscribe(dispatch);
+      consumer.observer.once('close', unsubscribe);
+      consumer.on('producerresume', dispatch);
+      consumer.observer.on('resume', dispatch);
+    }
     consumer.observer.once('close', () => {
       this.observations.delete(consumer.id);
       this.drop(consumer.id);
@@ -93,6 +121,76 @@ export class VideoAllocation {
     const preferred = consumer.preferredLayers?.spatialLayer;
     if (consumer.type === 'simulcast' && preferred !== undefined) {
       this.trackUpshift(consumer, observation, preferred);
+    }
+    if (observation.fallback) this.dispatchFallback(consumer, observation);
+  }
+
+  async setPreference(consumer: Consumer, layers: ConsumerLayers) {
+    const observation = this.observations.get(consumer.id);
+    if (observation?.fallback) {
+      observation.fallback.demand = layers;
+      return this.applyPreference(consumer, observation, true);
+    }
+    const previous = consumer.preferredLayers?.spatialLayer;
+    await consumer.setPreferredLayers(layers);
+    this.preferenceChanged(consumer, previous);
+  }
+
+  private dispatchFallback(consumer: Consumer, observation: Observation) {
+    if (!observation.scores || !this.eligible(consumer, observation)) return;
+    void this.applyPreference(consumer, observation).catch(() => {
+      if (!consumer.closed) console.warn('Simulcast fallback preference failed', consumer.id);
+    });
+  }
+
+  private async applyPreference(consumer: Consumer, observation: Observation, explicit = false) {
+    const state = observation.fallback!;
+    while (state.writing) {
+      if (!explicit) {
+        state.dirty = true;
+        return;
+      }
+      await state.writing.catch(() => {});
+    }
+    if (consumer.closed || (!explicit && !this.eligible(consumer, observation))) return;
+
+    // Keep the ceiling while the receiver is below the affected encoding, including
+    // a transition with no current layer while the Worker waits on a keyframe.
+    const current = consumer.currentLayers?.spatialLayer;
+    const suspendedLayer = state.suspendedLayer;
+    const affected = suspendedLayer ?? current;
+    const lower = affected === undefined ? undefined : state.ingress.fallback(affected);
+    const wasSuspended = suspendedLayer !== undefined;
+    state.suspendedLayer = lower !== undefined && state.demand.spatialLayer > lower ? affected : undefined;
+    const capped = state.suspendedLayer !== undefined;
+    if (!explicit && !capped && !wasSuspended) return;
+
+    const target = capped ? { ...state.demand, spatialLayer: lower! } : state.demand;
+    if (state.applied?.spatialLayer === target.spatialLayer && state.applied.temporalLayer === target.temporalLayer) return;
+    if (capped || wasSuspended) {
+      observation.upshift = undefined;
+      observation.idle = undefined;
+      this.drop(consumer.id);
+    }
+
+    const previous = consumer.preferredLayers?.spatialLayer;
+    // A native target-layer change requests that layer's keyframe immediately.
+    // requestKeyFrame() here would also request the old, silent current layer.
+    const writing = consumer.setPreferredLayers(target);
+    state.writing = writing;
+    try {
+      await writing;
+      state.applied = target;
+      if (!capped && !wasSuspended) this.preferenceChanged(consumer, previous);
+    } catch (error) {
+      state.suspendedLayer = suspendedLayer;
+      throw error;
+    } finally {
+      state.writing = undefined;
+      if (state.dirty) {
+        state.dirty = false;
+        this.dispatchFallback(consumer, observation);
+      }
     }
   }
 
@@ -127,7 +225,8 @@ export class VideoAllocation {
     if (!previous) return;
     const scores = consumer.score.producerScores;
     observation.scores = scores;
-    if (!this.eligible(consumer, observation) || !scores.some(score => score > 0)) {
+    if (!this.eligible(consumer, observation) || observation.fallback?.suspendedLayer !== undefined ||
+      observation.fallback?.writing || !scores.some(score => score > 0)) {
       observation.idle = undefined;
       this.drop(consumer.id);
       return;
