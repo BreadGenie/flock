@@ -24,7 +24,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import * as mediasoup from "mediasoup";
-import { supports332Receive, VideoAllocation } from './video-layer-recovery.js';
+import { firefoxCameraKeyFrameDelayMs, supports332Receive, VideoAllocation } from './video-layer-recovery.js';
 import { openStore } from "./store.js";
 import {renewParticipantConnection} from "./renewal.js";
 import {
@@ -1128,16 +1128,17 @@ export async function start(
                   const t = ownTransport();
                   if (t.direction !== "send" || peer.producers.size >= 3)
                     throw new Error("Publication limit or wrong transport");
+                  const firefoxCamera = receive332 && peer.firefox && b.kind === 'video' && b.source !== 'screen' &&
+                    Array.isArray(b.rtpParameters?.encodings) && b.rtpParameters.encodings.length > 1;
                   const p = await t.transport.produce({
                     kind: b.kind,
+                    keyFrameRequestDelay: firefoxCamera ? firefoxCameraKeyFrameDelayMs : undefined,
                     rtpParameters: b.rtpParameters,
                     appData:{source:b.kind==='audio'?'mic':b.source==='screen'?'screen':'camera'},
                   });
                   if (stallTrace) await stallTrace.watch(p, peer.shard.worker.pid);
-                  if (receive332) {
-                    const ingress = VideoAllocation.watchFirefoxCamera(p, peer.firefox);
-                    if (ingress) cameraIngress.set(p, ingress);
-                  }
+                  const ingress = VideoAllocation.watchFirefoxCamera(p, firefoxCamera);
+                  if (ingress) cameraIngress.set(p, ingress);
                   meter.mediaActive(peer.grant.connection);
                   peer.producers.set(p.id, p);if(p.kind==='video')room.videos.set(p.id,peer);
                   const publicationRoom=room;

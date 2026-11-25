@@ -445,10 +445,12 @@ test('a silent Firefox camera layer falls back once for all affected receivers a
   await feed(5, false);
   assert.equal(first.layerRequests.length, 1);
 
+  await allocation.setPreference(second.asConsumer(), { spatialLayer: 0, temporalLayer: 0 });
   await allocation.setPreference(second.asConsumer(), { spatialLayer: 2, temporalLayer: 0 });
+  assert.deepEqual(second.preferredLayers, { spatialLayer: 1, temporalLayer: 0 });
   await feed(8, true);
   assert.deepEqual(first.layerRequests.map(request => request.spatialLayer), [1, 2]);
-  assert.deepEqual(second.layerRequests.map(request => request.spatialLayer), [1, 1, 2]);
+  assert.deepEqual(second.layerRequests.map(request => request.spatialLayer), [1, 0, 1, 2]);
   assert.deepEqual(second.preferredLayers, { spatialLayer: 2, temporalLayer: 0 });
   assert.deepEqual(base.layerRequests, []);
 

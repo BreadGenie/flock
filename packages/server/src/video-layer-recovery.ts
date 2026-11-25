@@ -7,6 +7,7 @@ export function supports332Receive(version: string): boolean {
 
 const settleMs = 450;
 const cooldownMs = 1000;
+export const firefoxCameraKeyFrameDelayMs = 250;
 
 const systemClock = {
   now: () => performance.now(),
@@ -161,12 +162,17 @@ export class VideoAllocation {
     const affected = suspendedLayer ?? current;
     const lower = affected === undefined ? undefined : state.ingress.fallback(affected);
     const wasSuspended = suspendedLayer !== undefined;
-    state.suspendedLayer = lower !== undefined && state.demand.spatialLayer > lower ? affected : undefined;
-    const capped = state.suspendedLayer !== undefined;
+    const capped = lower !== undefined;
     if (!explicit && !capped && !wasSuspended) return;
 
-    const target = capped ? { ...state.demand, spatialLayer: lower! } : state.demand;
-    if (state.applied?.spatialLayer === target.spatialLayer && state.applied.temporalLayer === target.temporalLayer) return;
+    const target = lower !== undefined && state.demand.spatialLayer > lower ?
+      { ...state.demand, spatialLayer: lower } : state.demand;
+    const nextSuspendedLayer = capped ? affected : undefined;
+    if (state.applied?.spatialLayer === target.spatialLayer && state.applied.temporalLayer === target.temporalLayer) {
+      state.suspendedLayer = nextSuspendedLayer;
+      return;
+    }
+    if (capped) state.suspendedLayer = nextSuspendedLayer;
     if (capped || wasSuspended) {
       observation.upshift = undefined;
       observation.idle = undefined;
@@ -181,6 +187,7 @@ export class VideoAllocation {
     try {
       await writing;
       state.applied = target;
+      state.suspendedLayer = nextSuspendedLayer;
       if (!capped && !wasSuspended) this.preferenceChanged(consumer, previous);
     } catch (error) {
       state.suspendedLayer = suspendedLayer;
@@ -226,7 +233,7 @@ export class VideoAllocation {
     const scores = consumer.score.producerScores;
     observation.scores = scores;
     if (!this.eligible(consumer, observation) || observation.fallback?.suspendedLayer !== undefined ||
-      observation.fallback?.writing || !scores.some(score => score > 0)) {
+      !scores.some(score => score > 0)) {
       observation.idle = undefined;
       this.drop(consumer.id);
       return;
