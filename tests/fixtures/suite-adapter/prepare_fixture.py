@@ -18,7 +18,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('suite',type=pathlib.Path);args=parser.parse_args()
     source=args.suite.resolve()
     if not FIXTURE.is_dir():raise SystemExit('Run verify_patch.py first')
-    run('git','diff','--exit-code','0d3c056','--','packages/sdk-core','packages/vue')
+    run('git','diff','--exit-code','875e9cc','--','packages/sdk-core','packages/vue')
     run('yarn','build')
     packs=FIXTURE/'.dev/jetbridge-sdk';packs.mkdir(parents=True,exist_ok=True)
     for package in ('sdk-core','vue'):run('npm','pack','./packages/'+package,'--pack-destination',packs)

@@ -1,6 +1,6 @@
 # Realtime service contract draft
 
-Status: working architecture draft. See the [service spec](spec.md) and [ADRs](adr/) for agreed decisions. Route names and JSON field names below are proposed implementation details; no API is implemented or published here.
+Status: working architecture draft. See the [service spec](spec.md) and [ADRs](../adr/) for agreed decisions. Route names and JSON field names below are proposed implementation details; no API is implemented or published here.
 
 ## Public resources
 

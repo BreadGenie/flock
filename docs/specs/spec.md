@@ -1,6 +1,6 @@
 # FCV2 realtime architecture handoff
 
-Status: consolidated architecture for implementation planning, 2026-10-30. Detailed engineering contracts remain drafts where identified. Later decisions are recorded in the [ADRs](adr/). Runtime qualification and production launch approval are separate.
+Status: consolidated architecture for implementation planning, 2026-10-30. Detailed engineering contracts remain drafts where identified. Later decisions are recorded in the [ADRs](../adr/). Runtime qualification and production launch approval are separate.
 
 ## Product and first consumers
 
@@ -55,11 +55,11 @@ Administrative operations atomically persist desired policy, stable identity/dig
 
 Reachable-node enforcement target is at most ten seconds from durable acceptance. Participant grants last at most five minutes, renewal begins one minute early, and media stops by expiry plus thirty seconds without renewal. The independent owner lease is sixty seconds with fifteen-second renewal; it may stop media earlier. These are adopted targets requiring fault testing, not existing measured guarantees.
 
-Mediasoup native ingress/egress/send checks and an independent supervisor enforce deadlines even if Node stalls. Generation-bound request/response renewal cannot extend authority merely because a delayed response arrived. Queued/in-flight bytes cannot be recalled: the contract stops new forwarding/submission and bounds local queue handling. Ambiguous VM suspension/restore or unproven local clocks require infrastructure proof that the old VM/NIC cannot forward before replacement. Without proof, remain unavailable rather than risk two owners. See [ADR 0029](adr/0029-gateway-media-authority.md) for the later gateway and supervisor enforcement decision.
+Mediasoup native ingress/egress/send checks and an independent supervisor enforce deadlines even if Node stalls. Generation-bound request/response renewal cannot extend authority merely because a delayed response arrived. Queued/in-flight bytes cannot be recalled: the contract stops new forwarding/submission and bounds local queue handling. Ambiguous VM suspension/restore or unproven local clocks require infrastructure proof that the old VM/NIC cannot forward before replacement. Without proof, remain unavailable rather than risk two owners. See [ADR 0029](../adr/0029-gateway-media-authority.md) for the later gateway and supervisor enforcement decision.
 
 E2EE is fixed per session. Reuse and independently qualify the existing MLS direction; authenticate endpoint identity and key possession. Membership removal fences transport and rekeys. Affected outgoing media pauses until keys are ready; a thirty-second rekey attempt timeout exposes error and authorized recovery, not plaintext fallback. Past received content cannot be erased. Device loss requires fresh enrollment and does not inherit prior verification.
 
-Launch amendment — Jetbridge media E2EE is deferred under [decision 0031](adr/0031-e2ee-deferred.md).
+Launch amendment — Jetbridge media E2EE is deferred under [decision 0031](../adr/0031-e2ee-deferred.md).
 
 Managed recording/transcription is unavailable in E2EE sessions initially. Future processing requires an explicitly admitted decrypting endpoint, honest notice/trust policy and protected outputs. Local processing can be an extension, but no server secretly obtains meeting keys.
 
@@ -111,7 +111,7 @@ Qualified source counters feed a durable ledger/outbox with boot/generation/sequ
 
 Central must repair service-only usage discovery, which currently depends on VM-derived regions in the inspected path. Historical service enrollment creates obligations even after cancellation or zero usage. Revisioned usage receipts feed a complete immutable service seal; all required service seals gate a consolidated invoice snapshot before any Draft path. Durable wakes plus recurring sweeps recover delayed drafting and collection. After seventy-two hours reconcile supported totals and waive evidence gaps; if publication itself is unavailable, keep the invoice held. Never fabricate zero readiness.
 
-Late debits after sealing are absorbed by default. Overcharges use linked corrections/credits under Central's financial state machine. Central owns delinquency; no separate invented SFU grace period. The detailed-evidence timer starts from effective invoice opening/no-invoice completion, not payment or notification arrival. Long-term financial retention is not established by current payment-log pruning. See [ADR 0028](adr/0028-control-delivery-and-usage-retention.md).
+Late debits after sealing are absorbed by default. Overcharges use linked corrections/credits under Central's financial state machine. Central owns delinquency; no separate invented SFU grace period. The detailed-evidence timer starts from effective invoice opening/no-invoice completion, not payment or notification arrival. Long-term financial retention is not established by current payment-log pruning. See [ADR 0028](../adr/0028-control-delivery-and-usage-retention.md).
 
 Default budgets alert and stop new joins/publications while existing authorized use continues. This is not a strict cap. Optional hard caps require reserved spending exposure, enforceable rate/deadline bounds and a proven overshoot limit; do not enable an unqualified guarantee.
 
@@ -135,7 +135,7 @@ Meet's composed Shared Stage recording ships first; raw tracks follow separate q
 
 Managed captured audio uses regional replicated object storage with durable segment manifests, stable identities/checksums and bounded spooling. Only qualified durable acknowledgements plus committed references establish committed source; node-local buffered audio can be lost and must appear as a gap. Replica/object-version deletion follows explicit source retention. Compact self-host may accept local-disk loss with disclosure. Initial managed E2EE processing remains disabled.
 
-See [SDK lifecycle](stability-sdk-lifecycle.md), [framework bindings](adr/0008-framework-sdks.md) and the [integration contracts](integration-contracts.md) for ownership, compatibility and migration. Feature parity is a pre-cutover test requirement, not a claim that every earlier Suite specification is already implemented.
+See [SDK lifecycle](stability-sdk-lifecycle.md), [framework bindings](../adr/0008-framework-sdks.md) and the [integration contracts](integration-contracts.md) for ownership, compatibility and migration. Feature parity is a pre-cutover test requirement, not a claim that every earlier Suite specification is already implemented.
 
 ## Deployment and customer journeys
 

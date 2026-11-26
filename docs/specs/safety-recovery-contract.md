@@ -2,7 +2,7 @@
 
 > Current launch recovery uses MariaDB backups and off-machine binlogs. The [service spec](spec.md) governs launch recovery and database acceptance. The independent-custody proposal below is historical.
 
-Status: parent-reviewed engineering draft, 2026-10-30. This reconciles infrastructure fencing, recovery custody and wire security and records proposed normative choices and unresolved decisions. See the [service spec](spec.md) and [ADRs](adr/) for accepted policies.
+Status: parent-reviewed engineering draft, 2026-10-30. This reconciles infrastructure fencing, recovery custody and wire security and records proposed normative choices and unresolved decisions. See the [service spec](spec.md) and [ADRs](../adr/) for accepted policies.
 
 ## What is established
 

@@ -6,7 +6,7 @@ How the engineering skills should consume this repo's domain documentation when 
 
 - **`GLOSSARY.md`**: the domain vocabulary (Project, Room, Media Session, Subject, Grant, ...).
 - **`docs/adr/`**: this repo's ADRs (`NNNN-<slug>.md`). Read the ones that touch the area you're about to work in. `0003-control-app-foundation.md` defines module ownership and frozen shared interfaces.
-- For deeper background, read `docs/spec.md` for architecture and the relevant service, integration, recovery, session, provisioning, or group-call contract under `docs/`.
+- For deeper background, read the architecture and relevant contracts in `docs/specs/`. Start with `docs/specs/spec.md`.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill creates them lazily when terms or decisions actually get resolved.
 
@@ -18,12 +18,13 @@ If any of these files don't exist, **proceed silently**. Don't flag their absenc
 ├── docs/adr/                ← ADRs
 │   ├── 0001-phase-a-slice-1.md
 │   └── 0003-control-app-foundation.md
+├── docs/specs/              ← committed specifications
 ├── apps/jetbridge_control/  ← Frappe control app (Python)
 ├── packages/                ← server (gateway), sdk-core
 └── examples/
 ```
 
-New ADRs take the next number in `docs/adr/`.
+New ADRs take the next number in `docs/adr/`. Write specs from skills such as `/to-spec` to `docs/specs/<feature-slug>.md` and commit them. Keep issues and maps as local, untracked Markdown under `.scratch/<feature>/`.
 
 ## Use the glossary's vocabulary
 

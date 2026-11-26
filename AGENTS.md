@@ -27,7 +27,7 @@ Never add AI co-authorship or attribution to commits, PRs or code: no `Co-Author
 
 ### Issue tracker
 
-Issues are local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+Issues are local, untracked markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
