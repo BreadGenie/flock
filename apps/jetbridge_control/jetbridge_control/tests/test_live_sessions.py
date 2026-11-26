@@ -206,3 +206,30 @@ def test_pending_delivery_selects_live_incarnation_before_batch_limit(storm_room
         assert len(rows) == 1 and rows[0]['payload']['session'] == second['session']
     finally:
         frappe.db.rollback(); frappe.destroy()
+
+
+def test_idle_retirement_preserves_fresh_grants_and_requires_execution_stop(storm_room, monkeypatch):
+    project, room = storm_room
+    clock = sessions.time.time()
+    monkeypatch.setattr(sessions.time, 'time', lambda: clock)
+    connect()
+    try:
+        first = sessions.ensure(project, dict(room=room, operation_id='ensure'))
+        read = dict(room=room, retire_idle=True)
+        grant = issue(project, dict(room=room, subject='alice', ttl=10))
+        owner = dict(project=project, session=first['session'], generation='owner', node_id='n', worker_id='w')
+        lease(owner)
+        clock += 25
+        assert sessions.get(project, read)['status'] == 'active'
+        clock += 60
+        lease(owner)
+        assert sessions.get(project, read)['status'] == 'active'
+        retire(owner)
+        assert sessions.get(project, dict(room=room))['status'] == 'active'
+        assert sessions.get(project, read)['status'] == 'ended'
+        assert sessions.ensure(project, dict(room=room, operation_id='next'))['incarnation'] == 2
+        with pytest.raises(ControlError):
+            consume(dict(token=grant['token'], project=project, room=room, protocol=1))
+    finally:
+        frappe.db.rollback()
+        frappe.destroy()
