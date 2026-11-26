@@ -42,8 +42,8 @@ test('roster pages are bounded and cursor deltas recover missed joins and leaves
  }finally{for(const s of sockets)s.terminate();await app.close();}
 });
 
-test('concurrent admissions reserve room capacity and leave other rooms usable',async()=>{
- const app=await start({port:7868,rtcPort:50117});const sockets:WebSocket[]=[];
+test('a full default room spans Workers and rejects participant 251',async()=>{
+ const app=await start({port:7868,rtcPort:50117,workerCount:2});const sockets:WebSocket[]=[];
  const secret=fixture.alpha.secret;
  async function join(room:string,subject:string){
   const g=await(await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify({room,subject})})).json();
@@ -52,12 +52,15 @@ test('concurrent admissions reserve room capacity and leave other rooms usable',
  }
  try {
   const room='storm-'+randomUUID();const results=await Promise.all(Array.from({length:8},(_,i)=>join(room,String(i))));
-  for(let i=8;i<25;i++)results.push(await join(room,String(i)));
-  assert.equal(results.filter(r=>r.result).length,25);
-  assert.ok(results.filter(r=>r.error).every(r=>['room_full','room_busy'].includes(r.error.code)));
+  for(let i=8;i<250;i++)results.push(await join(room,String(i)));
+  assert.equal(results.filter(r=>r.result).length,250);
+  const placements=results.map(r=>r.result.execution.shard);
+  const participants=['0','1'].map(shard=>placements.filter(value=>value===shard).length);
+  assert.deepEqual(participants,[200,50]);
   const full=await join(room,'overflow');
   assert.equal(full.error.code,'room_full');
-  assert.match(full.error.message,/25.*participants/);
+  assert.match(full.error.message,/250 participants/);
+  console.log('DEFAULT_ROOM_CAPACITY',JSON.stringify({participants,admitted:placements.length,overflow:full.error.code}));
   assert.ok((await join('independent-'+randomUUID(),'other')).result);
  }finally{for(const s of sockets)s.terminate();await app.close();}
 });

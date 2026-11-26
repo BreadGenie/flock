@@ -10,7 +10,7 @@ import {RoomData} from "./room-data.js";
 import {Daily} from "./daily.js";
 import {RoomPipes} from './pipes.js';
 import {ExecutionPool,type ExecutionShard} from './execution.js';
-import {AudioSelection} from "./selection.js";
+import {AudioSelection, ORDINARY_AUDIO_ROOM_SIZE} from "./selection.js";
 import {ReceiverDemand,PublisherDemand} from "./demand.js";
 import {SharedStage,SharedStageSnapshot,SHARED_STAGE_SIZE} from "./stage.js";
 import {Roster,rosterReader,type Delta} from "./roster.js";
@@ -63,10 +63,11 @@ type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:C
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
-  // Ordinary rooms are bounded to 25; larger synthetic fixtures stay test-only.
-  const participantLimit = options.testParticipantLimit ?? Number(process.env.JETBRIDGE_ROOM_PARTICIPANT_LIMIT ?? 25);
-  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > (options.testParticipantLimit === undefined ? 25 : 1004))
-    throw new Error("participantLimit must be an integer from 2 to 25 (test override: 1004)");
+  const productionParticipantLimit = 250;
+  const participantLimit = options.testParticipantLimit ?? Number(process.env.JETBRIDGE_ROOM_PARTICIPANT_LIMIT ?? productionParticipantLimit);
+  const maximumParticipantLimit = options.testParticipantLimit === undefined ? productionParticipantLimit : 1004;
+  if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > maximumParticipantLimit)
+    throw new Error(`participantLimit must be an integer from 2 to ${maximumParticipantLimit}`);
   // Bounded per-room admission concurrency (test override or deployment env).
   // 1 reproduces the legacy serialized lane; the default overlaps independent
   // joins while the reservation cap still bounds the backlog.
@@ -249,6 +250,7 @@ export async function start(
     return owners;
   }
   function reconcileAudio(room:Room){
+    room.audio.tuneForRoomSize(room.peers.size);
     const owners=audioOwners(room);
     const now=performance.now(),ranked=room.audio.rank([...owners.keys()],now).slice(0,4);
     for(const peer of room.peers){
@@ -690,7 +692,7 @@ export async function start(
     });
     let cached=roomDataSessions.get(session);
     if(!cached)cached={project,room:roomId,session,data:new RoomData()};
-    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(participantLimit<=25?0:200,participantLimit<=25?3:6,participantLimit<=25?300:800),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
+    const fresh:Room={transcription,captionTitle:grant.caption_title??'',captions,data:cached.data,daily:new Daily(),pipes:new RoomPipes(),videos:new Map(),publisherDemand:new PublisherDemand(),audio:new AudioSelection(),shards:new Set(),audioTimer:undefined as any,audioLead:'',audioSlots:new Map(),roster:new Roster(),rosterPending:[],rosterTimer:undefined,peers,session,project,inflight:0,stage:new SharedStage(SHARED_STAGE_SIZE),spotlightSubject:null,stageSpotlight:null,stageSent:''};
     fresh.audioTimer=setInterval(()=>{reconcileAudio(fresh);recomputeStage(fresh);},200);fresh.audioTimer.unref();
     fresh.stageSent=JSON.stringify(stageView(fresh));
     return fresh;
@@ -846,7 +848,7 @@ export async function start(
                     // rooms reconcile that report immediately; large-room report
                     // coalescing and its 200 ms cadence remain bounded as before.
                     if(lead===currentRoom.audioLead){
-                      if(participantLimit<=25)reconcileAudio(currentRoom);
+                      if(currentRoom.peers.size<=ORDINARY_AUDIO_ROOM_SIZE)reconcileAudio(currentRoom);
                       return;
                     }
                     currentRoom.audioLead=lead;reconcileAudio(currentRoom);
