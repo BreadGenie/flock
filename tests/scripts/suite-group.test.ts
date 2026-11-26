@@ -1,7 +1,7 @@
 import {test,expect,chromium} from '@playwright/test';
 import {readFileSync,mkdtempSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {writeTone} from '../../docs/suite-adapter-assets/decoded-media';
+import {writeTone} from '../../tests/fixtures/suite-adapter/decoded-media';
 for(const size of (process.env.GROUP_PILOT_SIZES??'3,6').split(',').map(Number))test(`pilot login and group tiles at ${size}`,async()=>{
  test.setTimeout(180000);
  const state=JSON.parse(readFileSync('.dev/suite-pilot/private/accounts.json','utf8'));

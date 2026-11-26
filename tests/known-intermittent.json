@@ -1,0 +1,226 @@
+[
+  {
+    "browser": "firefox",
+    "file": "simulcast-fallback.spec.ts",
+    "case": "a stalled high camera layer falls back while lower RTP stays live",
+    "symptom": "Fallback presentation gap exceeds 300 ms",
+    "observations": "Branch 3/10, main 0/10. Median native gap 665 ms on the branch and 796.5 ms on main. Separate final Firefox run missed at 1,200 ms. Paired recheck In the Media Health refactor, the isolated retry failed and ten quiet paired replays passed 9/10 on the refactor and 8/10 at `58137af` on the verified 3.32.1 Worker."
+  },
+  {
+    "browser": "firefox",
+    "file": "video-demand.spec.ts",
+    "case": "hidden camera keeps base upload and a pin restores full demand",
+    "symptom": "720p not restored within 5 s after pin",
+    "observations": "Batch C gate; 10/10 in repeats (batch-c)"
+  },
+  {
+    "browser": "firefox",
+    "file": "decode-stall.spec.ts",
+    "case": "encoded-frame loss stops decode while RTP advances",
+    "symptom": "owned keyframe restore misses its deadline",
+    "observations": "batch-6b, Batch C control-latency round"
+  },
+  {
+    "browser": "firefox",
+    "file": "group-calls.spec.ts",
+    "case": "ordinary group 3/6/10",
+    "symptom": "local camera track not present 5 s after Camera under full-suite load; after a speaker promotion fewer than expected cameras visible",
+    "observations": "metering-throughput, guests-lobby, media-reliability; the fork reduction comparison passed 10/10 on the branch and 9/10 on main (paired evidence)"
+  },
+  {
+    "browser": "firefox",
+    "file": "daily-features.spec.ts",
+    "case": "daily activity: input continuity",
+    "symptom": "receive gap just over the 1 s budget after a device switch (about 1.06 s)",
+    "observations": "group10-retention, media-reliability"
+  },
+  {
+    "browser": "firefox",
+    "file": "small-session.spec.ts",
+    "case": "two-person call ends and rejoins the same room",
+    "symptom": "rejoin step timeout",
+    "observations": "sdk-platform-hooks"
+  },
+  {
+    "browser": "chromium",
+    "file": "group-mixed.spec.ts",
+    "case": "25 participants decode media",
+    "symptom": "`Connection closed` while setting receiver demand",
+    "observations": "batch-c"
+  },
+  {
+    "browser": "chromium",
+    "file": "group-calls.spec.ts",
+    "case": "ordinary group 6/10",
+    "symptom": "6-person case hit its 240 s test timeout; 10-person speaker switch took 1,932 ms against 1,000 ms",
+    "observations": "Cursor retirement: isolated retries passed; branch 10/10 per case, main 10/10 per case (evidence) Stock 3.32.1 passed 9/10 and stock 3.31.0 passed 10/10 in the ten-person pin comparison (evidence)."
+  },
+  {
+    "browser": "firefox",
+    "file": "health-signaling.spec.ts",
+    "case": "periodic health sampling leaves new subscriptions responsive",
+    "symptom": "initial audio native receive stats did not settle within 1,500 ms",
+    "observations": "Cursor retirement: isolated retry passed; branch 10/10, matched-profile main 10/10 (evidence)"
+  },
+  {
+    "browser": "chromium",
+    "file": "guests-lobby.spec.ts",
+    "case": "ten six-person admissions deliver decoded video and audio within budget",
+    "symptom": "video admission p95 2,096 ms against 2,000 ms under full-suite load",
+    "observations": "Cursor retirement orchestrator gate: isolated retry passed; branch 10/10 (p95 602–835 ms) (evidence)"
+  },
+  {
+    "browser": "firefox",
+    "file": "guests-lobby.spec.ts",
+    "case": "ten six-person admissions deliver decoded video and rotating-speaker audio within budget",
+    "symptom": "audio admission p95 2,491 ms against 2,000 ms in the quiet full gate",
+    "observations": "Isolated retry passed; clean matched repeats: branch 10/10, main 10/10; no budgets changed (evidence)"
+  },
+  {
+    "browser": "chromium",
+    "file": "seamless-renewal.spec.ts",
+    "case": "scheduled renewal preserves camera, mic and screen across three renewals",
+    "symptom": "Camera presentation exceeds 300 ms",
+    "observations": "Matched before **15/20**, after **17/20**. Final maximum 396.5 ms. Renewal investigation"
+  },
+  {
+    "browser": "chromium",
+    "file": "seamless-renewal.spec.ts",
+    "case": "permission reduction preserves allowed media",
+    "symptom": "Allowed camera presentation exceeds 300 ms",
+    "observations": "Matched before **17/20**, after **17/20**. Worst gap fell from 1,679.5 to 427.9 ms. Renewal investigation"
+  },
+  {
+    "browser": "chromium",
+    "file": "metering.spec.ts",
+    "case": "synthetic ledger reconciles two-person direct traffic",
+    "symptom": "Second accepted-watermark poll exceeded 5 s",
+    "observations": "Processing workers: isolated retry passed, branch 10/10 and main 10/10. Earlier pilot-share comparison also observed direct-metering failures. Processing workers, pilot share"
+  },
+  {
+    "browser": "firefox",
+    "file": "camera-publish.spec.ts",
+    "case": "camera-only senders publish and decode without opening a microphone",
+    "symptom": "Local camera track was absent after the 5 s wait",
+    "observations": "Processing workers: isolated retry passed, branch 10/10 and main 10/10. Processing workers"
+  },
+  {
+    "browser": "firefox",
+    "file": "inventory-race.spec.ts",
+    "case": "a delayed inventory snapshot cannot remove a newer announced publication",
+    "symptom": "received frame count did not advance past its baseline in the full gate",
+    "observations": "Processing-workers orchestrator gate: branch 10/10 in isolation (evidence)"
+  },
+  {
+    "browser": "firefox",
+    "file": "audio-selection.spec.ts",
+    "case": "louder fourth microphone replaces a selected speaker within one second without deselection repairs",
+    "symptom": "speaker replacement missed its 1 s budget in the full gate",
+    "observations": "Transcription orchestrator gate: branch 10/10 in isolation (evidence)"
+  },
+  {
+    "browser": "firefox",
+    "file": "seamless-renewal.spec.ts",
+    "case": "scheduled renewal preserves camera, mic and screen across three renewals",
+    "symptom": "One camera presentation gap exceeded 300 ms",
+    "observations": "Matched before **8/10**, after **9/10**. Final maximum 321.1 ms. Renewal investigation Stock coturn initially passed 7/10 on the branch and 9/10 on main. After the TURN heartbeat fix it passed 10/10 on the branch and 9/10 on main. Paired results Stock 3.32.1 passed 7/10 and 3.31.0 passed 9/10, with a 1,617.7 ms in-renewal gap on 3.32.1 (pin evidence). The TURN/TCP diagnosis also observed Firefox upper simulcast encodings stopping with lower layers still active, including in no-renewal controls. See the silent-layer fallback design."
+  },
+  {
+    "browser": "firefox",
+    "file": "seamless-renewal.spec.ts",
+    "case": "permission reduction preserves allowed media",
+    "symptom": "One allowed audio track observed a 312 ms native packet-progress gap",
+    "observations": "Matched before **10/10**, after **9/10**. Renewal investigation"
+  },
+  {
+    "browser": "firefox",
+    "file": "video-receive-health.spec.ts",
+    "case": "slow native sender stats cannot postpone receive transport repair",
+    "symptom": "Unaffected receiver byte count did not advance in its sample window",
+    "observations": "Recording gate: isolated retry passed, branch 10/10 and main 10/10 (evidence)"
+  },
+  {
+    "browser": "chromium",
+    "file": "audio-selection.spec.ts",
+    "case": "louder fourth microphone replaces a selected speaker within one second without deselection repairs",
+    "symptom": "Join preparation exceeded its 3 s budget in the full gate",
+    "observations": "Recording gate: isolated retry passed, branch 10/10 and main 10/10 (evidence)"
+  },
+  {
+    "browser": "firefox",
+    "file": "live-captions.spec.ts",
+    "case": "caption access is explicit, demotion clears a subscription and encrypted policy is fixed",
+    "symptom": "A page-evaluated SDK operation timed out during the full gate",
+    "observations": "Isolated retry passed. Ten interleaved pairs passed 10/10 on the branch and 10/10 on main. Paired evidence"
+  },
+  {
+    "browser": "firefox",
+    "file": "live-captions.spec.ts",
+    "case": "capacity and disconnect report status without interrupting media, then processing reconnects",
+    "symptom": "A fixture fetch failed with `SocketError: other side closed` in the full gate",
+    "observations": "The isolated retry passed. Ten interleaved replays passed 10/10 with Authority Renewal sequencing and 10/10 at `58137af` on the verified 3.32.1 Worker."
+  },
+  {
+    "browser": "firefox",
+    "file": "health-signaling.spec.ts",
+    "case": "cold camera publication reaches first decode within one second",
+    "symptom": "First decode did not arrive within the one-second budget",
+    "observations": "Earlier interleaved pairs passed 6/10 on each revision. The Control growth gate retry failed, then ten pairs passed 3/10 on the branch and 4/10 on main. Earlier pairs Control growth gate"
+  },
+  {
+    "browser": "chromium",
+    "file": "repair-authority.spec.ts",
+    "case": "video sender renewal: bounded repair and exact unaffected progression",
+    "symptom": "An exact receive path's byte counter stays flat during the sample window after renewal",
+    "observations": "The isolated retry reproduced the failure. Ten interleaved pairs passed 6/10 on the branch and 2/10 on main. Control growth gate Ten worker-only pairs passed 1/10 on the branch and 3/10 on main. The native capture recheck passed 2/3 on each and reproduced 13 incoming camera packets with zero outgoing in both failed windows. Worker-only recheck In the Media Health refactor, the isolated retry failed and ten quiet paired replays passed 9/10 on the refactor and 8/10 at `58137af` on the verified 3.32.1 Worker."
+  },
+  {
+    "browser": "firefox",
+    "file": "video-receive-health.spec.ts",
+    "case": "video stall requests a keyframe before recreating its Consumer while every unaffected path advances",
+    "symptom": "An exact media path misses a progression sample after keyframe recovery",
+    "observations": "Isolated retry passed. In ten pairs, the original 3.32.2 branch passed 8/10 and main passed 10/10. The pinned 3.31.0 Worker passed this case in the final Firefox gate. Matched evidence"
+  },
+  {
+    "browser": "chromium",
+    "file": "metering.spec.ts",
+    "case": "synthetic ledger reconciles two-person relay traffic",
+    "symptom": "Relay ledger and native receive totals differ by more than 20%",
+    "observations": "Stock-bindings gate 21.33%. After warming the TURN log reader, ten matched pairs passed 8/10 on main and 8/10 on stock. Evidence"
+  },
+  {
+    "browser": "firefox",
+    "file": "repair-authority.spec.ts",
+    "case": "video sender expiry: bounded repair and exact unaffected progression",
+    "symptom": "Full suite reported fresh authority unavailable while waiting for the expiry UI status",
+    "observations": "Stock isolated retry passed. Ten matched pairs passed 8/10 on main and 10/10 on stock. Both main misses were unchanged counters in an exact media progress sample. Evidence"
+  },
+  {
+    "browser": "chromium",
+    "file": "live-captions.spec.ts",
+    "case": "caption access is explicit, demotion clears a subscription and encrypted policy is fixed",
+    "symptom": "A page-evaluated SDK operation aborted on timeout",
+    "observations": "Isolated retry passed. Ten interleaved pairs passed 10/10 on stock and 10/10 on main. Stock Worker qualification"
+  },
+  {
+    "browser": "firefox",
+    "file": "video-receive-health.spec.ts",
+    "case": "permanent video blackhole exhausts bounded transport repair with a typed visible error",
+    "symptom": "Unaffected video bytes did not advance in a progression sample",
+    "observations": "Isolated retry passed. Ten interleaved pairs passed 10/10 on stock and 10/10 on main. Stock Worker qualification"
+  },
+  {
+    "browser": "chromium",
+    "file": "frameworks.spec.ts",
+    "case": "packed React and Vue clients exchange RTP, toggle media and show moderation removal",
+    "symptom": "Moderation response was unsuccessful after media checks passed",
+    "observations": "TURN supervision gate: isolated retry passed, candidate 10/10 and main 10/10. Evidence"
+  },
+  {
+    "browser": "firefox",
+    "file": "repair-authority.spec.ts",
+    "case": "video sender renewal: bounded repair and exact unaffected progression",
+    "symptom": "An unaffected receiver's decoded-frame count stays flat during the sample window",
+    "observations": "TURN supervision gate: isolated retry passed, candidate 9/10 and main 9/10. Evidence"
+  }
+]

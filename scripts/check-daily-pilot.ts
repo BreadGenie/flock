@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {chromium,expect} from '@playwright/test';
-import {writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
+import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
 execFileSync('python3',['scripts/check-suite-pilot-assets.py'],{stdio:'inherit'});
 const root=resolve('.dev/suite-pilot');
 const extra=JSON.parse(readFileSync(root+'/private/group-accounts.json','utf8'));

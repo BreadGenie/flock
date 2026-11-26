@@ -2,19 +2,23 @@
 # One complete attempt; retain every exit status, including failed steps.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" == --list-known-intermittent ]]; then
+  exec ./scripts/renewal-ab.py --list-known-intermittent
+fi
 attempt="${1:?Usage: group-calls-gate.sh 1|2}"
 [[ "$attempt" == 1 || "$attempt" == 2 ]] || exit 2
 prefix=${GROUP_GATE_PREFIX:-gate}
 [[ "$prefix" == gate || "$prefix" == followup-gate ]] || exit 2
-[[ ! -e "docs/group-calls-artifacts/$prefix-$attempt-stack.log" ]] || { echo "Attempt $prefix-$attempt already has evidence; refusing overwrite"; exit 2; }
+[[ ! -e ".dev/evidence/group-calls-artifacts/$prefix-$attempt-stack.log" ]] || { echo "Attempt $prefix-$attempt already has evidence; refusing overwrite"; exit 2; }
 result=0
 run() {
   local label="$1"; shift
-  ./scripts/scale-evidence.sh "docs/group-calls-artifacts/$prefix-$attempt-$label.log" "$@"
+  ./scripts/scale-evidence.sh ".dev/evidence/group-calls-artifacts/$prefix-$attempt-$label.log" "$@"
   local status=$?
   echo "$label EXIT=$status"
   [[ "$status" == 0 ]] || result=1
 }
+run known-intermittent ./scripts/renewal-ab.py --list-known-intermittent
 ./scripts/central-local.sh status || ./scripts/central-local.sh start
 run stack ./scripts/check-stack.sh
 run control ./scripts/control-bench.sh test

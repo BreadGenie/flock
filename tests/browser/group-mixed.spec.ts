@@ -6,12 +6,12 @@ import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {groupNetwork,observeGroupTiming,speakerEnergy,cameraPixels} from './group-network';
-import {writeTone} from '../../docs/suite-adapter-assets/decoded-media';
+import {writeTone} from '../../tests/fixtures/suite-adapter/decoded-media';
 
 for(const nativePublisherCount of [0,14])test(`25 participants decode media with ${nativePublisherCount?4:3} browsers, ${nativePublisherCount} native publishers and ${nativePublisherCount?7:22} native receivers`,async({browser})=>{
  test.setTimeout(300000);
  const realBrowserCount=nativePublisherCount?4:3,receiverCount=25-realBrowserCount-nativePublisherCount;let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
- test.skip(!existsSync('.dev/scale-batch-2/receivers')||!existsSync('.dev/scale-batch-6/inputs.json'),'Native qualification needs the receiver binary and captured input manifest described in docs/group-calls-evidence.md');
+ test.skip(!existsSync('.dev/scale-batch-2/receivers')||!existsSync('.dev/scale-batch-6/inputs.json'),'Native qualification needs .dev/scale-batch-2/receivers and .dev/scale-batch-6/inputs.json');
  const root=mkdtempSync(resolve('.dev/mixed-media-test-')),data=root+'/data',captures=root+'/captures';mkdirSync(data);mkdirSync(captures);
  for(const name of ['fleet-secret','turn-secret','credentials.json','backend-alpha.json'])symlinkSync(resolve('.dev/data',name),data+'/'+name);
  const printed=new Set<ChildProcess>();

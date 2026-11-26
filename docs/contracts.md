@@ -1,6 +1,6 @@
 # Realtime service contract draft
 
-Status: working architecture draft. Decision authority remains in [the map](map.md) and explicitly agreed ticket sections, including partial decisions in open tickets. The [consolidated handoff](spec.md) and [closure register](handoff-gates.md) identify current status. Route names and JSON field names below are proposed implementation details; no API is implemented or published here.
+Status: working architecture draft. See the [service spec](spec.md) and [ADRs](adr/) for agreed decisions. Route names and JSON field names below are proposed implementation details; no API is implemented or published here.
 
 ## Public resources
 
@@ -95,7 +95,7 @@ Project owners can export their own usage, administrative actions and scoped dia
 
 The realtime ledger owns authenticated facts, immutable final period revisions, corrections and publication receipts. Central owns consolidated invoice generation, collection and commercial suspension. Finalizing usage and creating an invoice are separate operations.
 
-For each commercial owner/service/period, publish authenticated final meter totals and a readiness revision only after reconciliation or explicit waiver of unresolved usage. Central must atomically ensure that its invoice snapshot consumes that revision, with every scheduled/manual path respecting the gate. An unavailable producer is not equivalent to zero usage or readiness. The reviewed [Central design](research/central-readiness-retention-design.md) supplies multiple-service seals, shared lock ordering, durable wake intents and recovery sweeps; exact schema adoption and implementation remain open.
+For each commercial owner/service/period, publish authenticated final meter totals and a readiness revision only after reconciliation or explicit waiver of unresolved usage. Central must atomically ensure that its invoice snapshot consumes that revision, with every scheduled/manual path respecting the gate. An unavailable producer is not equivalent to zero usage or readiness. The design calls for multiple-service seals, shared lock ordering, durable wake intents and recovery sweeps. Exact schema adoption and implementation remain open.
 
 Duration and byte quantities remain integers in source evidence. Split by event-time customer, tariff and period. Decimal GB conversion and monetary rounding occur at documented aggregation boundaries. Never use browser statistics or Datum inserts as the sole source of charges.
 

@@ -1,0 +1,3 @@
+# Shard execution by Worker on one host
+
+Coordinate each Room on one gateway across independently leased Home Workers, preferring eligible Workers already hosting the Room and using the least-loaded eligible Worker for new Rooms, with a hard 200-Participant-Connection default per Worker. Carry a representation only while the destination Worker has demand, fence it to the originating Publication Activation and both leases, and release its routes when demand retires. The four-core host queued about 34 MB with 125 unbudgeted viewers and showed no queueing with 256 Consumers under the tested egress budgets of 128–192 Mbit/s; the owner chose the cap independently, and [ADR 0029](0029-gateway-media-authority.md) replaces the original native pipe deadlines.

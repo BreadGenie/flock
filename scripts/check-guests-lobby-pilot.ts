@@ -1,7 +1,7 @@
 // Actual isolated Suite pilot. Credentials stay inside the local browser context.
 import {readFileSync} from 'node:fs';
 import {chromium,expect} from '@playwright/test';
-import {writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
+import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
 const base='.dev/suite-pilot',accounts=JSON.parse(readFileSync(base+'/private/accounts.json','utf8'));
 const tone=base+'/private/lobby-tone.wav';writeTone(tone);
 const browser=await chromium.launch({headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-audio-capture='+process.cwd()+'/'+tone]});

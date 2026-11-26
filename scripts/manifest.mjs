@@ -15,26 +15,21 @@ function walk(path) {
 for (const dir of ["packages", "examples", "tests", "apps"]) walk(dir);
 files.push(
   "scripts/dev.sh", "scripts/control-bench.sh", "scripts/control-requirements.lock",
-  "docs/decisions/0003-control-app-foundation.md", "docs/decisions/0004-phase-b-authority.md", "docs/phase-b-evidence.md", "docs/decisions/0005-phase-c-metering.md", "docs/decisions/0030-stock-coturn.md", "docs/phase-c-evidence.md",
   "scripts/check-ports.mjs", "scripts/build-coturn.sh", "scripts/turn-sources.json", "scripts/configure-turn.mjs", "scripts/turn-config.mjs", "scripts/turn-session-supervisor.py", "scripts/probe-turn.py",
-  "docs/turn-public-evidence.md", "docs/decisions/0002-turn-public.md",
   "scripts/install.sh", "scripts/setup-example.mjs", "scripts/fetch-mediasoup.sh", "scripts/verify-mediasoup-bindings.cjs", "scripts/mediasoup-release.json",
-  "docs/decisions/0027-mediasoup-fork.md",
   "scripts/check-stack.sh", "scripts/check-stack.mjs", "scripts/quarantine-checkpoint.py",
-  "docs/decisions/0011-operator-quarantine-custody.md",
   "scripts/manifest.mjs", "scripts/central-local.sh", "scripts/central-local-seed.py", "scripts/central-local-flow.py",
-  "docs/central-local-evidence.md", "docs/decisions/0006-local-central.md", "docs/dev/central-local.md",
   ".node-version",
-  "README.md",
-  "docs/direct-call-evidence.md",
-  "docs/decisions/0008-framework-sdks.md", "docs/phase-d-evidence.md", "scripts/framework-examples.mjs",
+  "README.md", "GLOSSARY.md", "scripts/framework-examples.mjs",
   ".scratch/phase-d/issues/01-meet-parity.md", ".scratch/phase-d/issues/02-release-qualification.md",
   "package.json",
   "yarn.lock",
   "tsconfig.json",
   "playwright.config.ts",
-  "docs/decisions/0001-phase-a-slice-1.md",
 );
+const trackedDocs = execFileSync("git", ["ls-files", "-z", "docs"], { encoding: "utf8" });
+files.push(...trackedDocs.split("\0").filter(Boolean));
+
 const dependencies = {};
 for (const name of [
   "mediasoup",

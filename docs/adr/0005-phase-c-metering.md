@@ -1,0 +1,3 @@
+# Synthetic metering with durable delivery
+
+Keep retryable, exact checkpoints in a gateway-owned durable FIFO SQLite spool and accept them idempotently in Control against immutable, scoped source generations and sequence identities. Seal UTC-month revisions with exact decimal quantities, union observed connected time per Participant Connection, and waive unprovable tails and quiet gaps, with explicit Central publication and synthetic rating only. [ADRs 0018](0018-durable-metering-coalescing.md), [0020](0020-metering-cursor-retirement.md), [0028](0028-control-delivery-and-usage-retention.md) and [0030](0030-stock-coturn.md) amend checkpoint cadence, cursor lifetime, receipt custody and byte observation.

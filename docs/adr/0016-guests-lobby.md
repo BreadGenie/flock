@@ -1,0 +1,3 @@
+# Resolve durable roles and lobby admission before media
+
+Control owns Room policy, roles and revision-fenced waiting decisions, rechecking authoritative admission, bans, endpoint closure and the active Session under the Room lock before grant consumption or media allocation. Trusted backends assert initial roles, retained signed-in decisions are subject-scoped, and guest decisions remain scoped to Session, Subject and endpoint, with durable denial and no authority from adapter projections. Negotiate waiting with lobby protocol 1 and notify hosts of list invalidation over signaling while authoritative snapshots carry the named entries.

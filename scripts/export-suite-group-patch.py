@@ -4,7 +4,7 @@ import difflib
 import hashlib
 import json
 root = Path(__file__).resolve().parent.parent
-manifest_path = root / 'docs/suite-everyday-adapter-baseline.json'
+manifest_path = root / 'tests/fixtures/suite-adapter/suite-everyday-adapter-baseline.json'
 manifest = json.loads(manifest_path.read_text())
 baseline = root / '.dev/suite-adapter/everyday-application-65cc8dc980314d58b450470245570706'
 source = root / '.dev/suite-pilot/source'
@@ -29,6 +29,6 @@ for name, expected in sorted(manifest['files'].items()):
     patch += ''.join(difflib.unified_diff(before.decode().splitlines(True), after.decode().splitlines(True), fromfile='a/'+name,tofile='b/'+name))
     manifest['result_sha256'][name] = hashlib.sha256(after).hexdigest()
 data = patch.encode()
-(root/'docs/suite-everyday-adapter.patch').write_bytes(data)
+(root/'tests/fixtures/suite-adapter/suite-everyday-adapter.patch').write_bytes(data)
 manifest['patch_sha256'] = hashlib.sha256(data).hexdigest()
 manifest_path.write_text(json.dumps(manifest,indent=2)+'\n')

@@ -1,0 +1,3 @@
+# Durable authority and independent enforcement
+
+Control owns scoped grants, moderation, Operation receipts, and generation-bound execution leases, with expiry and enforcement observed independently of database acceptance. The gateway must fail closed on authority loss, use conservative request-start lease deadlines, and obtain independent fencing proof before ambiguous distributed replacement. [ADR 0007](0007-local-lease-takeover.md) permits local timed takeover, [ADR 0021](0021-seamless-authority-renewal.md) preserves allowed media on renewal, and [ADRs 0028](0028-control-delivery-and-usage-retention.md), [0029](0029-gateway-media-authority.md) and [0030](0030-stock-coturn.md) revise delivery, native enforcement and TURN expiry respectively.

@@ -1,0 +1,3 @@
+# Keep pre-join, processors and scheduling application-owned
+
+Expose preview/device selection, reusable capture and app-supplied MediaStreamTrack processors through core and framework sessions, with explicit ownership, input fallback and gated disposal. Let backends ensure durable Rooms without starting media and configure one project webhook receiver; Control stores lifecycle and presence events transactionally and a separate delivery loop sends signed, per-room ordered, at-least-once notifications. Stable IDs let receivers deduplicate, and room end reports durable retirement or expiry rather than command acceptance or last participant departure.

@@ -30,7 +30,7 @@ def check_sdk():
             if name.endswith('@jetbridge/sdk-core/dist/index.js'):
                 embedded.append(content)
     if not embedded or any(content != expected.read_text() for content in embedded):
-        raise SystemExit('Pilot SDK bundle is stale or unverifiable. Rebuild the owned pilot frontend with the current SDK; see docs/suite-local-pilot.md.')
+        raise SystemExit('Pilot SDK bundle is stale or unverifiable. Rebuild the owned pilot frontend with the current SDK; see the pilot setup instructions in README.md.')
     print('Pilot SDK bundle PASS: matches current built SDK')
 
 

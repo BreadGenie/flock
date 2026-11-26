@@ -1,6 +1,6 @@
 # FCV2 realtime architecture handoff
 
-Status: consolidated architecture for implementation planning, 2026-10-30. The product direction below is accepted through [the decision map](map.md), including explicitly agreed sections in still-open tickets. Detailed engineering contracts remain drafts where identified. This is not a completed implementation or an approved production launch. The map stays open until the remaining design choices in [the closure register](handoff-gates.md) are resolved and the human accepts the handoff. Runtime qualification remains a separate execution stage.
+Status: consolidated architecture for implementation planning, 2026-10-30. Detailed engineering contracts remain drafts where identified. Later decisions are recorded in the [ADRs](adr/). Runtime qualification and production launch approval are separate.
 
 ## Product and first consumers
 
@@ -26,7 +26,7 @@ Independent applications supply their own identity and business policy. Independ
 | Processing control and workers | Scoped recording, speech runs, durable processing jobs and artifact manifests | Independent compute pools; provider/renderer adapters; no arbitrary code inside SFU |
 | Suite Drive adapter | Room Owner artifact ownership, sharing, publication and notifications | Run/artifact idempotency and deletion fences; no implicit attendee access |
 
-Central commercial ownership is not permission to read another site's diagnostics or meeting content. Operator emergency actions have distinct authority, scoped targets and audit. All source-level implementation gaps are listed in the research reports, rather than represented as existing FCV2 features.
+Central commercial ownership is not permission to read another site's diagnostics or meeting content. Operator emergency actions have distinct authority, scoped targets and audit. The hosted ownership table describes the intended integration boundaries.
 
 ## Resources and authority
 
@@ -55,11 +55,11 @@ Administrative operations atomically persist desired policy, stable identity/dig
 
 Reachable-node enforcement target is at most ten seconds from durable acceptance. Participant grants last at most five minutes, renewal begins one minute early, and media stops by expiry plus thirty seconds without renewal. The independent owner lease is sixty seconds with fifteen-second renewal; it may stop media earlier. These are adopted targets requiring fault testing, not existing measured guarantees.
 
-Mediasoup native ingress/egress/send checks and an independent supervisor enforce deadlines even if Node stalls. Generation-bound request/response renewal cannot extend authority merely because a delayed response arrived. Queued/in-flight bytes cannot be recalled: the contract stops new forwarding/submission and bounds local queue handling. Ambiguous VM suspension/restore or unproven local clocks require infrastructure proof that the old VM/NIC cannot forward before replacement. Without proof, remain unavailable rather than risk two owners. See [native enforcement design](research/media-fencing-accounting-design.md).
+Mediasoup native ingress/egress/send checks and an independent supervisor enforce deadlines even if Node stalls. Generation-bound request/response renewal cannot extend authority merely because a delayed response arrived. Queued/in-flight bytes cannot be recalled: the contract stops new forwarding/submission and bounds local queue handling. Ambiguous VM suspension/restore or unproven local clocks require infrastructure proof that the old VM/NIC cannot forward before replacement. Without proof, remain unavailable rather than risk two owners. See [ADR 0029](adr/0029-gateway-media-authority.md) for the later gateway and supervisor enforcement decision.
 
 E2EE is fixed per session. Reuse and independently qualify the existing MLS direction; authenticate endpoint identity and key possession. Membership removal fences transport and rekeys. Affected outgoing media pauses until keys are ready; a thirty-second rekey attempt timeout exposes error and authorized recovery, not plaintext fallback. Past received content cannot be erased. Device loss requires fresh enrollment and does not inherit prior verification.
 
-Launch amendment — Jetbridge media E2EE is deferred under [decision 0031](decisions/0031-e2ee-deferred.md).
+Launch amendment — Jetbridge media E2EE is deferred under [decision 0031](adr/0031-e2ee-deferred.md).
 
 Managed recording/transcription is unavailable in E2EE sessions initially. Future processing requires an explicitly admitted decrypting endpoint, honest notice/trust policy and protected outputs. Local processing can be an extension, but no server secretly obtains meeting keys.
 
@@ -111,7 +111,7 @@ Qualified source counters feed a durable ledger/outbox with boot/generation/sequ
 
 Central must repair service-only usage discovery, which currently depends on VM-derived regions in the inspected path. Historical service enrollment creates obligations even after cancellation or zero usage. Revisioned usage receipts feed a complete immutable service seal; all required service seals gate a consolidated invoice snapshot before any Draft path. Durable wakes plus recurring sweeps recover delayed drafting and collection. After seventy-two hours reconcile supported totals and waive evidence gaps; if publication itself is unavailable, keep the invoice held. Never fabricate zero readiness.
 
-Late debits after sealing are absorbed by default. Overcharges use linked corrections/credits under Central's financial state machine. Central owns delinquency; no separate invented SFU grace period. The detailed-evidence timer starts from effective invoice opening/no-invoice completion, not payment or notification arrival. Long-term financial retention is not established by current payment-log pruning. See [Central design and source findings](research/central-readiness-retention-design.md).
+Late debits after sealing are absorbed by default. Overcharges use linked corrections/credits under Central's financial state machine. Central owns delinquency; no separate invented SFU grace period. The detailed-evidence timer starts from effective invoice opening/no-invoice completion, not payment or notification arrival. Long-term financial retention is not established by current payment-log pruning. See [ADR 0028](adr/0028-control-delivery-and-usage-retention.md).
 
 Default budgets alert and stop new joins/publications while existing authorized use continues. This is not a strict cap. Optional hard caps require reserved spending exposure, enforceable rate/deadline bounds and a proven overshoot limit; do not enable an unqualified guarantee.
 
@@ -135,7 +135,7 @@ Meet's composed Shared Stage recording ships first; raw tracks follow separate q
 
 Managed captured audio uses regional replicated object storage with durable segment manifests, stable identities/checksums and bounded spooling. Only qualified durable acknowledgements plus committed references establish committed source; node-local buffered audio can be lost and must appear as a gap. Replica/object-version deletion follows explicit source retention. Compact self-host may accept local-disk loss with disclosure. Initial managed E2EE processing remains disabled.
 
-The [SDK, migration and distribution contract](sdk-migration-distribution.md) owns the source-linked feature inventory, package ownership, protocol/capability negotiation, asset/SSR behavior, session routing and install/upgrade details. [Suite reconciliation](suite-decisions.md) identifies amendments to the earlier narrower SDK plan. Feature parity is a pre-cutover test requirement, not a claim that every earlier Suite specification is already implemented.
+See [SDK lifecycle](stability-sdk-lifecycle.md), [framework bindings](adr/0008-framework-sdks.md) and the [integration contracts](integration-contracts.md) for ownership, compatibility and migration. Feature parity is a pre-cutover test requirement, not a claim that every earlier Suite specification is already implemented.
 
 ## Deployment and customer journeys
 
@@ -149,15 +149,15 @@ The [SDK, migration and distribution contract](sdk-migration-distribution.md) ow
 
 **Rollback:** change eligible new-session placement to the known-good compatible release. Keep healthy active sessions and pending processing jobs with their recorded versions. A safety stop produces explicit interruption and fresh authorized recovery. Do not restore a database to undo a rollout or erase new bans/billing/deletion state. Destructive migrations wait until old readers/jobs/rollback artifacts are retired; incompatible changes need forward repair.
 
-**Restore:** use MariaDB backups plus continuous off-machine binlog archiving; retain the five-minute recovery-point target without promising zero loss. Fence old writers/media owners, recover in isolation through the available continuous binlog history, invalidate uncertain authority and reconcile security/deletion and financial state before reopening. Reconcile unknown payment outcomes with the provider. Missing security/deletion evidence keeps affected projects closed pending resolution. A separate recovery-journal cluster and journal checks on authority renewal are not launch requirements. The archive/restore runbook and drill remain engineering deliverables; see the [owning decision](issues/10-api-security-operations.md#recovery-simplification--agreed-after-binlog-discussion).
+**Restore:** use MariaDB backups plus continuous off-machine binlog archiving; retain the five-minute recovery-point target without promising zero loss. Fence old writers/media owners, recover in isolation through the available continuous binlog history, invalidate uncertain authority and reconcile security/deletion and financial state before reopening. Reconcile unknown payment outcomes with the provider. Missing security/deletion evidence keeps affected projects closed pending resolution. A separate recovery-journal cluster and journal checks on authority renewal are not launch requirements. The archive/restore runbook and drill remain engineering deliverables.
 
 ## Implementation sequence and evidence
 
-The [implementation plan](implementation-plan.md) defines concrete deliverables, owner responsibilities, dependencies, deployment/recovery procedures and phase exit gates. It supersedes historical recovery-journal requirements in linked drafts.
+The [safety and recovery contract](safety-recovery-contract.md) describes recovery requirements and ownership. The backup and off-machine binlog decision supersedes the earlier recovery-journal proposal.
 
 | Stage | Owner | Deliverable and exit evidence |
 | --- | --- | --- |
-| Close safety contracts | Realtime/security, Atlas, Central and Datum owners | Resolve design rows in [closure register](handoff-gates.md); pin proof/counter/fencing/recovery protocols; name financial records owner |
+| Close safety contracts | Realtime/security, Atlas, Central and Datum owners | Close open design decisions and pin proof/counter/fencing/recovery protocols; name financial records owner |
 | Establish artifact and schema foundations | Realtime + SDK owners | Versioned schemas, protocol negotiation, reproducible package/image manifests, additive migrations, isolated packed consumers |
 | Qualify authority and accounting | Media + TURN + billing owners | Native stall/suspend/partition tests, stale-owner exclusion, equivalent direct/relay counters, duplicates/reorder/crash/restore reconciliation |
 | Build independent vertical slice | Realtime + Datum owners | Non-Suite app and self-host issuer working; cross-project denial; bounded outages; operation observation and deletion tests |
@@ -166,4 +166,4 @@ The [implementation plan](implementation-plan.md) defines concrete deliverables,
 | Controlled hosted beta | Service operator | Scoped tenants/region/quotas, truthful unsupported features, support runbooks, reconciled usage; no unearned SLA |
 | Paid/public release | Commercial + security + service owners | Approved tariffs/retention, independently reviewed E2EE, published compatibility/limits and completed required gates |
 
-No production execution is authorized by this specification. Structural decisions may guide implementation planning, but unresolved design rows cannot be disguised as future load tests. Read [the closure register](handoff-gates.md) before treating this as implementation-ready.
+No production execution is authorized by this specification. Structural decisions may guide implementation planning, but unresolved design rows cannot be disguised as future load tests.

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {chromium,expect} from '@playwright/test';
-import {checkDecodedAudio,checkMovingVideo,writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
+import {checkDecodedAudio,checkMovingVideo,writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
 import {waitForUsageEvidence} from './pilot-usage-readback.js';
 execFileSync('python3',['scripts/check-suite-pilot-assets.py'],{stdio:'inherit'});
 const root=resolve('.dev/suite-pilot');

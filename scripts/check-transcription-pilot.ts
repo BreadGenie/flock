@@ -10,7 +10,7 @@ const {url,accounts:original}=JSON.parse(readFileSync(root+'/private/accounts.js
 const accounts=Object.entries({...original,...JSON.parse(readFileSync(root+'/private/group-accounts.json','utf8'))});
 const fixture=resolve('tests/fixtures/captions/english.wav');
 const clip=resolve(process.env.TRANSCRIPTION_SPEECH_CLIP??fixture);
-const artifact=resolve('docs/transcription-artifacts');
+const artifact=resolve('.dev/evidence/transcription-artifacts');
 const label=process.env.TRANSCRIPTION_LABEL??'stand-in';
 const real=label!=='stand-in';
 const latency=process.env.TRANSCRIPTION_CAPTION_LATENCY;

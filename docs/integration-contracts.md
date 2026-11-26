@@ -1,8 +1,8 @@
 # Realtime integration contracts
 
-> Read the [implementation plan](implementation-plan.md) and [architecture](spec.md) first. They supersede historical proposals below where recovery custody is concerned: launch uses backups and off-machine binlogs, database-commit acceptance and no separate journal cluster or per-renewal journal barrier.
+> Read the [architecture](spec.md) first. It supersede historical proposals below where recovery custody is concerned: launch uses backups and off-machine binlogs, database-commit acceptance and no separate journal cluster or per-renewal journal barrier.
 
-Status: proposed technical realization of the agreed policies in [the map](map.md). Use the [consolidated handoff](spec.md) and [closure register](handoff-gates.md) for current status; explicitly agreed later sections supersede earlier pending wording. This specifies required behavior and owner boundaries, not implemented integrations. Read with [public contracts](contracts.md). Exact field names can change before publication; safety semantics cannot change silently.
+Status: proposed technical realization of the agreed policies. Use the [service spec](spec.md) and [ADRs](adr/) for current status; explicitly agreed later sections supersede earlier pending wording. This specifies required behavior and owner boundaries, not implemented integrations. Read with [public contracts](contracts.md). Exact field names can change before publication; safety semantics cannot change silently.
 
 ## Credential families and custody
 
@@ -53,7 +53,7 @@ Hard caps require authoritative spending reservations, not delayed dashboard tot
 
 ## Central usage intake
 
-Current [report_usage](/home/t3code/projects/exp/fc-bench/apps/central/central/billing/api/billing_api.py:571) derives one team from the caller credential. Current [_apply_report](/home/t3code/projects/exp/fc-bench/apps/central/central/billing/revenue/metering.py:270) skips older incremental sequences and replaces authoritative totals without an authoritative revision guard. Neither behavior is the required arbitrary-order, multi-customer finalization protocol.
+Current report_usage derives one team from the caller credential. Current _apply_report skips older incremental sequences and replaces authoritative totals without an authoritative revision guard. Neither behavior is the required arbitrary-order, multi-customer finalization protocol.
 
 Extend the existing Central service integration deliberately. Register the producer and its permitted service/customer bindings; never accept an arbitrary customer identifier merely because it arrived from a shared operator credential. A submission identifies customer, service, period, meter and event-time tariff segment, monotonic aggregate revision, integer cumulative quantity, unit and canonical payload digest. Central validates the binding against its own authoritative records.
 
@@ -89,7 +89,7 @@ Late usage after sealing is nonbillable by default. Correction workflows preserv
 
 ## Datum ingestion and query isolation
 
-Current Datum [metrics](/home/t3code/projects/exp/upstream/datum/datum/api/routes/v1/ingest.py:20) and [logs](/home/t3code/projects/exp/upstream/datum/datum/api/routes/v1/logs.py:26) routes permit twelve requests per minute per resource/path in each API worker, and batches up to ten thousand rows. The in-memory limiter is not a global distributed tenant quota. Configure collector cadence/batches accordingly; apply ingress-level body and aggregate limits separately. Unknown-success retries can duplicate samples; dashboards must not derive customer charges by summing raw inserts.
+Current Datum metrics and logs routes permit twelve requests per minute per resource/path in each API worker, and batches up to ten thousand rows. The in-memory limiter is not a global distributed tenant quota. Configure collector cadence/batches accordingly; apply ingress-level body and aggregate limits separately. Unknown-success retries can duplicate samples; dashboards must not derive customer charges by summing raw inserts.
 
 Producers use bounded queues with backoff/jitter and obey `Retry-After`; persistent invalid credentials/schema errors alert rather than retry indefinitely. Record dropped data and queue pressure using independent local diagnostics. Metrics prefer cumulative counters/gauges whose retry handling is explicit; traces/logs carry stable correlation IDs without assuming the server deduplicates them. Readiness/promotion checks detect stale data rather than treating silence as health.
 
@@ -107,15 +107,15 @@ No source repositories were modified to implement these contracts, no live servi
 
 ## Reviewed source findings and proposed integration detail
 
-The [Central design report](research/central-readiness-retention-design.md) now supplies proposed receiver/seal/snapshot records, lock ordering, all-path drafting guards, correction and restore workflows, and scheduling tests. In addition to readiness, service discovery must be repaired: the inspected monthly rating path derives metered regions from VMs and can omit a service-only customer. Historical enrollment must create obligations even after cancellation; explicit zero/no-invoice receipts are distinct from absent data. A recurring durable recovery mechanism must handle delayed drafts and collection after the monthly run. Financial record retention and the precise terminal settlement event are still unverified; do not infer them from payment-log pruning.
+The Central design report now supplies proposed receiver/seal/snapshot records, lock ordering, all-path drafting guards, correction and restore workflows, and scheduling tests. In addition to readiness, service discovery must be repaired: the inspected monthly rating path derives metered regions from VMs and can omit a service-only customer. Historical enrollment must create obligations even after cancellation; explicit zero/no-invoice receipts are distinct from absent data. A recurring durable recovery mechanism must handle delayed drafts and collection after the monthly run. Financial record retention and the precise terminal settlement event are still unverified; do not infer them from payment-log pruning.
 
-The [Datum design report](research/datum-isolation-retention-design.md) supplies proposed finite-retention tables/routes, project-specific diagnostic resources, typed issuer profiles, bounded ingestion, fixed authorized query templates and verified deletion/restore procedures. Use its owner-specific migration and qualification matrix when refining the implementation. Its multi-project query reader relies on the trusted service for project isolation; it is not per-project database isolation. No-backup telemetry, numeric queue/query/auth limits, revocation publication and independent manifest custody remain proposals in the [API and operations decision](issues/10-api-security-operations.md), not accepted requirements. Existing fleet tables and generic Insights grants cannot substantiate the customer isolation or retention promise.
+The Datum design report supplies proposed finite-retention tables/routes, project-specific diagnostic resources, typed issuer profiles, bounded ingestion, fixed authorized query templates and verified deletion/restore procedures. Use its owner-specific migration and qualification matrix when refining the implementation. Its multi-project query reader relies on the trusted service for project isolation; it is not per-project database isolation. No-backup telemetry, numeric queue/query/auth limits, revocation publication and independent manifest custody remain proposals in the API and operations decision, not accepted requirements. Existing fleet tables and generic Insights grants cannot substantiate the customer isolation or retention promise.
 
 Both reports are design research only. Source revisions are pinned in them, and no runtime or production guarantees have been validated.
 
 ## Optional processing and extension contract — proposed
 
-Packaging and managed-worker billing treatment are now accepted in the [SDK adoption decision](issues/11-sdk-suite-selfhost.md#partial-decision-first-party-processing-add-ons--agreed). That decision supersedes pending language below for those subjects only. Wire contracts and qualification choices remain proposals.
+Packaging and managed-worker billing treatment are now accepted in the SDK adoption decision. That decision supersedes pending language below for those subjects only. Wire contracts and qualification choices remain proposals.
 
 User request: independent developers must be able to add transcription, live captions, meeting minutes and other custom capabilities without changing the media engine. These recommendations are pending adoption. Native enforcement/accounting patches accepted separately are not a general-purpose plugin mechanism.
 
@@ -157,35 +157,33 @@ Acceptance cases: two independent app consumers; customer-hosted processor witho
 
 ## Accepted Datum operating policy
 
-The [API/operations decision](issues/10-api-security-operations.md#datum-isolation-backups-and-authorization--agreed) now accepts application-enforced project diagnostics access through restricted fixed queries; exclusion of disposable telemetry from backups; five-minute telemetry write tokens with bounded cache/revocation freshness and ingestion failure on stale authorization; and independent deletion markers replayed before restored data is accessible. These supersede the matching pending choices above. Specific refresh intervals, storage custody and resource limits are not implied by the agreement and remain concrete handoff selections. Durable audit, financial and case storage retains its separate backup policy.
+The API/operations decision now accepts application-enforced project diagnostics access through restricted fixed queries; exclusion of disposable telemetry from backups; five-minute telemetry write tokens with bounded cache/revocation freshness and ingestion failure on stale authorization; and independent deletion markers replayed before restored data is accessible. These supersede the matching pending choices above. Specific refresh intervals, storage custody and resource limits are not implied by the agreement and remain concrete handoff selections. Durable audit, financial and case storage retains its separate backup policy.
 
 ## Accepted financial evidence anchors
 
-The [API/operations decision](issues/10-api-security-operations.md#central-settlement-and-retention-anchors--agreed) now anchors ninety-day detailed-usage evidence retention to Central's first validated Draft-to-Open invoice transition, or an explicit reconciled terminal no-invoice receipt for a zero-charge period. Central must publish a durable queryable confirmation with the effective timestamp. Draft creation, payment and notification delivery are not the timer anchor. These supersede pending anchor language above.
+The API/operations decision now anchors ninety-day detailed-usage evidence retention to Central's first validated Draft-to-Open invoice transition, or an explicit reconciled terminal no-invoice receipt for a zero-charge period. Central must publish a durable queryable confirmation with the effective timestamp. Draft creation, payment and notification delivery are not the timer anchor. These supersede pending anchor language above.
 
 Central's approved long-term compact financial retention schedule remains a paid-launch prerequisite. No automatic compact-record purge is allowed while that policy is unresolved; this is not an indefinite retention promise. Unresolved periods require an owner and explicit resolution. Correction evidence rules and a bounded held-period policy still need specification.
 
 ## Accepted SDK and migration direction
 
-The [SDK adoption decision](issues/11-sdk-suite-selfhost.md#partial-decision-sdk-structure-and-suite-cutover--agreed) now accepts one core JS/TS SDK with React/Vue bindings, separate Meet screens, optional processing packages using the same public interfaces, feature-parity verification before Suite cutover, and per-site routing of new sessions while existing sessions finish on their original backend. It also accepts core and full-Meet-infrastructure self-host presets without Suite Cloud or an FCV2 account. Both preserve required Datum integration. Concrete compatibility, migration, install/upgrade and rollback contracts remain to be specified.
+The SDK adoption decision now accepts one core JS/TS SDK with React/Vue bindings, separate Meet screens, optional processing packages using the same public interfaces, feature-parity verification before Suite cutover, and per-site routing of new sessions while existing sessions finish on their original backend. It also accepts core and full-Meet-infrastructure self-host presets without Suite Cloud or an FCV2 account. Both preserve required Datum integration. Concrete compatibility, migration, install/upgrade and rollback contracts remain to be specified.
 
 ## SDK and deployment elaboration
 
-See the [SDK migration and distribution contract](sdk-migration-distribution.md) for source-backed feature ownership, package/asset and protocol compatibility, compact/production installation distinction, upgrade/rollback, persistent per-session backend routing and legacy job custody. It is an engineering draft under the accepted SDK direction. Material add-on scope/durability decisions remain explicit; it does not claim implemented compatibility or parity.
-
 ## Accepted processing launch and source storage
 
-The [SDK adoption decision](issues/11-sdk-suite-selfhost.md#partial-decision-processing-launch-and-source-durability--agreed) accepts replicated regional object storage for managed transcription source audio, composed Shared Stage recording first with raw tracks later, and initial exclusion of managed recording/transcription from E2EE sessions pending separate endpoint/output qualification. Compact independent self-host mode may use explicitly disclosed local-disk durability. The [migration contract](sdk-migration-distribution.md#processing-launch-choices--agreed) specifies engineering consequences and source-commit/recovery tests; it does not claim implemented replication or qualified E2EE processing.
+The SDK adoption decision accepts replicated regional object storage for managed transcription source audio, composed Shared Stage recording first with raw tracks later, and initial exclusion of managed recording/transcription from E2EE sessions pending separate endpoint/output qualification. Compact independent self-host mode may use explicitly disclosed local-disk durability. Replication and processing qualification require source-commit and recovery tests.
 
 ## Atlas fencing source qualification
 
-The reviewed [Atlas fencing report](research/atlas-media-fencing-contract.md) establishes that current power requests are asynchronous, ordinary firewall rules preserve established flows and recorded stop status does not prove irreversible execution retirement. A replacement cannot rely on those observations alone.
+The reviewed Atlas fencing report establishes that current power requests are asynchronous, ordinary firewall rules preserve established flows and recorded stop status does not prove irreversible execution retirement. A replacement cannot rely on those observations alone.
 
 The proposed adapter must bind receipts to the actual VM/host/launch, persist retirement through restart/restore, deny all relevant network paths before established-flow acceptance, verify process termination and cover associated relay allocations. Fresh signed receipts do not replace permanent retirement enforcement. Unreachable or ambiguous execution requires an independently qualified infrastructure fence; unavailable proof keeps replacement blocked. Initially disabling live memory migration/snapshot resume is a recommendation awaiting adoption, not an existing Atlas capability. Independent custody and wire-security inputs must be reconciled before selecting the final protocol and numeric profiles.
 
 ## Independent custody research disposition
 
-The reviewed [custody proposal](research/independent-recovery-custody-contract.md) distinguishes local commit, independently retained acceptance and external financial outcome. It specifies ordered compact event payloads, writer epochs, live challenged heads and explicit restore sequencing. None of this proves that every old signed copy is current; total custody rollback/loss requires external reconciliation and closed access.
+The reviewed custody proposal distinguishes local commit, independently retained acceptance and external financial outcome. It specifies ordered compact event payloads, writer epochs, live challenged heads and explicit restore sequencing. None of this proves that every old signed copy is current; total custody rollback/loss requires external reconciliation and closed access.
 
 Do not yet treat its separate PostgreSQL synchronous pair as the chosen topology. Cost and operational ownership are new, and making every new authority/lease depend on a fresh synchronously committed barrier means a standby/link outage eventually interrupts calls. The proposed cadence, compact-self-host downgrade and installation-lifetime metadata floors require explicit disposition. Preserve the accepted immediate security stop path and do not redefine the ten-second enforcement measurement merely to hide custody delay. Reconcile the complete protocol with the Atlas fencing and wire-security findings before adoption.
 

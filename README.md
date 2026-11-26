@@ -16,12 +16,12 @@ cat .dev/public-url
 Open the printed HTTPS URL from two browsers, use the same room and different subjects, Join, Camera and Mic. Direct media targets **103.48.90.246 UDP 50000 + home Worker index** (50000–50002 with the default three Workers on this four-core host). Append `?ice=relay&turn=udp` or `?ice=relay&turn=tcp` to force TURN. TLS uses `turn=tls` but the generated self-signed certificate is not suitable for ordinary browser trust. The tunnel carries demo/signaling only; media still needs reachable inbound ports. This is a public synthetic demo with open alpha admission: anyone knowing its URL can request a demo grant. Use synthetic media and stop it when finished.
 
 `./scripts/dev.sh start` keeps the loopback media profile and starts stock TURN and its expiry supervisor if built. SDK clients can use `new Call({iceTransportPolicy:'relay', turnTransport:'udp'})`; iceServers arrive only in authenticated join responses. Diagnostics: `await window.jetbridge.selectedCandidates()` and `await window.jetbridge.inboundStats()`.
-Media lifecycle, opt-in recovery and renewal: [SDK lifecycle](docs/stability-sdk-lifecycle.md). Qualification: [stability batch A evidence](docs/stability-batch-a-evidence.md).
+Media lifecycle, opt-in recovery and renewal: [SDK lifecycle](docs/stability-sdk-lifecycle.md).
 
 
 Additional environment configuration: `PUBLIC_IP` (103.48.90.246), `TURN_LISTEN_IP` (172.16.0.2 public / 127.0.0.1 local), `TURN_PORT` (3478 UDP/TCP), `TURN_TLS_PORT` (5349 TLS), `TURN_CLI_PORT` (5766 loopback), `TURN_MIN_PORT`/`TURN_MAX_PORT` (50200/50478 UDP relay), `TURN_URLS` (comma-separated URLs), `CLOUDFLARED_BIN` (installed executable or detected T3 tool), `TUNNEL_METRICS_PORT` (7890 loopback), `BUILD_JOBS` (4). Media bind/announced IP overrides below still apply. The local TURN defaults allow 12 allocations per credential and 270 in total across the 279 UDP relay ports. Public inbound NAT must preserve the listener and relay ports. All secrets, keys and generated configuration remain ignored under `.dev/`; TURN secret/key/config are mode 0600. Logs/PIDs also include `turn` and `tunnel`.
 
-Reproduction and honest reachability limits: [TURN/public evidence](docs/turn-public-evidence.md). Build provenance, peer allow rule, certificate behavior and security limitations: [decision 0002](docs/decisions/0002-turn-public.md).
+See [TURN and public development](docs/adr/0002-turn-public.md) for peer restrictions, certificate trust and reachability qualification.
 
 ## Local direct call
 
@@ -37,7 +37,7 @@ From this directory, using Node **24.21.0** and Yarn **1.22.22**:
 ./scripts/dev.sh status
 ```
 
-Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and different identities, click Join in each, then Camera and Mic. Remote tracks play automatically when browser policy allows; interact with the page to enable audio if necessary. Share screen / Stop sharing and Leave are explicit controls. Rejoin requests a fresh grant. Grants expire after at most five minutes. Raw signaling `renew` consumes a fresh backend-issued grant while old authority is still live; the demo does not automatically renew. Native packet gates also enforce sixty-second owner leases independently of Node. See [Phase B decision](docs/decisions/0004-phase-b-authority.md) for qualification limits.
+Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and different identities, click Join in each, then Camera and Mic. Remote tracks play automatically when browser policy allows; interact with the page to enable audio if necessary. Share screen / Stop sharing and Leave are explicit controls. Rejoin requests a fresh grant. Grants expire after at most five minutes. Raw signaling `renew` consumes a fresh backend-issued grant while old authority is still live; the demo does not automatically renew. The gateway and its independent supervisor enforce sixty-second owner leases. See [Phase B decision](docs/adr/0004-phase-b-authority.md) for qualification limits.
 
 ```bash
 yarn test
@@ -63,7 +63,7 @@ Configuration is inherited by `scripts/dev.sh`:
 | `JETBRIDGE_DATA_DIR`            | repository `.dev/data`                        |
 | `JETBRIDGE_CREDENTIALS`         | data directory `backend-alpha.json`           |
 
-Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its assigned base-plus-index port; make every configured endpoint port reachable. Production endpoint ports reject the TURN relay range 50200–50478 and isolated fixture block 50090–50199. Internal demand-owned pipes bind loopback sockets in the auxiliary range. New rooms choose the least-loaded eligible Worker. Existing rooms prefer eligible Workers already hosting their participants. `JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 and caps reservations plus live Participant Connections per Worker. Ordinary production rooms default to 25 participants; `JETBRIDGE_ROOM_PARTICIPANT_LIMIT` accepts an integer from 2 to 25. The next join receives `room_full`. See [group-call qualification](docs/group-calls-evidence.md) for the measured workload and limits. See [same-host execution](docs/decisions/0010-same-host-execution-shards.md) and [batch 5 evidence](docs/scale-batch-5-evidence.md). Changing public addresses alone does not qualify a remote call; HTTPS/WSS, NAT and firewall qualification for the public profile is recorded separately in the TURN/public evidence.
+Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its assigned base-plus-index port; make every configured endpoint port reachable. Production endpoint ports reject the TURN relay range 50200–50478 and isolated fixture block 50090–50199. Internal demand-owned pipes bind loopback sockets in the auxiliary range. New rooms choose the least-loaded eligible Worker. Existing rooms prefer eligible Workers already hosting their participants. `JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 and caps reservations plus live Participant Connections per Worker. Ordinary production rooms default to 25 participants; `JETBRIDGE_ROOM_PARTICIPANT_LIMIT` accepts an integer from 2 to 25. The next join receives `room_full`. See [group-call configuration](docs/group-calls-configuration.md) and [same-host execution](docs/adr/0010-same-host-execution-shards.md). Qualify HTTPS/WSS, NAT and firewall settings before relying on a remote call.
 
 The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
 
@@ -72,15 +72,36 @@ bindings and the official kernel-6 Linux x64 Worker. For an offline install,
 cache the release archive in `.dev/mediasoup-release/3.32.1` or set
 `JETBRIDGE_MEDIASOUP_RELEASE_DIR` to its containing directory. The gateway
 supervisor uses Linux pidfds and requires Python 3.13 or later.
-See [decision 0027](docs/decisions/0027-mediasoup-fork.md) for the release policy
-and [the 3.31.0 fallback](docs/mediasoup-3321-pin-evidence.md#fallback-to-3310).
+See [ADR 0027](docs/adr/0027-mediasoup-fork.md) for the release policy.
+To reinstall the exact Worker and bindings from the repository root:
+
+```bash
+export MEDIASOUP_WORKER_BIN="$PWD/node_modules/mediasoup/worker/out/Release/mediasoup-worker"
+ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive
+./scripts/fetch-mediasoup.sh
+node scripts/verify-mediasoup-bindings.cjs node_modules/mediasoup
+printf '%s  %s\n' 10f54b0ba51e762dbb2b7f636af3650b46f5324f8c69194693671b9fa4873b92 \
+  "$MEDIASOUP_WORKER_BIN" | sha256sum --check --strict
+```
 
 The control app issues opaque single-use grants using protocol 1. Backend `POST /v1/grants` derives project from its Bearer credential; `GET /v1/projects/:project/rooms/:room` requires a credential belonging to that project. Browser WebSocket `/signal` accepts a single-use grant in a `join` message, never in the URL. Every signaling resource resolves through the connection's authenticated room and ownership maps.
 
-See [the slice decision](docs/decisions/0001-phase-a-slice-1.md) for deviations and remaining architectural work, and [the manifest](artifacts/manifest.json) for exact pins/digests. Existing architecture documents remain the source of the full service requirements.
+See [the slice decision](docs/adr/0001-phase-a-slice-1.md) for deviations and remaining architectural work, and [the manifest](artifacts/manifest.json) for exact pins/digests. Existing architecture documents remain the source of the full service requirements.
 
-Architecture references: [spec](docs/spec.md), [implementation plan](docs/implementation-plan.md), [release gates](docs/handoff-gates.md), [environment survey](docs/research/runway-dev-recon.md), [local Atlas/Central baseline](docs/dev/fc-baseline.md) (`scripts/fc-baseline.sh start|stop|status`).
+Architecture references include the [service spec](docs/spec.md), [public contracts](docs/contracts.md), [integration contracts](docs/integration-contracts.md), [safety and recovery](docs/safety-recovery-contract.md), [session lifecycle](docs/live-session-lifecycle.md), [project provisioning](docs/site-project-provisioning.md), [glossary](GLOSSARY.md), and [ADRs](docs/adr/).
 
 Repository boundary: never modify the existing Runway/Atlas/Central checkouts or their configuration (`~/projects/exp/fc-bench`, `~/projects/exp/runway`), or Suite. Integrate through adapters in their owning repositories when separately authorized.
 
-Control API, fixed shared identities and parallel Phase B/C ownership: [decision 0003](docs/decisions/0003-control-app-foundation.md). The Node test suite requires the control bench running.
+Control API, fixed shared identities and parallel Phase B/C ownership: [decision 0003](docs/adr/0003-control-app-foundation.md). The Node test suite requires the control bench running.
+
+## Isolated local pilot
+
+Use `.dev/control-bench/env/bin/python scripts/setup-suite-pilot.py` to provision the owned pilot from the verified adapter snapshot, then use `scripts/suite-pilot.sh start|stop|status`. The pilot consumes packed SDK assets. Refresh an already installed dependency tree inside the owned snapshot with:
+
+```bash
+yarn build
+cp -a packages/sdk-core/dist/. .dev/suite-pilot/source/node_modules/@jetbridge/sdk-core/dist/
+cp -a packages/vue/dist/. .dev/suite-pilot/source/node_modules/@jetbridge/vue/dist/
+npm --prefix .dev/suite-pilot/source/frontend run build
+python3 scripts/check-suite-pilot-assets.py
+```

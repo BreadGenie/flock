@@ -1,0 +1,3 @@
+# Coalesce delivery while retaining durable observations
+
+Persist observations every 500 ms and coalesce bytes and exact unioned duration into fewer immutable FIFO checkpoints, flushing on startup, activation, state changes, closure, month rotation and restart. Duration checkpoints retain every contiguous observation endpoint within 32 points, one second per gap and ten seconds per window, keeping the old one-second rule for legacy payloads. This reduces ledger operations while preserving the live watermark budget, charge quantities, quarantine custody and accumulator continuity across temporary transport loss.

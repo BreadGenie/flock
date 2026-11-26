@@ -1,7 +1,7 @@
 // Real-form login and decoded-media qualification. Never log credentials.
 import {readFileSync} from 'node:fs';
 import {chromium,firefox,expect,type Browser} from '@playwright/test';
-import {writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
+import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
 const root=process.cwd()+'/.dev/suite-pilot',state=JSON.parse(readFileSync(root+'/state.json','utf8'));
 const origin=process.env.PILOT_CHECK_ORIGIN??'http://127.0.0.1:18085';
 const count=Number(process.env.PILOT_CHECK_COUNT??2),type=process.env.PILOT_CHECK_BROWSER==='firefox'?firefox:chromium;
