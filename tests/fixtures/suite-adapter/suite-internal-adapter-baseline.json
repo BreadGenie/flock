@@ -1,6 +1,6 @@
 {
   "suite_head": "39940b786092554e9632c1391d1e0636c0ef77d8",
-  "jetbridge_source_pin": "dc37960",
+  "jetbridge_source_pin": "cce472f",
   "files": {
     "frontend/package.json": "b473c3cfd532e0031cc5dfeb1f0c630c67c5ca36da8c8dc16fef0430503bf08e",
     "frontend/src/apps/meet/components/InternalSDKTrack.vue": null,

@@ -39,7 +39,7 @@ PY
 }
 grants
 docker pull "$image"
-run() { docker run --rm --name jetbridge-scale-64b99a7 --network none --memory 2g --pids-limit 64 -v "$work:/work" -w /work -e SOURCE_SHA=64b99a7 -e N="$1" -e BURST="${2:-1}" -e BUFFER=16777216 -e SECONDS=5 "$image" node tests/load/rtp.mjs; }
+run() { docker run --rm --name jetbridge-scale-64b99a7 --network none --memory 2g --pids-limit 64 -v "$work:/work" -w /work -e SOURCE_SHA=734241a -e N="$1" -e BURST="${2:-1}" -e BUFFER=16777216 -e SECONDS=5 "$image" node tests/load/rtp.mjs; }
 for n in 2 25 100 250 500 1000; do run "$n"; done
 run 250 20
 # Preserve any pre-existing ceiling higher than requested test ceiling.

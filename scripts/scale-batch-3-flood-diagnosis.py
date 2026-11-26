@@ -1,7 +1,7 @@
 """Check the failed flood fixture and its queue thresholds against the base."""
 import subprocess
 from pathlib import Path
-base='0f250587db122bed581c13a532506bf83425016d'
+base='e3249cb6f29be399a50e1cc5ab1b812acdc8a25f'
 path='tests/roster.test.ts'
 old=subprocess.check_output(['git','show',base+':'+path],text=True)
 new=Path(path).read_text()
