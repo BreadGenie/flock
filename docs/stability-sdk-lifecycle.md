@@ -24,8 +24,9 @@ const call = new Call({
 call.onRecoveryChange = state => showRecoveryState(state);
 ```
 
-The callback returns `{token, project, room}` and runs on the application's
-backend authorization path. It must issue a new single-use grant for every call;
+The callback returns a complete `JoinGrant` and runs on the application's
+backend authorization path. For a bound Media Session, the grant carries the
+same session and incarnation. It must issue a new single-use grant for every call;
 backend credentials never belong in the browser. `recapture: true` is explicit
 consent to reacquire desired mic/camera capture after signaling loss. Screen
 capture is never automatically reacquired. Without recapture consent, reconnect
@@ -75,24 +76,37 @@ missing/reset counters and hidden documents cannot establish a stall. Sampling
 is conservative: small or periodic motion may remain unknown. It does not prove
 camera/display provenance or physically visible content. Audio retains its source
 energy meter. Receivers require positive exact-Producer ingress evidence. A
-natively muted receiver supplies independent no-delivery evidence before its
-first RTP report; missing stats alone do not.
+paused Consumer or natively muted receiver can establish absent delivery before
+its first RTP report. This still requires advancing ingress for that Producer.
 
-After three eligible flat samples and the startup grace, send repair tries track
-reattachment, send ICE restart, republication of the owned track, then one send
-transport replacement. Video receive repair requests an owned keyframe, recreates
-the Consumer at most twice, then replaces the receive transport once. Audio uses
-three Consumer recreations before that transport replacement. Replacements reuse
-current authority and owned tracks, without capture prompts. The opposite
-transport is retained. Other paths sharing the replaced transport are recreated,
-so this does not promise uninterrupted media on that direction.
+After six eligible flat samples, send repair tries track reattachment, send ICE
+restart, republication of the owned track, then send transport replacement. Video
+receive repair requests a keyframe, recreates the Consumer once, then tries
+receive transport replacement. Audio tries three Consumer recreations before
+transport replacement. A path with no positive packet count gets a three-second
+startup grace. After a stall is confirmed, subsequent steps generally need two
+flat samples, or one for send transport replacement after republication.
+Transport replacement is limited to once per slot for the lifetime of the
+Participant Connection's transport lifecycle. It uses current authority and owned
+tracks and recreates other paths sharing that slot. Other transport slots stay
+in place.
 
-The next three eligible flat samples after the ladder produce typed exhaustion;
-there is no automatic infinite reconnect loop. Three successive progress samples
-are needed to clear degradation. Counter decreases require fresh positive
-progress before becoming eligible again. Missing evidence stays unknown.
-Visibility changes preserve attempt budgets; renewal creates a fenced media
-activation. A late repair may not stop a track transferred to renewed authority.
+Continued flat samples after the last attempt cause typed exhaustion. Three
+successive progress samples clear degradation without resetting the attempt
+budget. Counter decreases require fresh positive progress before becoming
+eligible again. Missing evidence stays unknown. Visibility changes clear sample
+baselines while preserving attempt budgets.
+
+Authority Renewal keeps the Participant Connection, allowed Publication
+Activations and Consumers, transport callbacks, and repair budgets. It applies
+the new permissions before refreshing ICE on the existing authorized transports.
+If a sender track reattachment is in flight, send ICE refresh waits for it.
+Renewal waits for receive refresh and, on an observed relay path, for fresh
+candidate selection. A deferred refresh failure closes the connection if it is
+still current. Renewal cancels pending input replacements on existing
+Publications while letting an authorized first publication finish under its
+original capture intent. Obsolete work checks current ownership before
+stopping capture.
 
 Inventory polling reconciles both lost publication and lost closure events.
 `exportDiagnostics([{producerId, playRejected, paused, readyState}])` accepts only
@@ -107,23 +121,31 @@ Call recovery engine. An existing exclusive Call remains supported. Snapshots
 expose recovery state, per-path media health and reconciled current local tracks;
 React/Vue UI display these independently of blocked element playback. Freeze the
 backend request identity for each activation; the examples capture room/subject
-at Join. Core rejects reconnect/renew grants targeting another project or room.
+at Join. Core rejects reconnect or renewal grants with a different project, room, or
+bound Media Session identity.
 The signaling endpoint remains fixed for recovery. Leave cancels pending work.
 
-`selectDevice` uses core `replaceInput`: acquire/validate, replace the existing
-Producer track, then stop the old input. Acquisition/native rejection and
-successful rollback preserve the working publication. Capture transferred to
-retained or newer publication ownership cannot be stopped by obsolete work;
-retained ownership lasts through republish commit. If rollback itself fails,
-core visibly removes/closes the broken publication and reports a terminal input error. The
-original live track remains retained until an ordinary source enable or unpublish/Leave;
-unpublish/Leave stops it. Failed server retirement disposes the call. Retained
-capture is not presented as a working publication. No automatic retry is added.
-Preview reuse and automatic unplug recovery remain deferred. Failed native rollback
-cannot use the existing health ladder after its Producer is retired. Automatically
-republishing here would need new coordination with newer device/mute intents;
-this batch does not introduce that engine. The error is honest and no repair API
-is required or added. It does not claim that retained capture is being sent.
+While idle or closed, `preview` and `selectDevice` acquire mic or camera
+capture. Preview uses an explicit device or one remembered through the optional
+device storage hook, falling back to the browser default when that device is
+unavailable. Publishing the source transfers existing preview capture to the
+Publication on commit. `releasePreview` releases pending and owned preview
+capture. The application can supply a track processor through `setProcessor`.
+
+During a call, `selectDevice` uses core `replaceInput`. It acquires and validates
+the replacement, updates the existing Producer track, and then stops the old
+input. Acquisition failure or successful rollback preserves a working Publication.
+If native rollback fails, core retires the broken Publication, reports the error,
+and retains the old live track for explicit republish. Disabling the source or
+leaving releases retained capture. Failed server retirement closes the Participant
+Connection.
+
+After Join, `MeetingSession` watches `devicechange`. It requests the browser's
+default input when a current mic or camera device ID disappears and the default
+output if the selected speaker disappears. Core also attempts default input
+replacement when a current mic or camera Producer emits `trackended`. A screen
+track ending unpublishes the screen source. Device fallback errors surface through
+the session.
 
 Playback attachments return only detach. Core retries blocked play synchronously
 on trusted document pointer/keyboard input and paused/blocked elements on visible
