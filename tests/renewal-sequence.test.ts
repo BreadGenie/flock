@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
 import {test} from 'node:test';
 import type {Grant} from '../packages/server/src/auth.js';
 import {renewParticipantConnection} from '../packages/server/src/renewal.js';
@@ -204,4 +205,72 @@ test('SDK applies renewed actions and expiry during a relay outage without ICE r
   assert.equal(f.transportSet.ice.iceServers, f.oldIce);
   assert.equal(f.repair.renewed, true);
   assert.deepEqual(f.events, ['close denied media', 'expand', 'restore subscriptions', 'schedule 200']);
+});
+
+test('SDK reconnects when renewal cannot nominate a fresh relay', async (t) => {
+  const {WebSocketServer} = await import('ws');
+  const {Call} = await import('../packages/sdk-core/src/index.js');
+  const server = new WebSocketServer({port: 0, host: '127.0.0.1'});
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const reply = {actions: [], connection: 'peer', expires_at: 0};
+  server.on('connection', socket => socket.on('message', raw => {
+    const {id, method} = JSON.parse(String(raw));
+    const result = method === 'renew' ? {...reply, iceServers: [{urls: 'turn:next'}]} : reply;
+    socket.send(JSON.stringify({id, result}));
+  }));
+
+  const grant = {token: 'fixture', project: 'project', room: 'room'};
+  const grantRequests: string[] = [];
+  const call = new Call({recovery: {freshGrant: async reason => {
+    grantRequests.push(reason);
+    return grant;
+  }}});
+  t.after(async () => {
+    await call.leave();
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  await call.connect('ws://127.0.0.1:' + address.port);
+  await call.join(grant);
+
+  let offset = 0;
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + offset);
+  const stats = new Map([
+    ['pair', {type: 'candidate-pair', selected: true, localCandidateId: 'relay'}],
+    ['relay', {id: 'relay', type: 'local-candidate', candidateType: 'relay', port: 1000}],
+  ]);
+  const transport = {
+    id: 'receive', closed: false,
+    async getStats() {
+      if (offset) offset += 5000;
+      return stats;
+    },
+    async updateIceServers() {},
+    async restartIce() {offset = 1;},
+    close() {this.closed = true;},
+  };
+  const lifecycle = Reflect.get(call, 'transports');
+  t.mock.method(lifecycle, 'all', () => [undefined, transport, undefined]);
+
+  const states: string[] = [];
+  const recovered = gate<void>();
+  call.onRecoveryChange = state => {
+    states.push(state);
+    if (state === 'media_pending') recovered.resolve();
+  };
+  await assert.rejects(call.renew(), {code: 'ice_refresh_failed'});
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([recovered.done, new Promise<void>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Call did not reconnect after stale relay nomination')), 1500);
+    })]);
+  } finally {
+    clearTimeout(timeout);
+  }
+  assert.deepEqual(states, ['recovering', 'media_pending']);
+  assert.deepEqual(grantRequests, ['renew', 'reconnect']);
+  assert.equal(call.state, 'joined');
 });
