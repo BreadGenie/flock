@@ -2,7 +2,7 @@
 
 > Read the [architecture](spec.md) first. It supersede historical proposals below where recovery custody is concerned: launch uses backups and off-machine binlogs, database-commit acceptance and no separate journal cluster or per-renewal journal barrier.
 
-Status: proposed technical realization of the agreed policies. Use the [service spec](spec.md) and [ADRs](adr/) for current status; explicitly agreed later sections supersede earlier pending wording. This specifies required behavior and owner boundaries, not implemented integrations. Read with [public contracts](contracts.md). Exact field names can change before publication; safety semantics cannot change silently.
+Status: proposed technical realization of the agreed policies. Use the [service spec](spec.md) and [ADRs](../adr/) for current status; explicitly agreed later sections supersede earlier pending wording. This specifies required behavior and owner boundaries, not implemented integrations. Read with [public contracts](contracts.md). Exact field names can change before publication; safety semantics cannot change silently.
 
 ## Credential families and custody
 

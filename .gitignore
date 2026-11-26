@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .dev/
+.scratch/
 *.tsbuildinfo
 test-results/
 playwright-report/

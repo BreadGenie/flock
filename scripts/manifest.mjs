@@ -21,7 +21,6 @@ files.push(
   "scripts/manifest.mjs", "scripts/central-local.sh", "scripts/central-local-seed.py", "scripts/central-local-flow.py",
   ".node-version",
   "README.md", "GLOSSARY.md", "scripts/framework-examples.mjs",
-  ".scratch/phase-d/issues/01-meet-parity.md", ".scratch/phase-d/issues/02-release-qualification.md",
   "package.json",
   "yarn.lock",
   "tsconfig.json",
