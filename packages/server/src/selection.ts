@@ -1,6 +1,14 @@
+export const ORDINARY_AUDIO_ROOM_SIZE = 25;
+
 /** Room-wide level history; a receiver excludes itself before choosing three slots. */
 export class AudioSelection {
   constructor(private challengerHoldMs=200,private challengerMarginDb=6,private freshnessMs=800){}
+  tuneForRoomSize(participants: number) {
+    const ordinary = participants <= ORDINARY_AUDIO_ROOM_SIZE;
+    this.challengerHoldMs = ordinary ? 0 : 200;
+    this.challengerMarginDb = ordinary ? 3 : 6;
+    this.freshnessMs = ordinary ? 300 : 800;
+  }
   private levels=new Map<string,{db:number;at:number;epoch:number}>();
   private epoch=0;
   private slots=new Map<string,string[]>();

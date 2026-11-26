@@ -1,8 +1,9 @@
-import { configureOwnedTurn } from './turn-config.mjs';
+import { configureOwnedTurn, relayPortRange } from './turn-config.mjs';
 import { mkdirSync, existsSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+const relayPorts = relayPortRange();
 const data = resolve(process.env.JETBRIDGE_DATA_DIR ?? '.dev/data');
 mkdirSync(data, {recursive:true});
 const secret = resolve(data, 'turn-secret');
@@ -14,19 +15,18 @@ chmodSync(key,0o600);
 const publicProfile = process.env.JETBRIDGE_PROFILE === 'public';
 const local = process.env.TURN_LISTEN_IP ?? (publicProfile ? '172.16.0.2' : '127.0.0.1');
 const external = process.env.PUBLIC_IP ?? '103.48.90.246';
-const totalQuota = 270;
+// Three PeerConnections and one overlapping send ICE restart can each
+// allocate relay ports for all three TURN URLs.
+const userQuota = (3 + 1) * 3;
+const totalQuota = Math.min(250 * userQuota, relayPorts.max - relayPorts.min + 1);
 const lines = [
  `listening-ip=${local}`, `relay-ip=${local}`,
  `listening-port=${process.env.TURN_PORT ?? 3478}`,`tls-listening-port=${process.env.TURN_TLS_PORT ?? 5349}`,
- `min-port=${process.env.TURN_MIN_PORT ?? 50200}`,`max-port=${process.env.TURN_MAX_PORT ?? 50478}`,
+ `min-port=${relayPorts.min}`,`max-port=${relayPorts.max}`,
  ...(publicProfile ? [`external-ip=${external}/${local}`] : []),
  'realm=jetbridge.local','fingerprint','use-auth-secret',`static-auth-secret=${readFileSync(secret,'utf8').trim()}`,
  `cert=${cert}`,`pkey=${key}`,'no-multicast-peers','no-tcp-relay', 
- // Per credential: three PeerConnections × three TURN URLs, plus three allocations
- // for an overlapping send ICE restart. Two ten-person calls need 180 steady
- // allocations plus 50% reserve (270 total). All three TURN protocols use UDP
- // relay ports here. The 279-port pool leaves nine ports beyond the quota.
- 'user-quota=12',`total-quota=${totalQuota}`,'relay-threads=2','no-software-attribute',
+ `user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=2','no-software-attribute',
  'log-file=stdout','simple-log',`pidfile=${resolve('.dev/turnserver.internal.pid')}`,
  // Allow only the SFU address in development. Public profile needs no private exception.
  `allowed-peer-ip=${publicProfile ? external : '127.0.0.1'}`,
