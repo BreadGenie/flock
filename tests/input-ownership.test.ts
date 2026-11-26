@@ -9,15 +9,42 @@ class Track extends EventTarget {
  stop(){this.stops++;this.readyState='ended';}
 }
 const make=(track:any,id='p')=>new Producer({id,localId:'0',track,rtpParameters:{} as any,stopTracks:false});
-async function scriptSend(c:any,id:string){
+async function scriptSend(c:any,id:string,action='publish_audio'){
  const send=Object.assign(new EventEmitter(),{
   id:'send',direction:'send',observer:new EventEmitter(),
   produce:async({track}:any)=>make(track,id),
   close(){this.observer.emit('close');},
  });
  c.createMediaDevice=async()=>({load:async()=>{},createSendTransport:()=>send});
- await c.transports.prepare({rtpCapabilities:{}},new Set(['publish_audio']),{iceServers:[]},c.generation);
+ await c.transports.prepare({rtpCapabilities:{}},new Set([action]),{iceServers:[]},c.generation);
 }
+
+test('screen publishing favors display detail and caps capture at 1080p',async(t)=>{
+ const track=Object.assign(new Track(),{kind:'video',contentHint:''});
+ let constraints:DisplayMediaStreamOptions|undefined;
+ const navigator=Object.getOwnPropertyDescriptor(globalThis,'navigator')!;
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{
+  getDisplayMedia:async(options:DisplayMediaStreamOptions)=>{
+   constraints=options;
+   return {getTracks:()=>[track]};
+  },
+ }}});
+ const call=new Call();
+ t.mock.method(call,'request',async()=>({}));
+ t.after(async()=>{
+  Object.defineProperty(globalThis,'navigator',navigator);
+  await call.leave();
+ });
+ call.state='joined';
+ await scriptSend(call,'display','publish_screen');
+ assert.equal(await call.publishScreen(),track);
+ assert.equal(track.contentHint,'detail');
+ assert.deepEqual(constraints,{video:{
+  width:{ideal:1920,max:1920},
+  height:{ideal:1080,max:1080},
+  frameRate:{ideal:10,max:20},
+ }});
+});
 // The real dependency completion seam: queue resolved, Producer not assigned yet.
 // Private setup only supplies authenticated media ownership, without sockets/devices.
 for(const transfer of ['renewal-retained','renewal-published','repair-retained','repair-published','leave','unpublish'])test(`resolved AwaitQueue replacement respects ${transfer} ownership`,async()=>{
