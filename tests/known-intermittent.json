@@ -22,6 +22,13 @@
   },
   {
     "browser": "firefox",
+    "file": "decode-stall.spec.ts",
+    "case": "encoded-frame loss stops decode while RTP advances; owned keyframe restores the same Consumer",
+    "symptom": "Two owned keyframe requests were observed where one was expected.",
+    "observations": "Room cap gate: the main sweep failed and its isolated retry passed. Ten interleaved pairs passed 10/10 on the candidate and 10/10 on main."
+  },
+  {
+    "browser": "firefox",
     "file": "group-calls.spec.ts",
     "case": "ordinary group 3/6/10",
     "symptom": "local camera track not present 5 s after Camera under full-suite load; after a speaker promotion fewer than expected cameras visible",
@@ -67,7 +74,7 @@
     "file": "group-calls.spec.ts",
     "case": "ordinary group 10 has per-receiver moving video and decoded audio",
     "symptom": "Eight of nine remote cameras decode within the initial 15-second deadline.",
-    "observations": "Screen capture resolution gate: the candidate sweep and isolated retry reproduced the shortfall. Ten interleaved pairs passed 1/10 on the candidate and 0/10 on main. The first pair's missing native receive paths all belonged to the last camera publisher and had Consumer replies on both revisions."
+    "observations": "Screen capture resolution gate: the candidate sweep and isolated retry reproduced the shortfall. Ten interleaved pairs passed 1/10 on the candidate and 0/10 on main. The first pair's missing native receive paths all belonged to the last camera publisher and had Consumer replies on both revisions. Room cap gate: ten pairs passed 2/10 on the candidate and 0/10 on main."
   },
   {
     "browser": "firefox",
@@ -88,7 +95,7 @@
     "file": "guests-lobby.spec.ts",
     "case": "ten six-person admissions deliver decoded video and rotating-speaker audio within budget",
     "symptom": "audio admission p95 2,491 ms against 2,000 ms in the quiet full gate",
-    "observations": "Isolated retry passed; clean matched repeats: branch 10/10, main 10/10; no budgets changed (evidence)"
+    "observations": "Isolated retry passed; clean matched repeats: branch 10/10, main 10/10; no budgets changed (evidence). Room cap gate: the candidate retry failed. Ten interleaved pairs passed 4/10 on the candidate and 2/10 on main."
   },
   {
     "browser": "chromium",
