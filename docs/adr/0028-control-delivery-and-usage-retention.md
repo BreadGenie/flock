@@ -1,0 +1,3 @@
+# Separate Control delivery from checkpoint receipt custody
+
+Retain synchronous Operation receipts and create new authority Outbox rows only for enforcement topics; keep checkpoint digest and exact retry response in usage-owned custody independently of general operation and delivery history. Progressively reclaim acknowledged delivery records while keeping high waters, replay fences and immutable ledger evidence. Detailed evidence becomes eligible for the approved 90-day retention only from validated invoice opening or explicit terminal no-invoice reconciliation, with pending, quarantined and unsettled evidence held.

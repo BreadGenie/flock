@@ -1,0 +1,3 @@
+# Retire terminal metering cursors behind durable fences
+
+Retire only when Control confirms the exact terminal waived high water and no quarantine, then atomically recheck local sequence, active and queued state before fencing that identity permanently and removing the cursor. Rotate the duration source boot identity across contiguous transport-presence spans while preserving accumulated duration, and defer queued source promotion at capacity until retirement frees a slot. Holding duration sources until grant expiry failed the Central cleanup gate 10/10 versus 10/10 passes on main at the unchanged 30-second deadline.

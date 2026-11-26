@@ -1,0 +1,3 @@
+# Enforce media expiry in the gateway with independent supervision
+
+Close expired transports and streams individually in the gateway, with publication and both lease deadlines registered before pipe allocation and an ordered Worker acknowledgement required to retire the deadline. Use conservative boottime deadlines with 100 ms advance, dispatch at 75 ms before the conservative deadline and let the independent supervisor kill an overdue Worker 20 ms before it or kill active Workers after 1,000 ms without heartbeat, latching unavailable on supervisor loss. Accept up to two seconds of already queued stock PLI/FIR after close, with enforcement subject to Linux scheduling and already queued packets.

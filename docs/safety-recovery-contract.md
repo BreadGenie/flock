@@ -1,8 +1,8 @@
 # Safety and recovery contract reconciliation
 
-> Current launch recovery uses MariaDB backups and off-machine binlogs. The [implementation plan](implementation-plan.md) governs recovery and database acceptance; historical independent-custody research is not a launch requirement.
+> Current launch recovery uses MariaDB backups and off-machine binlogs. The [service spec](spec.md) governs launch recovery and database acceptance. The independent-custody proposal below is historical.
 
-Status: parent-reviewed engineering draft, 2026-10-30. This reconciles [Atlas fencing](research/atlas-media-fencing-contract.md), [independent custody](research/independent-recovery-custody-contract.md) and [wire security](research/wire-security-protocol-contract.md). The reports remain source/design evidence; this document identifies proposed normative choices and unresolved material decisions. It does not authorize implementation or assert reviewed cryptography/runtime guarantees. Accepted policies remain in the [API/security decision](issues/10-api-security-operations.md) and [infrastructure decision](issues/08-scalability-infrastructure.md).
+Status: parent-reviewed engineering draft, 2026-10-30. This reconciles infrastructure fencing, recovery custody and wire security and records proposed normative choices and unresolved decisions. See the [service spec](spec.md) and [ADRs](adr/) for accepted policies.
 
 ## What is established
 
@@ -59,7 +59,7 @@ Routine rotation prepublishes new public keys and stops old private-key issuance
 
 ## Recovery contract
 
-Use the [binlog recovery runbook](implementation-plan.md#recovery-and-upgrades). There is no separate custody cluster, synchronous external acceptance step or per-renewal journal barrier. Archive lag and missing-tail exposure are monitored against the agreed recovery target. Hold uncertain restored scopes closed; neither a fresh signature nor an old marker establishes that lost history is complete. Keep native leases and real infrastructure fencing independent of archive health.
+Fence old writers, recover backups through the continuous off-machine binlog history in isolation, and reconcile security and financial state before reopening. There is no separate custody cluster, synchronous external acceptance step or per-renewal journal barrier. Archive lag and missing-tail exposure are monitored against the agreed recovery target. Hold uncertain restored scopes closed; neither a fresh signature nor an old marker establishes that lost history is complete. Keep native leases and real infrastructure fencing independent of archive health.
 
 ## Consolidated acceptance scenarios
 

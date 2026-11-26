@@ -1,2 +1,2 @@
 # Unified-diff context markers include a required space on blank context lines.
-docs/suite-everyday-adapter.patch -whitespace
+tests/fixtures/suite-adapter/suite-everyday-adapter.patch -whitespace

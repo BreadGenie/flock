@@ -57,8 +57,7 @@ No renewal revives expired native authority. Failed renewal surfaces
 `authority_required`; a fresh attachment is necessary after terminal expiry.
 
 The local demo opts into this behavior with `?recovery=1`. Its backend still owns
-all grant issuance. Direct and relay renewal qualification is recorded separately
-in `stability-batch-a-evidence.md`; this document makes no production fencing claim.
+all grant issuance. Local qualification leaves production fencing open.
 
 ## Media health and bounded repair
 
@@ -99,8 +98,7 @@ Inventory polling reconciles both lost publication and lost closure events.
 `exportDiagnostics([{producerId, playRejected, paused, readyState}])` accepts only
 application-supplied playback metadata: playback rejection and actual media loss
 are different observations. RTP and decode may continue while an element cannot
-play. See [batch C evidence](stability-batch-c-evidence.md) for measured local
-bounds; polling is not a real-time scheduling guarantee.
+play. Polling provides eventual reconciliation with no real-time scheduling guarantee.
 
 ## MeetingSession integration
 
@@ -141,5 +139,4 @@ intentionally before release. Default Meeting UI shows connection state, a plain
 Reconnecting notice during recovery, and errors; raw health rows remain diagnostic
 snapshot data rather than default product fields. The examples already use the
 single `recovery: {freshGrant, recapture:true}` config, pinned to Join identity;
-applications provide authorization, not media repair orchestration. See [scoped evidence](small-meeting-session-evidence.md)
-for actual qualification and the open Firefox direct-renewal gate.
+applications provide authorization, not media repair orchestration.

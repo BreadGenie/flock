@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {chromium,expect} from '@playwright/test';
-import {writeTone} from '../docs/suite-adapter-assets/decoded-media.js';
+import {writeTone} from '../tests/fixtures/suite-adapter/decoded-media.js';
 execFileSync('python3',['scripts/check-suite-pilot-assets.py'],{stdio:'inherit'});
 const root=resolve('.dev/suite-pilot');
 const extra=JSON.parse(readFileSync(root+'/private/group-accounts.json','utf8'));
@@ -46,7 +46,7 @@ try{
  for(const page of pages){await expect(page.getByRole('complementary',{name:'Pinned message'})).toContainText('Room collaboration pilot');await expect(page.getByRole('list',{name:'Raised hands'}).locator('li')).toHaveCount(1);await expect(page.getByRole('button',{name:'First (1)',exact:true})).toBeVisible();}
  await pages[2].getByRole('button',{name:/^Chat/}).click();await expect(pages[2].getByRole('complementary',{name:'Chat',exact:true})).toContainText('Room collaboration pilot');
  await pages[1].getByRole('button',{name:'React 👍',exact:true}).click();
- for(const [index,page] of pages.entries()){await expect(page.getByLabel('Reaction',{exact:true})).toContainText('👍');await page.screenshot({path:`docs/room-collaboration-artifacts/pilot-${index+1}.png`,fullPage:true});}
+ for(const [index,page] of pages.entries()){await expect(page.getByLabel('Reaction',{exact:true})).toContainText('👍');await page.screenshot({path:`.dev/evidence/room-collaboration-artifacts/pilot-${index+1}.png`,fullPage:true});}
  await pages[0].getByRole('button',{name:'Lower hand',exact:true}).click();await pages[0].getByRole('button',{name:'Close poll',exact:true}).click();
  for(const page of pages){await expect(page.getByText('Poll closed',{exact:true})).toBeVisible();await expect(page.getByRole('list',{name:'Raised hands'}).locator('li')).toHaveCount(0);}
  console.log('ROOM_COLLABORATION_PILOT_PASS participants=3');

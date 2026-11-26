@@ -19,7 +19,7 @@ def collect(value):
 for config in Path('.dev/data').glob('*.json'):
  try:collect(json.loads(config.read_text()))
  except ValueError:pass
-root=Path(sys.argv[1]) if len(sys.argv)>1 else Path('docs/scale-batch-2-artifacts')
+root=Path(sys.argv[1]) if len(sys.argv)>1 else Path('.dev/evidence/scale-batch-2-artifacts')
 for p in sorted([*root.rglob('*.log'),*root.rglob('*.log.gz')]):
  if p.name=='secret-pattern-check.log':continue
  text=gzip.open(p,'rt').read() if p.suffix=='.gz' else p.read_text()

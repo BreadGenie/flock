@@ -23,7 +23,7 @@ test('production Worker ports exclude TURN and the isolated fixture block',async
 
 test('the additional Suite pilot relay ports avoid tracked fixture sockets',async()=>{
  const {suitePilotTurn}=await import('../scripts/turn-config.mjs');
- const hits=[...files('tests'),...files('scripts'),...files('docs/suite-adapter-assets')]
+ const hits=[...files('tests'),...files('scripts')]
   .filter(f=>!f.endsWith('port-plan.test.ts')&&!f.endsWith('turn-config.mjs'))
   .flatMap(f=>[...readFileSync(f,'utf8').matchAll(/\b(50\d{3})\b/g)]
    .map(m=>Number(m[1])).filter(p=>p>=50800&&p<=suitePilotTurn.maxPort).map(p=>`${f}:${p}`));

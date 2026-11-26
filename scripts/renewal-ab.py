@@ -19,7 +19,8 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 NODE_MODULES = ROOT / "node_modules"
 DATA = ROOT / ".dev/data"
-ARTIFACTS = ROOT / "docs/renewal-gap-artifacts"
+ARTIFACTS = ROOT / ".dev/evidence/renewal-gap-artifacts"
+KNOWN_INTERMITTENT = ROOT / "tests/known-intermittent.json"
 STALL_RUNS = ROOT / ".dev/stall-source-runs"
 GATEWAY_PORT, DEMO_PORT, RTC_PORT = 18780, 18781, 51180
 WORKERS = 7
@@ -339,8 +340,8 @@ def observation_duration(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("a")
-    parser.add_argument("b")
+    parser.add_argument("a", nargs="?")
+    parser.add_argument("b", nargs="?")
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--browser", choices=["chromium", "firefox"], default="chromium")
     parser.add_argument("--case", choices=[case for case in TESTS if case != "control"], action="append")
@@ -364,8 +365,17 @@ def main():
                         help="let the continuity spec own the scratch gateway and assert its native trace")
     parser.add_argument("--split-cpus", action="store_true",
                         help="reserve the last allowed CPU for the scratch gateway and its workers")
-    parser.add_argument("--label", required=True)
+    parser.add_argument("--label")
+    parser.add_argument("--list-known-intermittent", action="store_true",
+                        help="list the merge gate's known intermittent cases without running any tests")
     args = parser.parse_args()
+    known_intermittent = json.loads(KNOWN_INTERMITTENT.read_text())
+    if args.list_known_intermittent:
+        for entry in known_intermittent:
+            print(f"{entry['browser']}\t{entry['file']}\t{entry['case']}")
+        return
+    if args.a is None or args.b is None or args.label is None:
+        parser.error("a, b and --label are required for a comparison")
     if args.runs < 1 or not args.label.replace("-", "").isalnum():
         parser.error("Use positive repeats and an alphanumeric or hyphenated label")
     revisions = [git("rev-parse", "--verify", rev+"^{commit}") for rev in (args.a, args.b)]
@@ -402,6 +412,10 @@ def main():
     browser_cpus = ",".join(map(str, cpus[:-1])) if cpus else None
     logdir = (args.artifacts.resolve() if args.artifacts else STALL_RUNS if args.paired_control else ARTIFACTS) / args.label
     logdir.mkdir(parents=True)
+    relevant_flakes = [entry for entry in known_intermittent
+                       if entry["browser"] == args.browser
+                       and entry["file"] in {"seamless-renewal.spec.ts", "simulcast-fallback.spec.ts"}]
+    (logdir / "known-intermittent.json").write_text(json.dumps(relevant_flakes, indent=2) + "\n")
     with ExitStack() as stack:
         tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="jetbridge-renewal-", dir="/dev/shm"))
         env = dict(os.environ, TMPDIR=tmp, FAULT_BROWSER=args.browser,

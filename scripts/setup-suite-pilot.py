@@ -26,8 +26,8 @@ def main():
         print('Local pilot already initialized; existing accounts/configuration preserved')
         return
     source = ROOT / '.dev/suite-adapter/full-source'
-    expected = json.loads((ROOT / 'docs/suite-internal-adapter-baseline.json').read_text())['result_sha256']
-    expected.update(json.loads((ROOT / 'docs/suite-everyday-adapter-baseline.json').read_text())['result_sha256'])
+    expected = json.loads((ROOT / 'tests/fixtures/suite-adapter/suite-internal-adapter-baseline.json').read_text())['result_sha256']
+    expected.update(json.loads((ROOT / 'tests/fixtures/suite-adapter/suite-everyday-adapter-baseline.json').read_text())['result_sha256'])
     for name, digest in expected.items():
         if hashlib.sha256((source / name).read_bytes()).hexdigest() != digest:
             raise SystemExit('Unqualified isolated source: ' + name)

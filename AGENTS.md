@@ -6,7 +6,7 @@ Realtime media platform service for FCV2 (Atlas, Central): mediasoup SFU, coturn
 
 - Never modify `~/projects/exp/fc-bench`, `~/projects/exp/runway`, `~/projects/exp/central-runway`, `~/projects/suite`, or the running local Atlas/Central baseline (ports 3308, 8002, 8003, 11002, 13002). Read them for reference only.
 - No sudo, no Docker. Everything runs as native processes from this repo; state lives in gitignored `.dev/`.
-- Stay inside the module ownership map in `docs/decisions/0003-control-app-foundation.md`. Shared schema changes are additive only.
+- Stay inside the module ownership map in `docs/adr/0003-control-app-foundation.md`. Shared schema changes are additive only.
 - Never commit secrets, certificates, credentials or build output.
 
 ## Commands
@@ -27,7 +27,7 @@ Never add AI co-authorship or attribution to commits, PRs or code: no `Co-Author
 
 ### Issue tracker
 
-Issues are local markdown files under `.scratch/<feature>/`. Earlier planning issues live in `docs/issues/`. See `docs/agents/issue-tracker.md`.
+Issues are local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -35,4 +35,4 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 
 ### Domain docs
 
-Single-context: `docs/GLOSSARY.md` plus decision records in `docs/decisions/`. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` plus decision records in `docs/adr/`. See `docs/agents/domain.md`.

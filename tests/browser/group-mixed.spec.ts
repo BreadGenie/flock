@@ -6,12 +6,12 @@ import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {observeReceiveEpochs,sampleInbound} from './progress';
 import {groupNetwork,observeGroupTiming,speakerEnergy,cameraPixels} from './group-network';
-import {writeTone} from '../../docs/suite-adapter-assets/decoded-media';
+import {writeTone} from '../../tests/fixtures/suite-adapter/decoded-media';
 
 for(const nativePublisherCount of [0,14])test(`25 participants decode media with ${nativePublisherCount?4:3} browsers, ${nativePublisherCount} native publishers and ${nativePublisherCount?7:22} native receivers`,async({browser})=>{
  test.setTimeout(300000);
  const realBrowserCount=nativePublisherCount?4:3,receiverCount=25-realBrowserCount-nativePublisherCount;let network:Awaited<ReturnType<typeof groupNetwork>>|undefined;
- test.skip(!existsSync('.dev/scale-batch-2/receivers')||!existsSync('.dev/scale-batch-6/inputs.json'),'Native qualification needs the receiver binary and captured input manifest described in docs/group-calls-evidence.md');
+ test.skip(!existsSync('.dev/scale-batch-2/receivers')||!existsSync('.dev/scale-batch-6/inputs.json'),'Native qualification needs .dev/scale-batch-2/receivers and .dev/scale-batch-6/inputs.json');
  const root=mkdtempSync(resolve('.dev/mixed-media-test-')),data=root+'/data',captures=root+'/captures';mkdirSync(data);mkdirSync(captures);
  for(const name of ['fleet-secret','turn-secret','credentials.json','backend-alpha.json'])symlinkSync(resolve('.dev/data',name),data+'/'+name);
  const printed=new Set<ChildProcess>();
@@ -23,7 +23,9 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
   c.stdout!.on('data',s=>outputs.set(c,outputs.get(c)+s));c.stderr!.on('data',s=>outputs.set(c,outputs.get(c)+s));
   exits.set(c,once(c,'close'));return c;
  }
- const host=child('node_modules/.bin/tsx',['tests/load/group-host.ts'],{...process.env,JETBRIDGE_DATA_DIR:data,TURN_SECRET_FILE:resolve('.dev/data/turn-secret'),TURN_URLS:'turn:127.0.0.1:3478?transport=udp'});
+ const hostEnv={...process.env,JETBRIDGE_DATA_DIR:data,TURN_SECRET_FILE:resolve('.dev/data/turn-secret'),TURN_URLS:'turn:127.0.0.1:3478?transport=udp'};
+ if(process.env.GROUP_MIXED_DIRECT==='1')hostEnv.TURN_SECRET_FILE='';
+ const host=child('node_modules/.bin/tsx',['tests/load/group-host.ts'],hostEnv);
  const contexts=[];const pages=[];const room='ordinary-'+randomUUID();const joins:number[]=[];
  try{
   await expect.poll(()=>outputs.get(host),{timeout:15000}).toContain('GROUP_HOST_READY');
@@ -44,7 +46,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
      navigator.mediaDevices.getUserMedia=c=>native(c.video?{video:{width:640,height:360,frameRate:15}}:c);
      navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d')!;let frame=0;const timer=setInterval(()=>{x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,640,360);x.fillStyle='#fff';x.fillRect(frame%500,100,100,100);},100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
     });
-    await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill('browser-'+i);
+    await p.goto(process.env.GROUP_MIXED_DEMO_URL??'http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill('browser-'+i);
     await p.evaluate(()=>{const w=window as any,join=w.jetbridge.join.bind(w.jetbridge);w.jetbridge.join=async(...args:any[])=>{w.groupJoinedAt=undefined;await join(...args);w.groupJoinedAt=Date.now();};});
     const at=Date.now();await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined',{timeout:3000});await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinedAt),{timeout:3000}).toBeTruthy();joins.push((await p.evaluate(()=>(window as any).groupJoinedAt))-at);expect(joins.at(-1)).toBeLessThan(3000);
     if(!nativePublisherCount)await p.locator('#mic').click();if(i<3)await p.locator('#camera').click();
