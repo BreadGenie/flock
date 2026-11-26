@@ -19,7 +19,7 @@ Run the relevant tests before claiming work is done, and report actual results.
 
 ## Git
 
-Work on a branch and commit in logical steps. Don't push: `main` is published to GitHub only as a filtered snapshot by the maintainer.
+Work on a branch and commit in logical steps, with Conventional Commits subjects. Delete branches once merged. Push only when asked; the GitHub remote is private.
 
 Never add AI co-authorship or attribution to commits, PRs or code: no `Co-Authored-By: Claude …` (or other AI) trailer and no "Generated with" lines.
 
