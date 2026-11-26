@@ -1237,12 +1237,13 @@ export class Call {
     // for an obsolete replacement to release the source tail.
     const stream = retained ? new MediaStream([retained]) :
       source === "screen"
-        ? await navigator.mediaDevices.getDisplayMedia({ video: {width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:15,max:20}} })
+        ? await navigator.mediaDevices.getDisplayMedia({ video: {width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:10,max:20}} })
         : await navigator.mediaDevices.getUserMedia({
             video: source === "camera" ? ({width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30},...(deviceId?{deviceId:{exact:deviceId}}:{})}) : false,
             audio: source === "mic" ? (deviceId ? {deviceId:{exact:deviceId}} : true) : false,
           });
     const raw = stream.getTracks()[0];
+    if (source === "screen" && "contentHint" in raw) raw.contentHint = "detail";
     const track = source==='screen'?raw:await this.processInput(source,raw,current);
     if (!current()) {
       if(source!=='screen' && this.processing.get(source)?.track===track)this.releaseProcessing(source);
@@ -1257,8 +1258,16 @@ export class Call {
     try {
       if (!current()) throw new JetbridgeError("obsolete_capture", "Publication superseded");
       const producer = await send.produce({ track, stopTracks:false,appData:{source},
-        ...(source==='camera'?{encodings:[{scaleResolutionDownBy:4,maxBitrate:120000},{scaleResolutionDownBy:2,maxBitrate:500000},{scaleResolutionDownBy:1,maxBitrate:1800000}]}:{}),
+        ...(source==='camera'?{encodings:[{scaleResolutionDownBy:4,maxBitrate:120000},{scaleResolutionDownBy:2,maxBitrate:500000},{scaleResolutionDownBy:1,maxBitrate:1800000}]}:
+          source==='screen'?{encodings:[{maxBitrate:4000000}]}:{}),
       });
+      if (source === "screen" && producer.rtpSender) {
+        const parameters = producer.rtpSender.getParameters();
+        parameters.degradationPreference = "maintain-resolution";
+        await producer.rtpSender.setParameters(parameters).catch(() => {
+          // Some browsers only honor the display track's content hint.
+        });
+      }
       if (!current()) {
         producer.close();
         if (generation === this.generation) await this.request("closeProducer", {producerId: producer.id});
