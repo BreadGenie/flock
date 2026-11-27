@@ -150,6 +150,13 @@ type resolutionProgress struct {
 
 const transportCCURI = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
 
+// The Worker uses these wire identifiers for bandwidth-estimation probes.
+const (
+	probationMID         = "probator"
+	probationSSRC        = 1234
+	probationPayloadType = 127
+)
+
 var feedbackCounters sync.Map
 
 type feedbackFactory struct{}
@@ -244,14 +251,34 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		return nil, hs, fmt.Errorf("feedback observer missing")
 	}
 	fail := func(e error) (*webrtc.PeerConnection, []*health, error) { closeReceiver(pc); return nil, hs, e }
+	hasVideo := false
 	for _, src := range sources {
 		source := obj(src)
 		kind := str(source["kind"])
 		media := webrtc.RTPCodecTypeAudio
 		if kind == "video" {
 			media = webrtc.RTPCodecTypeVideo
+			hasVideo = true
 		}
 		if _, err = pc.AddTransceiverFromKind(media, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+			return fail(err)
+		}
+	}
+	if hasVideo {
+		probator, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+		if err != nil {
+			return fail(err)
+		}
+		if err := probator.SetMid(probationMID); err != nil {
+			return fail(err)
+		}
+		if err := probator.SetCodecPreferences([]webrtc.RTPCodecParameters{{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType: webrtc.MimeTypeVP8, ClockRate: 90000,
+				RTCPFeedback: []webrtc.RTCPFeedback{{Type: "transport-cc"}},
+			},
+			PayloadType: probationPayloadType,
+		}}); err != nil {
 			return fail(err)
 		}
 	}
@@ -274,6 +301,15 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		readers.Add(1)
 		captureLife.Unlock()
 		defer readers.Done()
+		if track.SSRC() == probationSSRC {
+			// Pion records TWCC arrivals inside ReadRTP. Drain this stream
+			// so probes reach feedback without affecting media path counters.
+			for {
+				if _, _, err := track.ReadRTP(); err != nil {
+					return
+				}
+			}
+		}
 		sourceMutex.RLock()
 		h := bySSRC[uint32(track.SSRC())]
 		sourceMutex.RUnlock()
@@ -429,6 +465,9 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 	for i := range sources {
 		mids = append(mids, strconv.Itoa(i))
 	}
+	if hasVideo {
+		mids = append(mids, probationMID)
+	}
 	lines = append(lines, "a=group:BUNDLE "+strings.Join(mids, " "))
 	consumers := []M{}
 	for i, src := range sources {
@@ -483,6 +522,16 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		h := &health{Expected: true, feedback: feedback, twccID: uint8(negotiatedID), TWCCNegotiated: negotiatedID > 0, pc: pc, Kind: kind, Producer: str(source["id"]), Temporal: map[uint8]*layerProgress{}, Resolutions: map[string]*resolutionProgress{}}
 		hs = append(hs, h)
 		bySSRC[uint32(enc["ssrc"].(float64))] = h
+	}
+	if hasVideo {
+		pt := strconv.Itoa(probationPayloadType)
+		lines = append(lines, "m=video 9 UDP/TLS/RTP/SAVPF "+pt, "c=IN IP4 0.0.0.0",
+			"a=mid:"+probationMID, "a=sendonly", "a=rtcp-mux", "a=rtpmap:"+pt+" VP8/90000",
+			"a=rtcp-fb:"+pt+" transport-cc", fmt.Sprintf("a=extmap:%d %s", twccID, transportCCURI),
+			fmt.Sprintf("a=ssrc:%d cname:probator", probationSSRC),
+			fmt.Sprintf("a=ssrc:%d msid:jetbridge probator", probationSSRC), "a=msid:jetbridge probator",
+			"a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]),
+			"a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive")
 	}
 	lines = append(lines, "")
 	if err = pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: strings.Join(lines, "\r\n") + "\r\n"}); err != nil {
@@ -563,7 +612,8 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 				_, _ = s.call("closeConsumer", M{"consumerId": c["id"]})
 			}
 		}()
-		if _, e := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); e != nil {
+		transceiver, e := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+		if e != nil {
 			return nil, fmt.Errorf("dynamic negotiation: %w", e)
 		}
 		offer, e := pc.CreateOffer(nil)
@@ -578,14 +628,14 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		enc := obj(list(rp["encodings"])[0])
 		ssrc := str(enc["ssrc"])
 		pt := str(codec["payloadType"])
-		index := len(mids)
-		mids = append(mids, strconv.Itoa(index))
+		mid := transceiver.Mid()
+		mids = append(mids, mid)
 		for i, line := range lines {
 			if strings.HasPrefix(line, "a=group:BUNDLE ") {
 				lines[i] = "a=group:BUNDLE " + strings.Join(mids, " ")
 			}
 		}
-		lines = append(lines, "m=audio 9 UDP/TLS/RTP/SAVPF "+pt, "c=IN IP4 0.0.0.0", "a=mid:"+strconv.Itoa(index), "a=sendonly", "a=rtcp-mux", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive", "a=rtpmap:"+pt+" opus/48000/2", "a=ssrc:"+ssrc+" cname:jetbridge", "a=ssrc:"+ssrc+" msid:jetbridge "+str(c["id"]), "a=msid:jetbridge "+str(c["id"]))
+		lines = append(lines, "m=audio 9 UDP/TLS/RTP/SAVPF "+pt, "c=IN IP4 0.0.0.0", "a=mid:"+mid, "a=sendonly", "a=rtcp-mux", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive", "a=rtpmap:"+pt+" opus/48000/2", "a=ssrc:"+ssrc+" cname:jetbridge", "a=ssrc:"+ssrc+" msid:jetbridge "+str(c["id"]), "a=msid:jetbridge "+str(c["id"]))
 		for _, v := range list(rp["headerExtensions"]) {
 			ext := obj(v)
 			lines = append(lines, "a=extmap:"+str(ext["id"])+" "+str(ext["uri"]))
