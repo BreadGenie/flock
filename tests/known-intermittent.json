@@ -80,8 +80,8 @@
     "browser": "firefox",
     "file": "health-signaling.spec.ts",
     "case": "periodic health sampling leaves new subscriptions responsive",
-    "symptom": "initial audio native receive stats did not settle within 1,500 ms",
-    "observations": "Cursor retirement: isolated retry passed; branch 10/10, matched-profile main 10/10 (evidence)"
+    "symptom": "Initial audio native receive stats miss the 1,500 ms window, or the new video subscription misses the 1,000 ms first-decode deadline.",
+    "observations": "Cursor retirement: isolated retry passed; branch 10/10, matched-profile main 10/10 (evidence). Room cap gate: the first-decode miss passed its isolated retry. Ten interleaved pairs passed 9/10 on the candidate and 10/10 on main. Median first decode among passing runs was 112 ms on the candidate and 119.5 ms on main."
   },
   {
     "browser": "chromium",
@@ -149,9 +149,9 @@
   {
     "browser": "firefox",
     "file": "seamless-renewal.spec.ts",
-    "case": "permission reduction preserves allowed media",
-    "symptom": "One allowed audio track observed a 312 ms native packet-progress gap",
-    "observations": "Matched before **10/10**, after **9/10**. Renewal investigation"
+    "case": "permission reduction stops denied video immediately and preserves allowed media",
+    "symptom": "Allowed media can exceed its native packet-progress or browser presentation gap budget.",
+    "observations": "Renewal investigation: one allowed audio track had a 312 ms native packet-progress gap. Matched before 10/10, after 9/10. Room cap gate: the candidate sweep's camera egress gap passed its isolated retry. Ten interleaved pairs passed 10/10 on the candidate and 8/10 on main, with two browser presentation gaps on main. Duration-matched no-renewal controls passed 10/10 on each revision."
   },
   {
     "browser": "firefox",

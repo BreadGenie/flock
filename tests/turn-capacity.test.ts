@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 
-test('default TURN capacity covers 250 participants and overlapping send ICE restarts',()=>{
+test('default TURN capacity covers 1,000 participants and overlapping send ICE restarts',()=>{
  const root=mkdtempSync(join(tmpdir(),'jetbridge-turn-capacity-'));
  try{
   const data=join(root,'data');mkdirSync(data);mkdirSync(join(root,'.dev'));
@@ -16,10 +16,13 @@ test('default TURN capacity covers 250 participants and overlapping send ICE res
   execFileSync(process.execPath,[resolve('scripts/configure-turn.mjs')],{cwd:root,env});
   const config=readFileSync(join(root,'.dev/turnserver.conf'),'utf8');
   const value=(name:string)=>Number(config.match(new RegExp('^'+name+'=(\\d+)$','m'))?.[1]);
-  const participants=250, peerConnections=3, turnUrls=3;
+  const participants=1000, peerConnections=3, turnUrls=3;
   const steadyPerCredential=peerConnections*turnUrls;
   const fitsSendRestart=(quota:number)=>steadyPerCredential+turnUrls<=quota;
   assert.equal(fitsSendRestart(8),false,'the old limit cannot cover a split participant and a send restart');
+  assert.equal(value('min-port'),20_000);
+  assert.equal(value('max-port'),32_000);
+  assert.equal(value('user-quota'),12);
   assert.ok(fitsSendRestart(value('user-quota')),'per-credential quota must cover three PeerConnections and one send restart');
   const aggregateQuota=value('total-quota');
   assert.ok(aggregateQuota>=participants*(steadyPerCredential+turnUrls),'aggregate quota must cover every participant and an overlapping send restart');

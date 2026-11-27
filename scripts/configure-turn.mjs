@@ -18,7 +18,7 @@ const external = process.env.PUBLIC_IP ?? '103.48.90.246';
 // Three PeerConnections and one overlapping send ICE restart can each
 // allocate relay ports for all three TURN URLs.
 const userQuota = (3 + 1) * 3;
-const totalQuota = Math.min(250 * userQuota, relayPorts.max - relayPorts.min + 1);
+const totalQuota = Math.min(1000 * userQuota, relayPorts.max - relayPorts.min + 1);
 const lines = [
  `listening-ip=${local}`, `relay-ip=${local}`,
  `listening-port=${process.env.TURN_PORT ?? 3478}`,`tls-listening-port=${process.env.TURN_TLS_PORT ?? 5349}`,

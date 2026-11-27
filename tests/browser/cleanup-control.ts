@@ -49,8 +49,8 @@ export async function cleanupControl(){
   process.env.CONTROL_URL=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;process.env.JETBRIDGE_DATA_DIR=directory;
   process.env.TURN_SECRET_FILE=resolve('.dev/data/turn-secret');process.env.TURN_URLS='turn:127.0.0.1:3478?transport=udp';
   const {start}=await import('../../packages/server/dist/index.js');
-  source=await start({port:7826,rtcPort:30090,testParticipantLimit:64});
-  target=await start({port:7827,rtcPort:30091});
+  source=await start({port:7826,rtcPort:18241,testParticipantLimit:64});
+  target=await start({port:7827,rtcPort:18242});
   const room='cleanup-source-'+randomUUID();
   for(let i=0;i<48;i++){
    const token=JSON.parse((await grant(7826,{room,subject:'peer-'+i})).body);

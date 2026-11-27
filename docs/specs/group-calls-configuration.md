@@ -1,16 +1,17 @@
 # Ordinary group rooms
 
-The gateway admits up to 250 Participant Connections per room by default.
-`JETBRIDGE_ROOM_PARTICIPANT_LIMIT` accepts integers from 2 to 250 and is forwarded
+The gateway admits up to 1,000 Participant Connections per room by default.
+`JETBRIDGE_ROOM_PARTICIPANT_LIMIT` accepts integers from 2 to 1,000 and is forwarded
 by `scripts/dev.sh start`. Invalid values stop startup before resources open.
 The programmatic `testParticipantLimit` override remains available to fixtures.
-An authenticated overflow join receives `room_full` and the configured maximum.
+An authenticated overflow join receives `room_full`. The room-capacity error
+includes the configured maximum.
 Admission overload can still return `room_busy`, which callers retry with jitter.
 
 `JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 reservations and live
 connections per Worker. A room can use multiple Workers, with demand-owned
 pipes carrying media between them. With the default Worker limit, a deployment
-needs capacity on at least two healthy Workers to admit all 250 participants.
+needs capacity on at least five healthy Workers to admit all 1,000 participants.
 
 [ADR 0032](../adr/0032-load-aware-worker-placement.md) extends
 [ADR 0010](../adr/0010-same-host-execution-shards.md). A new room starts on the
@@ -35,6 +36,7 @@ retain independent receiver selections under the default shared-stage threshold.
 Audio selection uses the current room size to apply the ordinary cadence through
 25 participants.
 
-The managed TURN defaults budget 12 allocations per credential and 3,000 total.
-The default UDP relay range is 26000–29008. A smaller configured range can reduce
+The managed TURN defaults budget 12 allocations per credential and 12,000 total.
+The default UDP relay range is 20000–32000, below Linux’s default ephemeral
+range starting at 32768. A smaller configured range can reduce
 the concurrent relay allocation budget.
