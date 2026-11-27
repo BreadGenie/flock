@@ -63,7 +63,7 @@ type Room = { transcription:TranscriptionCapture; captionTitle:string;captions:C
 export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
-  const productionParticipantLimit = 250;
+  const productionParticipantLimit = 1000;
   const participantLimit = options.testParticipantLimit ?? Number(process.env.JETBRIDGE_ROOM_PARTICIPANT_LIMIT ?? productionParticipantLimit);
   const maximumParticipantLimit = options.testParticipantLimit === undefined ? productionParticipantLimit : 1004;
   if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > maximumParticipantLimit)

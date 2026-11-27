@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { writeFileSync, renameSync, rmSync } from 'node:fs';
 
 export function relayPortRange(env = process.env) {
-  const min = Number(env.TURN_MIN_PORT ?? 26000);
-  const max = Number(env.TURN_MAX_PORT ?? 29008);
-  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1024 || max > 65535 || min > max || max - min > 10000)
+  const min = Number(env.TURN_MIN_PORT ?? 20000);
+  const max = Number(env.TURN_MAX_PORT ?? 32000);
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1024 || max > 65535 || min > max || max - min > 12000)
     throw new Error('Invalid TURN relay range');
   return { min, max };
 }

@@ -31,8 +31,8 @@ test('bulk connection cleanup leaves an independent admission inside its three-s
  });
  await new Promise<void>(ready=>proxy.listen(0,'127.0.0.1',ready));
  process.env.CONTROL_URL=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;
- source=await start({port:7826,rtcPort:30090,testParticipantLimit:64});
- bystander=await start({port:7827,rtcPort:30091});
+ source=await start({port:7826,rtcPort:18241,testParticipantLimit:64});
+ bystander=await start({port:7827,rtcPort:18242});
  const room='cleanup-'+randomUUID();
  const grant=async(port:number,room:string,subject:string)=>await(await fetch(`http://127.0.0.1:${port}/v1/grants`,{method:'POST',headers:{authorization:'Bearer '+fixture.alpha.secret},body:JSON.stringify({room,subject})})).json();
  const connect=async(port:number)=>{const socket=new WebSocket(`ws://127.0.0.1:${port}/signal`);sockets.push(socket);await once(socket,'open');return socket;};

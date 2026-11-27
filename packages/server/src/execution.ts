@@ -13,7 +13,7 @@ export function workerPortPlan(base:number,count:number,production=true){
  if(!Number.isSafeInteger(count)||count<1||count>32)throw Error('Worker count must be an integer from 1 to 32');
  const ports=Array.from({length:count},(_,i)=>base+i);
  if(!Number.isSafeInteger(base)||ports.some(p=>p<1024||p>65535 ||
-   (p>=50200&&p<=50478)||(p>=26000&&p<=29008)||(production&&p>=50090&&p<=50199)))
+   (p>=50200&&p<=50478)||(p>=20000&&p<=32000)||(production&&p>=50090&&p<=50199)))
   throw Error('Worker port plan overlaps a reserved range or is invalid');
  return ports;
 }

@@ -4,10 +4,14 @@ import {readFileSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {relayPortRange} from '../scripts/turn-config.mjs';
 // Fixture RTC ports must not overlap the dev stack's live TURN relay range.
-const {min:turnMin,max:turnMax}=relayPortRange();
+const {min:turnMin,max:turnMax}=relayPortRange({});
 const files=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(join(dir,e.name)):/\.(ts|mjs|js)$/.test(e.name)?[join(dir,e.name)]:[]);
 test('test fixture ports stay outside the TURN relay range',()=>{
- const hits=files('tests').filter(f=>!f.endsWith('port-plan.test.ts')).flatMap(f=>[...readFileSync(f,'utf8').matchAll(/\b(\d{5})\b/g)].map(m=>Number(m[1])).filter(p=>p>=turnMin&&p<=turnMax).map(p=>`${f}:${p}`));
+ // Match port literals at fixture bind sites and in URLs, excluding unrelated
+ // five-digit values such as timeouts and audio sample rates.
+ const literalPort=/(?:\b(?:\w*Port|port|\w*_PORT)\s*[:=]\s*['"]?|\.(?:bind|listen)\(\s*|(?:localhost|127\.0\.0\.1):)(\d{5})\b/g;
+ const hits=files('tests').flatMap(f=>[...readFileSync(f,'utf8').matchAll(literalPort)]
+  .map(m=>Number(m[1])).filter(p=>p>=turnMin&&p<=turnMax).map(p=>`${f}:${p}`));
  assert.deepEqual(hits,[]);
 });
 
@@ -18,9 +22,11 @@ test('production Worker ports exclude TURN and the isolated fixture block',async
  assert.throws(()=>workerPortPlan(50200,1),/reserved/);
  assert.throws(()=>workerPortPlan(50478,1),/reserved/);
  assert.deepEqual(workerPortPlan(50479,1),[50479]);
- assert.throws(()=>workerPortPlan(26000,1),/reserved/);
- assert.throws(()=>workerPortPlan(29008,1),/reserved/);
- assert.deepEqual(workerPortPlan(29009,1),[29009]);
+ assert.deepEqual(workerPortPlan(19999,1),[19999]);
+ assert.throws(()=>workerPortPlan(19999,2),/reserved/);
+ assert.throws(()=>workerPortPlan(20000,1),/reserved/);
+ assert.throws(()=>workerPortPlan(32000,1),/reserved/);
+ assert.deepEqual(workerPortPlan(32001,1),[32001]);
  assert.throws(()=>workerPortPlan(50089,2),/reserved/);
  assert.throws(()=>workerPortPlan(65535,2),/invalid/);
 });

@@ -29,7 +29,7 @@ function rpc(ws:WebSocket,id:number,method:string,data:any={}){
 
 test('large rooms coalesce roster fan-out into count summaries with cursor recovery',async()=>{
   const port=7897;
-  const app=await start({port,rtcPort:30617,testParticipantLimit:64});
+  const app=await start({port,rtcPort:18238,testParticipantLimit:64});
   const sockets:WebSocket[]=[];const boxes:Rec[][]=[];
   const secret=fixture.alpha.secret,room='fanout-'+randomUUID();
   const cpuBefore=process.cpuUsage();
@@ -76,7 +76,7 @@ test('large rooms coalesce roster fan-out into count summaries with cursor recov
 
 test('small rooms keep immediate per-member roster deltas',async()=>{
   const port=7898;
-  const app=await start({port,rtcPort:30618,testParticipantLimit:8});
+  const app=await start({port,rtcPort:18239,testParticipantLimit:8});
   const sockets:WebSocket[]=[];const boxes:Rec[][]=[];
   const secret=fixture.alpha.secret,room='small-'+randomUUID();
   try{
@@ -94,7 +94,7 @@ test('small rooms keep immediate per-member roster deltas',async()=>{
 
 test('packed SDK converges roster through large-room summaries',async()=>{
   const port=7899;
-  const app=await start({port,rtcPort:30619,testParticipantLimit:64});
+  const app=await start({port,rtcPort:18240,testParticipantLimit:64});
   const sockets:WebSocket[]=[];const calls:Call[]=[];
   const secret=fixture.alpha.secret,room='sdkfan-'+randomUUID();
   const close=async()=>{for(const c of calls)try{await c.leave();}catch{}for(const s of sockets)try{s.terminate();}catch{}await app.close();};
