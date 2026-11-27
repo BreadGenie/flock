@@ -94,8 +94,8 @@
     "browser": "firefox",
     "file": "guests-lobby.spec.ts",
     "case": "ten six-person admissions deliver decoded video and rotating-speaker audio within budget",
-    "symptom": "audio admission p95 2,491 ms against 2,000 ms in the quiet full gate",
-    "observations": "Isolated retry passed; clean matched repeats: branch 10/10, main 10/10; no budgets changed (evidence). Room cap gate: the candidate retry failed. Ten interleaved pairs passed 4/10 on the candidate and 2/10 on main."
+    "symptom": "audio admission p95 2,491 ms or video admission p95 2,117 ms against 2,000 ms in full sweeps",
+    "observations": "Isolated retry passed; clean matched repeats: branch 10/10, main 10/10; no budgets changed (evidence). Room cap gate: the candidate retry failed. Ten interleaved pairs passed 4/10 on the candidate and 2/10 on main. Load-aware placement gate: the video failure passed an isolated retry. Ten interleaved pairs passed 6/10 on the candidate and 7/10 on main, with median video p95 of 1,499 ms and 1,522.5 ms respectively."
   },
   {
     "browser": "chromium",
