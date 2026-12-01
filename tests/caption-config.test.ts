@@ -10,5 +10,15 @@ test('caption configuration is optional and requires paired URL/key-file configu
 });
 test('caption configuration loads a key only from its file and strips URL paths',()=>{
  const dir=mkdtempSync(join(tmpdir(),'jetbridge-caption-config-'));
- try{const path=join(dir,'key');writeFileSync(path,'stand-in\n',{mode:0o600});assert.deepEqual(captionConfig({STT_URL:'ws://127.0.0.1:1234/v1/realtime',STT_API_KEY_FILE:path}),{url:'ws://127.0.0.1:1234',key:'stand-in'});}finally{rmSync(dir,{recursive:true});}
+ try{const path=join(dir,'key');writeFileSync(path,'stand-in\n',{mode:0o600});assert.deepEqual(captionConfig({STT_URL:'ws://127.0.0.1:1234/v1/realtime',STT_API_KEY_FILE:path}),{url:'ws://127.0.0.1:1234',key:'stand-in',language:'auto'});}finally{rmSync(dir,{recursive:true});}
+});
+
+test('caption configuration accepts an explicit language shared with Meet',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'jetbridge-caption-config-'));
+ try{
+  const path=join(dir,'key');
+  writeFileSync(path,'stand-in',{mode:0o600});
+  const env={STT_URL:'http://127.0.0.1',STT_API_KEY_FILE:path};
+  assert.equal(captionConfig({...env,NEMOTRON_LANGUAGE:'en-US'})?.language,'en-US');
+ }finally{rmSync(dir,{recursive:true});}
 });

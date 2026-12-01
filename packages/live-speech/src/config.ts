@@ -6,5 +6,6 @@ export function captionConfig(env:NodeJS.ProcessEnv=process.env){
  if(!['http:','https:','ws:','wss:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw Error('Invalid STT_URL');
  const key=readFileSync(env.STT_API_KEY_FILE,'utf8').trim();
  if(!key||key.length>4096||/[\r\n]/.test(key))throw Error('Invalid caption key file');
- return {url:url.origin,key};
+ const language=env.NEMOTRON_LANGUAGE?.trim()||'auto';
+ return {url:url.origin,key,language};
 }

@@ -19,7 +19,7 @@ export class LiveSpeechStream {
  private readonly opening:Promise<void>;
 
  constructor(private stream:number,private payloadType:number,private hints:SpeechHints,
-             private server:{url:string;key:string},private send:Send,private leased:()=>boolean){
+             private server:{url:string;key:string;language:string},private send:Send,private leased:()=>boolean){
   this.opening=this.open();
  }
  update(hints:SpeechHints){this.hints=hints;}

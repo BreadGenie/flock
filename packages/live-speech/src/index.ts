@@ -40,7 +40,7 @@ function options(){
  return {control,capacity,server};
 }
 
-async function handle(claim:Claim,control:Control,server:{url:string;key:string},until:number,
+async function handle(claim:Claim,control:Control,server:{url:string;key:string;language:string},until:number,
                       signal:AbortSignal,reserve:()=>boolean,release:()=>void){
  const url=privateUrl(claim.url,'wss:','ws:');
  if(url.pathname!==TRACK_PATH||claim.kind!=='live_speech'||signal.aborted||performance.now()>=until)return;

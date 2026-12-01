@@ -1,6 +1,6 @@
 import {WebSocket} from 'ws';
 import type {CaptionText, CaptionStatus, SpeechHints} from '@jetbridge/processing-protocol';
-export type ProcessorOptions={url:string;key:string;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;pingMs?:number;timeoutMs?:number;maxBufferedBytes?:number};
+export type ProcessorOptions={url:string;key:string;language?:string;hints:()=>SpeechHints;onTranscript:(event:CaptionText)=>void;onStatus:(status:CaptionStatus)=>void;onSamples:(samples:number)=>void;pingMs?:number;timeoutMs?:number;maxBufferedBytes?:number};
 /** One bounded, ephemeral processor attempt. A caller may replace a failed attempt;
  * audio is never replayed across attempts, so failures cannot duplicate metering. */
 export class CaptionProcessor {
@@ -61,7 +61,7 @@ export class CaptionProcessor {
  private updateHints(){
   const hints=this.options.hints(),key=JSON.stringify(hints);
   if(key===this.hintKey)return true;
-  if(!this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{model:'nemotron-3.5-asr-streaming-0.6b',language:'auto',...hints},turn_detection:null}}}}))return false;
+  if(!this.send({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:24000},transcription:{model:'nemotron-3.5-asr-streaming-0.6b',language:this.options.language??'auto',...hints},turn_detection:null}}}}))return false;
   this.hintKey=key;
   return true;
  }
