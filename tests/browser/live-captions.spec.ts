@@ -4,7 +4,7 @@ import {spawn,type ChildProcess} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,symlinkSync,existsSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {tmpdir} from 'node:os';
+import {networkInterfaces,tmpdir} from 'node:os';
 import {start} from '../../packages/server/src/index.js';
 import {openStore} from '../../packages/server/src/store.js';
 import {captionStandIn} from '../fixtures/caption-server.js';
@@ -75,7 +75,7 @@ async function fixture(browser:Browser){
    await stopWorker('SIGTERM');
   }finally{
    await standIn.close();
-   for(const field of ['JETBRIDGE_PROCESSING_POOL','JETBRIDGE_DATA_DIR']){
+   for(const field of ['JETBRIDGE_PROCESSING_POOL','JETBRIDGE_DATA_DIR','RTC_LISTEN_IP','RTC_ANNOUNCED_IP']){
     if(env[field]===undefined)delete process.env[field];else process.env[field]=env[field];
    }
    rmSync(directory,{recursive:true,force:true});
@@ -83,6 +83,15 @@ async function fixture(browser:Browser){
   }
  };
  try{
+  // The standalone fixture can run without TURN. Firefox cannot pair its
+  // host candidates with the loopback-only gateway in that profile.
+  if(browser.browserType().name()==='firefox'&&!env.TURN_SECRET_FILE&&!env.RTC_LISTEN_IP&&!env.RTC_ANNOUNCED_IP){
+   const address=Object.values(networkInterfaces()).flat().find(row=>row?.family==='IPv4'&&!row.internal)?.address;
+   if(address){
+    process.env.RTC_LISTEN_IP=address;
+    process.env.RTC_ANNOUNCED_IP=address;
+   }
+  }
   app=await start({port:0,rtcPort:50888});
   await startWorker();
   const base='http://127.0.0.1:'+(app.server.address() as {port:number}).port;
