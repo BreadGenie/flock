@@ -243,5 +243,19 @@
     "case": "video sender renewal: bounded repair and exact unaffected progression",
     "symptom": "An unaffected receiver's decoded-frame count stays flat during the sample window",
     "observations": "TURN supervision gate: isolated retry passed, candidate 9/10 and main 9/10. Evidence"
+  },
+  {
+    "browser": "firefox",
+    "file": "live-captions.spec.ts",
+    "case": "caption subscribers receive attributed partials and finals and one processing leg per speaker",
+    "symptom": "Non-subscribing receiver's audio packets remain at zero for the 5 s playback assertion.",
+    "observations": "Meet caption language gate: the isolated retry failed. Ten interleaved pairs with a dedicated PulseAudio sink passed 0/10 on the candidate and 0/10 on main at `257f7d2`, each at the same audio packet assertion."
+  },
+  {
+    "browser": "firefox",
+    "file": "live-captions.spec.ts",
+    "case": "capacity and disconnect report status without interrupting media, then processing reconnects",
+    "symptom": "Non-subscribing receiver's audio packets remain at zero for the 5 s playback assertion.",
+    "observations": "Meet caption language gate: the isolated retry failed. Ten interleaved pairs with a dedicated PulseAudio sink passed 0/10 on the candidate and 0/10 on main at `257f7d2`, each at the same audio packet assertion."
   }
 ]
