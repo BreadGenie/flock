@@ -816,8 +816,11 @@ export class Call {
   private signalClosed(socket: WebSocket, event: CloseEvent) {
     if (this.socket !== socket || this.resumingSignal) return;
     this.lastCloseReason = closureCodes[event.reason] ?? "socket_closed";
-    if (event.code === 4003 && event.reason !== "replacement_unavailable") {
-      this.failAuthority(new AuthorizationError(closureCodes[event.reason] ?? "authority_closed", "Participant Connection closed"));
+    const authorityError = event.code === 4003
+      ? new AuthorizationError(closureCodes[event.reason] ?? "authority_closed", "Participant Connection closed")
+      : undefined;
+    if (authorityError && authorityError.code !== "replacement_unavailable") {
+      this.failAuthority(authorityError);
       return;
     }
     if (this.options.recovery && !this.recovering) {
@@ -828,7 +831,7 @@ export class Call {
       } else {
         void this.recover(sources, event.reason === "replacement_unavailable");
       }
-    } else this.dispose();
+    } else this.dispose(authorityError);
   }
   private failAuthority(error: AuthorizationError) {
     this.socket?.close(4003, "authority_closed");
