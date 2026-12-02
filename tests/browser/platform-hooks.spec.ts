@@ -23,7 +23,7 @@ test('processor output is decoded remotely and detach restores the live raw came
   const a=await context.newPage(),b=await context.newPage(),room='processor-'+Date.now();
   let disconnect=()=>{},grants=0;
   await a.route('**/join-token',route=>{grants++;return route.continue();});
-  await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{server.close();socket.close({code:1001,reason:'Owned processor recovery test'});};});
+  await a.routeWebSocket('**/signal',socket=>{const server=socket.connectToServer();disconnect=()=>{server.close({code:4008,reason:'Owned processor recovery test'});socket.close({code:4008,reason:'Owned processor recovery test'});};});
   for(const [page,subject] of [[a,'a'],[b,'b']] as const){await page.goto('http://127.0.0.1:7881?recovery=1');await page.locator('#room').fill(room);await page.locator('#subject').fill(subject);}
   await a.bringToFront();
   await a.evaluate(async()=>{const w=window as any,c=w.jetbridge;w.raw=await c.preview('camera');await c.setProcessor('camera',async(raw:MediaStreamTrack)=>{

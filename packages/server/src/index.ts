@@ -18,6 +18,7 @@ import {udpBuffer} from "./udp.js";
 import { createReadStream, existsSync } from "node:fs";
 import { repoRoot } from "./paths.js";
 import { randomUUID } from "node:crypto";
+import {SignalingContinuity, signalingGraceMs} from "./signaling-continuity.js";
 import { pipeline } from "node:stream/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
@@ -49,6 +50,7 @@ type Peer = {
   demandProtocol:boolean;
   firefox:boolean;
   ws: WebSocket;
+  signaling?: SignalingContinuity;
   grant: Grant;
   transports: Map<string, { transport: Transport; direction: string; receiveKind?: 'audio' | 'video'; allocation?: VideoAllocation }>;
   producers: Map<string, mediasoup.types.Producer>;
@@ -134,7 +136,7 @@ export async function start(
   },onFailure:async shards=>{
     for(const room of [...rooms.values()])for(const shard of shards)if(room.shards.has(shard)){
       room.shards.delete(shard);
-      for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room);peer.ws.close(1012,'worker_replaced');}
+      for(const peer of [...room.peers])if(peer.shard===shard){cleanup(peer,room,false,false,"worker_replaced");peer.ws.close(1012,'worker_replaced');}
     }
   }});
   }catch(error){await processing?.close();await stopWebhooks();await meter.close().catch(e=>console.error("Metering shutdown pending:",String(e)));throw error;}
@@ -144,29 +146,33 @@ export async function start(
     const current=rooms.get(roomKey(String(project),String(id)));
     if(current)for(const target of current.peers)if(['host','cohost'].includes(target.grant.role??''))send(target.ws,{event:'lobbyChanged',data:{}});
   };
-  const send = (ws: WebSocket, message: unknown) => {
+  let closing: Promise<void> | undefined;
+  const resumable = new Map<string, {peer: Peer; room: Room}>();
+  const socketSignaling = new WeakMap<WebSocket, SignalingContinuity>();
+  const connectionLog = (event: string, peer: Peer, reason?: string) =>
+    console.info(JSON.stringify({event, connection: peer.grant.connection, reason}));
+  const send = (ws: WebSocket, message: object) => {
+    const signaling = socketSignaling.get(ws);
+    const encoded = signaling && 'event' in message ? signaling.record(message) : JSON.stringify(message);
+    sendFrame(ws, encoded);
+  };
+  function sendFrame(ws: WebSocket, encoded: string) {
     if (ws.readyState !== WebSocket.OPEN) return;
-    const encoded=JSON.stringify(message);
     // ws includes the in-flight frame in bufferedAmount. Never enqueue beyond 256 KiB.
     // A slow consumer reconnects with fresh authority and starts a new roster snapshot.
     if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
     ws.send(encoded);
   };
-  const dailyEligible=(p:Peer)=>p.ws.readyState===WebSocket.OPEN && p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
+  const dailyEligible=(p:Peer)=>p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
   const dailyBroadcast=(room:Room,event:string,data:unknown)=>{for(const p of room.peers)if(dailyEligible(p))send(p.ws,{event,data});};
   const notifyParticipants = (room:Room, p:Peer, removed=false) => {
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject,...p.grant.role?{role:p.grant.role,name:p.grant.display_name}:{}},removed);
-    const sendEncoded=(encoded:string)=>{
-      for(const other of room.peers){
-        const ws=other.ws;
-        if (ws.readyState !== WebSocket.OPEN) continue;
-        if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();continue;}
-        ws.send(encoded);
-      }
+    const broadcast = (message: object) => {
+      for (const other of room.peers) send(other.ws, message);
     };
     if (room.peers.size<=sharedStageThreshold||rosterCoalesceMs<=0) {
       // Small rooms keep immediate per-member deltas; legacy escape hatch.
-      sendEncoded(JSON.stringify({event:"rosterDelta",data}));
+      broadcast({event:"rosterDelta",data});
       return;
     }
     // Large rooms coalesce: one count summary per window replaces N
@@ -179,7 +185,7 @@ export async function start(
       room.rosterTimer=undefined;
       if (!room.peers.size) {room.rosterPending.length=0;return;}
       const recent=room.rosterPending.splice(0).slice(-32);
-      sendEncoded(JSON.stringify({event:"rosterSummary",data:{cursor:room.roster.cursor,count:room.roster.size,recent}}));
+      broadcast({event:"rosterSummary",data:{cursor:room.roster.cursor,count:room.roster.size,recent}});
     },rosterCoalesceMs);
     room.rosterTimer.unref?.();
   };
@@ -273,8 +279,15 @@ export async function start(
       }
     }
   }
-  function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false) {
+  function cleanup(peer: Peer, room: Room, preserve = false, preserveHands = false, reason = "leave") {
     if (!room.peers.delete(peer)) return;
+    connectionLog("connection_leave", peer, reason);
+    if (peer.signaling) {
+      if (peer.signaling.timer) connectionLog("signaling_recovery_end", peer, reason);
+      clearTimeout(peer.signaling.timer);
+      resumable.delete(peer.signaling.key);
+      socketSignaling.delete(peer.ws);
+    }
     room.captions.remove(peer.grant.connection,false);
     room.captions.reconcile();
     room.transcription.reconcile();
@@ -316,7 +329,8 @@ export async function start(
   }
   const expire = (peer: Peer, room: Room, reason: string) => {
     send(peer.ws, {event: "authorityClosed", data: {reason}});
-    cleanup(peer, room);
+    if (reason === 'grant_expired' || reason === 'lease_expired') connectionLog("authority_expiry", peer, reason);
+    cleanup(peer, room, false, false, reason);
     peer.ws.close(4003, reason);
   };
   async function ownerLease(room:Room,shard:ExecutionShard){
@@ -747,12 +761,49 @@ export async function start(
       queue = queue
         .then(async () => {
           let id: unknown;
+          let method: unknown;
           try {
             const m = JSON.parse(raw.toString());
             id = m.id;
+            method = m.method;
             const b = m.data ?? {};
             let result: unknown = {};
-            if(m.method==='enterLobby'){
+            if (m.method === "resumeSignal") {
+              pool.assertAuthority();
+              if (peer || lobbyGrant || typeof b.key !== 'string') throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+              const previous = resumable.get(b.key);
+              const target = previous?.peer;
+              const signaling = target?.signaling;
+              if (!previous || !target || !signaling || bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed)
+                throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+              const detachedSocket = target.ws;
+              if (detachedSocket.readyState !== WebSocket.CLOSED)
+                throw new AuthError('resume_pending', 'Previous signaling socket is closing');
+              await target.drained();
+              if (target.ws !== detachedSocket) throw new AuthError('resume_pending', 'Previous signaling socket is closing');
+              if (ws.readyState !== WebSocket.OPEN || resumable.get(b.key) !== previous || bootMs() >= target.authority ||
+                  bootMs() >= target.shard.lease || target.shard.worker.closed)
+                throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+              const replay = signaling.replay(b.cursor);
+              if (!replay) {
+                cleanup(target, previous.room, false, true, 'signal_replay_unavailable');
+                throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+              }
+              clearTimeout(authDeadline);
+              clearTimeout(signaling.timer);
+              signaling.timer = undefined;
+              socketSignaling.delete(target.ws);
+              target.ws = ws;
+              target.drained = () => queue;
+              peer = target;
+              room = previous.room;
+              readRoster = rosterReader(room.roster, target.grant.connection);
+              socketSignaling.set(ws, signaling);
+              send(ws, {id, result: {connection: target.grant.connection}});
+              connectionLog("signaling_recovery_end", target, "resumed");
+              for (const frame of replay) sendFrame(ws, frame);
+              return;
+            } else if(m.method==='enterLobby'){
               if(peer)throw new AuthError('invalid_state','Already joined');
               if(lobbyGrant && lobbyGrant.token!==b.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');
               const firstEntry=!lobbyGrant;
@@ -858,7 +909,7 @@ export async function start(
                 // Fresh admitted proof excludes the previous attachment.
                 for (const old of [...room.peers]) if (old.grant.subject === g.subject && old.grant.endpoint === g.endpoint) {
                   send(old.ws,{event:"authorityClosed",data:{reason:"attachment_replaced"}});
-                  cleanup(old,room,true); old.ws.close(4003,"attachment_replaced");
+                  cleanup(old,room,true,false,"attachment_replaced"); old.ws.close(4003,"attachment_replaced");
                   await pool.barrier();
                 }
                 // cleanup may remove the empty router; allocate on the next fresh proof.
@@ -891,10 +942,7 @@ export async function start(
                 readRoster=rosterReader(room.roster,g.connection);
                 clearTimeout(authDeadline);
                 peer.timer = setTimeout(
-                  () => {
-                    cleanup(peer!, room!);
-                    ws.close(4003, "grant_expired");
-                  },
+                  () => expire(peer!, room!, "grant_expired"),
                   Math.max(1, g.exp * 1000 - Date.now()),
                 );
                 result = {
@@ -920,6 +968,13 @@ export async function start(
                   connection: g.connection,
                   protocol: 1,
                 };
+                if (b.signalingContinuity === 1) {
+                  const signaling = peer.signaling = new SignalingContinuity();
+                  resumable.set(signaling.key, {peer, room});
+                  socketSignaling.set(ws, signaling);
+                  Object.assign(result as object, {signalingResumeKey: signaling.key});
+                }
+                connectionLog("connection_join", peer);
                 }finally{
                   laneLeave(admissionKey);
                   if(inflightRoom){inflightRoom.inflight--;if(!peer)teardownEmptyRoom(key,inflightRoom);}
@@ -1046,6 +1101,7 @@ export async function start(
                     meterRenewal:(connection,exp)=>meter.renew(connection,exp),
                     expire:()=>expire(peer!,room!,"grant_expired"),
                   });
+                  connectionLog("authority_renewed", peer);
                   result = {renewed:true,expires_at:g.exp,actions:g.actions,connection:g.connection,
                     ...relay,rtpCapabilities:peer.shard.router.rtpCapabilities,
                     ...(receive332 ? { separateReceiveKinds: true } : {}),
@@ -1353,6 +1409,7 @@ export async function start(
             }
             send(ws, { id, result });
           } catch (e) {
+            if (method === "renew" && peer) connectionLog("authority_renewal_failed", peer, e instanceof AuthError ? e.code : "internal_error");
             send(ws, {
               id,
               error: {
@@ -1364,11 +1421,20 @@ export async function start(
         })
         .catch(() => ws.close(1011)).finally(()=>{queued--;});
     });
-    ws.on("close", () => {
+    ws.on("close", (code) => {
       clearTimeout(authDeadline);clearTimeout(lobbyTimer);
       ownCleanup(queue.finally(() => {
-        if(lobbyGrant){const grant=lobbyGrant;return store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{});}
-        if (peer && room) cleanup(peer, room, false, true);
+        if (lobbyGrant) {
+          const grant = lobbyGrant;
+          ownCleanup(store.call('lobby-leave',grant).then(()=>notifyLobby(grant.project,grant.room)).catch(()=>{}));
+        }
+        const current = peer, currentRoom = room;
+        if (!current || !currentRoom || current.ws !== ws || !currentRoom.peers.has(current)) return;
+        const signaling = current.signaling;
+        if (!closing && signaling && ![4003, 4008].includes(code) && bootMs() < current.authority) {
+          connectionLog("signaling_recovery_start", current, String(code));
+          signaling.timer = setTimeout(() => cleanup(current, currentRoom, false, true, "signal_timeout"), signalingGraceMs);
+        } else cleanup(current, currentRoom, false, true, "signal_closed");
       }));
     });
     ws.on("error", () => {});
@@ -1388,7 +1454,6 @@ export async function start(
   console.log(
     `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
-  let closing:Promise<void>|undefined;
   return {
     server,
     store,
@@ -1406,7 +1471,7 @@ export async function start(
       })));
       wss.close();
       for (const room of rooms.values()){clearInterval(room.audioTimer);clearTimeout(room.rosterTimer);room.publisherDemand.close();room.pipes.close();room.captions.close();
-        for (const p of room.peers) clearTimeout(p.timer);}
+        for (const p of [...room.peers]) cleanup(p, room, false, false, "gateway_shutdown");}
       while(cleanupTasks.size)await Promise.all([...cleanupTasks]);
       await pool.close();
       for(const room of rooms.values())for(const shard of room.shards)await store.call("retire",{project:room.project,session:room.session,generation:shard.generation}).catch(()=>{});

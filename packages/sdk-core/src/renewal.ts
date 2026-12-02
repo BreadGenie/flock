@@ -60,9 +60,16 @@ export async function renewMedia(reply: MediaRenewalReply, adapters: RenewalAdap
         const deadline = Date.now() + 5000;
         while (isCurrent() && !transport.closed) {
           const current = await relayState(transport);
-          if (current && (previous.ufrag && current.ufrag ? previous.ufrag !== current.ufrag : previous.id !== current.id)) break;
-          // Firefox can keep the stats ID and ICE username fragment across allocations.
-          if (previous.port && current?.port && previous.port !== current.port) break;
+          if (current?.relay) {
+            // A stats ID or ICE username can change without moving the TURN
+            // allocation. Compare the relay ports when the browser exposes both.
+            const fresh = previous.port && current.port
+              ? previous.port !== current.port
+              : previous.ufrag && current.ufrag
+                ? previous.ufrag !== current.ufrag
+                : previous.id !== current.id;
+            if (fresh) break;
+          }
           if (Date.now() >= deadline) throw adapters.selectionFailed();
           await new Promise(resolve => setTimeout(resolve, 20));
         }

@@ -149,7 +149,7 @@ export class Call {
       recapture?: boolean;
     };
   } = {}) {}
-  onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required") => void;
+  onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required" | undefined) => void;
   private authorityRoute?: Readonly<{project:string;room:string;session?:string;incarnation?:number}>;
   private validateRecoveryGrant(grant:{project:string;room:string;session?:string;incarnation?:number}) {
     if (!this.authorityRoute || grant.project !== this.authorityRoute.project || grant.room !== this.authorityRoute.room || grant.session !== this.authorityRoute.session || grant.incarnation !== this.authorityRoute.incarnation)
@@ -595,6 +595,10 @@ export class Call {
   private recoveryEpoch = 0;
   private recovering = false;
   private signalingUrl?: string;
+  private resumeKey?: string;
+  private signalCursor = 0;
+  private resumingSignal = false;
+  private authorityExpires = 0;
   private renewalTimer?: ReturnType<typeof setTimeout>;
   private renewing?: Promise<void>;
   private retained = new Map<Source, MediaStreamTrack>();
@@ -692,9 +696,26 @@ export class Call {
     this.rosterSync=undefined;this.rosterCursor=0;this.rosterMembers.clear();this.rosterCount=0;this.lastRosterSyncAt=0;clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;this.lastParticipantsEmitAt=0;
     const socket = new WebSocket(url);
     this.socket = socket;
+    this.bindSignalMessages(socket);
+    socket.onclose = e => this.signalClosed(socket, e);
+    try {
+      await this.waitForSignal(socket, 10_000);
+      if (this.socket !== socket || generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Connection superseded");
+      this.change("connected");
+    } catch (error) {
+      socket.close();
+      if (this.socket === socket) this.dispose();
+      throw error;
+    }
+  }
+  private bindSignalMessages(socket: WebSocket) {
     socket.onmessage = (e) => {
       if (this.socket !== socket) return;
       const m = JSON.parse(e.data);
+      if (typeof m.seq === "number") {
+        if (m.seq <= this.signalCursor) return;
+        this.signalCursor = m.seq;
+      }
       if (m.id !== undefined) {
         const p = this.pending.get(m.id);
         if (!p) return;
@@ -707,6 +728,9 @@ export class Call {
               : new JetbridgeError(m.error.code, m.error.message),
           );
         else p.resolve(m.result);
+      } else if (m.event === "authorityClosed") {
+        const reason = closureCodes[m.data?.reason] ?? "authority_closed";
+        if (reason !== "replacement_unavailable") this.failAuthority(new AuthorizationError(reason, "Participant Connection closed"));
       } else if(m.event==='producerDemand'){
         const d=m.data,old=this.senderDemand.get(d.producerId);
         if(!old||d.revision>old.revision){this.senderDemand.set(d.producerId,{revision:d.revision,layer:d.spatialLayer});this.applySenderDemand(d.producerId);}
@@ -770,58 +794,87 @@ export class Call {
         this.onTrackClosed?.(m.data.id);
       }
     };
-    socket.onclose = (e) => {
-      if (this.socket !== socket) return;
-      this.lastCloseReason=closureCodes[e.reason]??"socket_closed";
-      const sources = [...this.desired].filter(s => s !== "screen");
-      const recover = !!this.options.recovery && !this.recovering &&
-        (e.code !== 4003 || e.reason === "replacement_unavailable");
-      this.dispose(e.code === 4003 ? new AuthorizationError(closureCodes[e.reason] ?? "authority_closed", e.reason) : undefined);
-      if (recover) void this.recover(sources, e.reason === "replacement_unavailable");
-      if (e.code === 4003 && !recover)
-        this.reportError(
-          new AuthorizationError(
-            closureCodes[e.reason] ?? 'authority_closed',
-            'Participant Connection closed: ' + (closureCodes[e.reason] ?? 'authority_closed'),
-          ),
-        );
-    };
+  }
+  private waitForSignal(socket: WebSocket, timeout: number) {
+    return new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer);
+        socket.removeEventListener("open", opened);
+        socket.removeEventListener("error", failed);
+        socket.removeEventListener("close", failed);
+        if (error) reject(error);
+        else resolve();
+      };
+      const opened = () => finish();
+      const failed = () => finish(new JetbridgeError("connection_failed", "Signaling connection failed"));
+      const timer = setTimeout(() => finish(new JetbridgeError("connection_timeout", "Signaling connection timed out")), timeout);
+      socket.addEventListener("open", opened);
+      socket.addEventListener("error", failed);
+      socket.addEventListener("close", failed);
+    });
+  }
+  private signalClosed(socket: WebSocket, event: CloseEvent) {
+    if (this.socket !== socket || this.resumingSignal) return;
+    this.lastCloseReason = closureCodes[event.reason] ?? "socket_closed";
+    if (event.code === 4003 && event.reason !== "replacement_unavailable") {
+      this.failAuthority(new AuthorizationError(closureCodes[event.reason] ?? "authority_closed", "Participant Connection closed"));
+      return;
+    }
+    if (this.options.recovery && !this.recovering) {
+      const sources = [...this.desired].filter(source => source !== "screen");
+      if (this.state === "joined" && this.resumeKey && event.code !== 4003 && event.code !== 4008 &&
+          event.reason !== "worker_replaced") {
+        void this.resumeSignal(sources);
+      } else {
+        void this.recover(sources, event.reason === "replacement_unavailable");
+      }
+    } else this.dispose();
+  }
+  private failAuthority(error: AuthorizationError) {
+    this.socket?.close(4003, "authority_closed");
+    this.dispose(error);
+    this.onRecoveryChange?.("authority_required");
+    this.reportError(error);
+  }
+  private async resumeSignal(sources: Source[]) {
+    const epoch = this.recoveryEpoch, key = this.resumeKey!;
+    this.resumingSignal = true;
+    const wasRenewing = !!this.renewing;
+    clearTimeout(this.renewalTimer);
+    this.rejectPending(new JetbridgeError("connection_closed", "Signaling interrupted"));
+    this.onRecoveryChange?.("recovering");
+    const deadline = Date.now() + 65_000;
     try {
-      await new Promise<void>((resolve, reject) => {
-        socket.onopen = () => resolve();
-        socket.onerror = () =>
-          reject(
-            new JetbridgeError(
-              "connection_failed",
-              "Signaling connection failed",
-            ),
-          );
-        const timer = setTimeout(() => {
-          socket.close();
-          reject(
-            new JetbridgeError(
-              "connection_timeout",
-              "Signaling connection timed out",
-            ),
-          );
-        }, 10000);
-        socket.addEventListener("open", () => clearTimeout(timer), {
-          once: true,
-        });
-        socket.addEventListener("error", () => clearTimeout(timer), {
-          once: true,
-        });
-      });
-      if (this.socket !== socket || generation !== this.generation) throw new JetbridgeError("obsolete_activation", "Connection superseded");
-      this.change("connected");
-    } catch (e) {
-      socket.close();
-      if (this.socket === socket) this.dispose();
-      throw e;
+      for (let attempt = 0; epoch === this.recoveryEpoch && Date.now() < deadline; attempt++) {
+        const remaining = () => Math.max(0, deadline - Date.now());
+        await new Promise(resolve => setTimeout(resolve, Math.min(remaining(), 250 * 2 ** Math.min(attempt, 4))));
+        if (epoch !== this.recoveryEpoch || !remaining()) break;
+        let socket: WebSocket | undefined;
+        try {
+          socket = this.socket = new WebSocket(this.signalingUrl!);
+          this.bindSignalMessages(socket);
+          await this.waitForSignal(socket, Math.min(5_000, remaining()));
+          await this.request("resumeSignal", {key, cursor: this.signalCursor}, Math.min(5_000, remaining()));
+          if (epoch !== this.recoveryEpoch || socket.readyState !== WebSocket.OPEN) continue;
+          this.resumingSignal = false;
+          socket.onclose = event => this.signalClosed(socket!, event);
+          this.onRecoveryChange?.(undefined);
+          this.scheduleRenewal(this.authorityExpires, wasRenewing ? 1 : undefined);
+          return;
+        } catch (error) {
+          socket?.close();
+          if (error instanceof JetbridgeError && error.code === "resume_unavailable") break;
+        }
+      }
+    } finally {
+      if (epoch === this.recoveryEpoch) {
+        this.resumingSignal = false;
+        if (this.socket?.readyState !== WebSocket.OPEN || !this.socket.onclose) void this.recover(sources, false);
+      }
     }
   }
   private request(method: string, data: unknown = {},timeoutMs=10000): Promise<any> {
-    if (this.socket?.readyState !== WebSocket.OPEN){
+    if (this.socket?.readyState !== WebSocket.OPEN || (this.resumingSignal && method !== "resumeSignal")){
       const error=new JetbridgeError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
     const id = ++this.sequence;
@@ -877,7 +930,7 @@ export class Call {
       let joined:any,attempt=0;
       for(;;){
         check();
-        try{joined=await this.request("join",{...options,...(initialDemand?{initialReceiverDemand:initialDemand}:{}),protocol:1,receiverDemandProtocol:1},Math.max(1,deadline-performance.now()));break;}
+        try{joined=await this.request("join",{...options,...(initialDemand?{initialReceiverDemand:initialDemand}:{}),protocol:1,receiverDemandProtocol:1,...(this.options.recovery?{signalingContinuity:1}:{})},Math.max(1,deadline-performance.now()));break;}
         catch(e){
           if(e instanceof JetbridgeError&&e.code==='request_timeout')throw new JetbridgeError('join_budget_exceeded','Room admission exceeded the 3 second join budget');
           if(!(e instanceof JetbridgeError)||e.code!=='room_busy')throw e;
@@ -892,6 +945,7 @@ export class Call {
         throw new AuthorizationError('scope_mismatch','Gateway selected a different session incarnation');
       if(joined.relayUnavailable===true && this.options.iceTransportPolicy==="relay" && joined.actions?.length!==0)
         throw new JetbridgeError("turn_unavailable","TURN authority unavailable");
+      this.resumeKey = typeof joined.signalingResumeKey === "string" ? joined.signalingResumeKey : undefined;
       this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
       this.roomData.reset();if(joined.actions?.includes("read_data"))await this.roomData.sync();
@@ -971,18 +1025,27 @@ export class Call {
       await this.subscriptions;
     }
   }
-  private scheduleRenewal(expires: number) {
+  private scheduleRenewal(expires: number, retryDelay?: number) {
     clearTimeout(this.renewalTimer);
-    if (!this.options.recovery || !expires) return;
+    if (!this.options.recovery || !expires || this.resumingSignal) return;
+    this.authorityExpires = expires;
     const remaining = expires * 1000 - Date.now();
+    const advance = this.resumeKey ? 80_000 : 30_000;
+    const delay = retryDelay ?? remaining - Math.min(advance, remaining / 2) - Math.random()*Math.min(10000, remaining / 4);
     this.renewalTimer = setTimeout(() => {
       void this.renew().catch(error => {
-        if (this.state !== 'closed' && !this.isRelayRefreshFailure(error)) {
+        if (this.state !== "joined" || this.resumingSignal) return;
+        if (error instanceof AuthorizationError && !["replacement_unavailable", "grant_replayed"].includes(error.code)) {
+          this.failAuthority(error);
+        } else if (this.resumeKey && this.authorityExpires * 1000 > Date.now()) {
+          this.rememberReportError(error as Error);
+          this.scheduleRenewal(this.authorityExpires, Math.min(4000, Math.max(250, (retryDelay ?? 125) * 2)));
+        } else if (!this.isRelayRefreshFailure(error)) {
           this.onRecoveryChange?.("authority_required");
           this.reportError(error);
         }
       });
-    }, Math.max(1, remaining - Math.min(30000, remaining / 2) - Math.random()*Math.min(15000,remaining/4)));
+    }, Math.max(1, delay));
   }
   /** Consume fresh authority and refresh ICE in the existing media activation. */
   renew(): Promise<void> {
@@ -1007,13 +1070,13 @@ export class Call {
       } catch (error) {
         if (generation !== this.generation) return;
         if (error instanceof AuthorizationError && error.code === 'scope_mismatch') {
-          this.socket?.close(); this.dispose();
-          this.onRecoveryChange?.('authority_required'); this.reportError(error);
+          this.failAuthority(error);
         }
         if (error instanceof AuthorizationError || attempt === 1) throw error;
       }
     }
     if (generation !== this.generation) return;
+    this.authorityExpires = renewed.expires_at;
     await renewMedia(renewed,{
       isCurrent:()=>generation===this.generation,
       applyActions:actions=>this.applyRenewedActions(actions),
@@ -1035,12 +1098,16 @@ export class Call {
       },
       schedule:expires=>this.scheduleRenewal(expires),
       close:error=>{
+        if (this.resumeKey) return;
         const socket=this.socket;
         socket?.close();
         // Leave a foreground relay nomination failure to socket-close recovery.
         if(!socket || !this.isRelayRefreshFailure(error))this.dispose();
       },
-      reportError:error=>this.reportError(error),
+      reportError:error=>{
+        if (this.resumeKey) this.scheduleRenewal(this.authorityExpires, 250);
+        else this.reportError(error);
+      },
     });
   }
   private applyRenewedActions(actions:string[]) {
@@ -1387,7 +1454,7 @@ export class Call {
   private reportErrors:{at:number;code:string}[]=[];
   private rememberReportError(error:Error){
     const candidate=(error as Error & {code?:string}).code;
-    const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','processor_failed','media_recovery_exhausted','not_connected','request_timeout','invalid_poll','invalid_option','poll_closed','rate_limited'].includes(candidate))?candidate:'other';
+    const code=candidate && (authCodes.has(candidate)||['removed','banned','room_ended','ice_refresh_failed','connection_closed','processor_failed','media_recovery_exhausted','not_connected','request_timeout','invalid_poll','invalid_option','poll_closed','rate_limited'].includes(candidate))?candidate:'other';
     this.reportErrors.push({at:Date.now(),code});this.reportErrors=this.reportErrors.slice(-32);
   }
   private reportError(error:Error){this.rememberReportError(error);this.onError?.(error);}
@@ -1488,6 +1555,8 @@ export class Call {
     const epoch = this.recoveryEpoch, config = this.options.recovery!;
     this.recovering = true;
     this.onRecoveryChange?.("recovering");
+    this.socket?.close(4008, "rebuild");
+    this.dispose();
     let delays = takeover ? [1000,2000,4000,8000,16000,32000] : [250,500,1000,2000];
     try {
       for (let attempt = 0; attempt < delays.length; attempt++) {
@@ -1519,12 +1588,13 @@ export class Call {
   }
   async leave() {
     ++this.recoveryEpoch;
+    this.resumingSignal = false;
     this.authorityRoute=undefined;
     this.desired.clear();
     const joined = this.state === "joined";
     ++this.generation;
     try {
-      if (joined) await this.request("leave");
+      if (joined && this.socket?.readyState === WebSocket.OPEN) await this.request("leave");
     } finally {
       this.socket?.close();
       this.dispose();
@@ -1553,6 +1623,9 @@ export class Call {
     this.subscriptions = Promise.resolve();
     this.pendingSubscriptions.clear();
     this.socket = undefined;
+    this.resumeKey = undefined;
+    this.signalCursor = 0;
+    this.authorityExpires = 0;
     clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
     for (const track of this.retained.values()) track.stop();
     this.retained.clear();
@@ -1562,13 +1635,17 @@ export class Call {
     this.consumers.clear();
     this.transports.dispose();
     this.buffered = [];
-    for (const p of this.pending.values()) {
-      clearTimeout(p.timer);
-      p.reject(reason ?? new JetbridgeError("connection_closed", "Connection closed"));
-    }
-    this.pending.clear();
+    this.rejectPending(reason ?? new JetbridgeError("connection_closed", "Connection closed"));
     this.change("closed");
   }
+  private rejectPending(error: Error) {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+  }
+
 }
 
 export {MeetingSession, attachTrack} from "./session.js";

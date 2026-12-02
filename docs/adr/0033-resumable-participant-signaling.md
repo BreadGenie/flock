@@ -1,0 +1,7 @@
+# Resume signaling on the active Participant Connection
+
+A participant can reattach signaling to the same gateway activation for 75 seconds after socket loss. Negotiate support at join, use a random in-memory capability scoped to the activation, and replay ordered events from a bounded buffer. Reattach only after the old socket has drained. Expiry, moderation, worker fencing, explicit leave and replacement continue to stop media independently of signaling. A reconnect never extends authority. A lost activation or exhausted replay window requires a fresh grant and normal admission.
+
+## Consequences
+
+Keep existing WebRTC transports and roster presence during signaling recovery. Do not replay client requests whose outcome is uncertain. Start grant and TURN refresh earlier and retry renewal on the current activation while authority remains valid. Keep stock TURN allocation cancellation at each credential's immutable expiry. Legacy clients and gateways continue to use the existing reconnect path.
