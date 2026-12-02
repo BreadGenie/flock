@@ -7,10 +7,20 @@ from jetbridge_control.processing import runs, transcription as capture
 from jetbridge_control.tests.test_processing_runs import session
 
 
-def test_video_admission_and_fixed_outputs(session, monkeypatch, tmp_path):
+@pytest.fixture
+def capture_storage(monkeypatch, tmp_path):
+    monkeypatch.setenv('JETBRIDGE_DATA_DIR', str(tmp_path))
+    # The fixtures write small files and can run on a tmpfs. Keep production
+    # reservations and the production free-space floor out of these cases.
+    for kind in ('RECORDING', 'TRANSCRIPTION'):
+        monkeypatch.setenv(f'JETBRIDGE_{kind}_CAPTURE_BYTES', str(1024**2))
+        monkeypatch.setenv(f'JETBRIDGE_{kind}_MIN_FREE_BYTES', '0')
+    return tmp_path
+
+
+def test_video_admission_and_fixed_outputs(session, monkeypatch, capture_storage):
     from jetbridge_control.processing import recording
 
-    monkeypatch.setenv('JETBRIDGE_DATA_DIR', str(tmp_path))
     monkeypatch.setattr(runs, 'milliseconds', lambda: 100_000)
     video = dict(video=True, transcription=False)
     body = {**session, 'outputs': video, 'recording_url': 'ws://127.0.0.1:8300/signal'}
@@ -34,10 +44,9 @@ def test_video_admission_and_fixed_outputs(session, monkeypatch, tmp_path):
     assert capture.dispatch('claim', {'pool': capture.POOL}) is None
 
 
-def test_restart_fences_receiver_and_preserves_independent_delivery(session, monkeypatch, tmp_path):
+def test_restart_fences_receiver_and_preserves_independent_delivery(session, monkeypatch, capture_storage):
     from jetbridge_control.processing import recording
 
-    monkeypatch.setenv('JETBRIDGE_DATA_DIR', str(tmp_path))
     now = 200_000
     monkeypatch.setattr(runs, 'milliseconds', lambda: now)
     worker = dict(pool='recording', worker=uuid4().hex)
@@ -68,7 +77,7 @@ def test_restart_fences_receiver_and_preserves_independent_delivery(session, mon
     assert replacement['live'] and not replacement['collect']
     assert capture.dispatch('touch', body)['video_interrupted']
 
-    directory = tmp_path / 'recordings' / body['run']
+    directory = capture_storage / 'recordings' / body['run']
     directory.mkdir(parents=True)
     source = directory / 'source.webm'
     source.write_bytes(b'committed source')
