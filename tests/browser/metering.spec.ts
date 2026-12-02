@@ -3,6 +3,8 @@ import {readFileSync} from 'node:fs';
 import {createHash,randomUUID} from 'node:crypto';
 import {waitForUsageEvidence} from '../../scripts/pilot-usage-readback.js';
 
+const controlUrl=process.env.CONTROL_URL??'http://127.0.0.1:8020';
+
 for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-person ${path} traffic`,async({browser})=>{
  test.setTimeout(60000);
  const fleet=readFileSync('.dev/data/fleet-secret','utf8').trim();
@@ -14,7 +16,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
  for(let attempt=0;attempt<3;attempt++){
   const room='meter-'+randomUUID();
   const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
-  const requestEvidence=(signal?:AbortSignal)=>fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{
+  const requestEvidence=(signal?:AbortSignal)=>fetch(`${controlUrl}/internal/v1/usage-evidence`,{
    method:'POST',signal,headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},
    body:JSON.stringify({project:'alpha',session}),
   });
@@ -164,7 +166,7 @@ for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches 
   const fleet=readFileSync('.dev/data/fleet-secret','utf8').trim();
   const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
   await expect.poll(async()=>{
-   const r=await fetch('http://127.0.0.1:8020/internal/v1/usage-evidence',{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
+   const r=await fetch(`${controlUrl}/internal/v1/usage-evidence`,{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
    return Number((await r.json()).connected_milliseconds);
   }).toBeGreaterThan(1000);
   for(const page of pages)await page.locator('#leave').click();
