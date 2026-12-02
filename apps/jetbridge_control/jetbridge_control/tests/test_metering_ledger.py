@@ -15,7 +15,8 @@ def database():
 
 def sample():
     p,c=setup()
-    return dict(project=p, connection=c['connection'], execution_generation='owner', source_id='transport', boot_id='boot', leg_type='direct', sequence='1', cumulative='100', window_start=str(datetime.now().replace(microsecond=0)), window_end=str(datetime.now().replace(microsecond=0)))
+    timestamp = str(datetime.now().replace(microsecond=0))
+    return dict(project=p, connection=c['connection'], execution_generation='owner', source_id='transport', boot_id='boot', leg_type='direct', sequence='1', cumulative='100', window_start=timestamp, window_end=timestamp)
 
 def test_duplicate_reorder_reset_and_trusted_attribution():
     b=sample()
@@ -27,7 +28,7 @@ def test_duplicate_reorder_reset_and_trusted_attribution():
     assert ledger.accept({**b,'boot_id':'restart','cumulative':'7'})['quantity']=='7'
     with pytest.raises(ControlError): ledger.accept({**b,'sequence':'5','execution_generation':'forged'})
     with pytest.raises(ControlError): ledger.accept({**b,'cumulative':'101'})
-    assert ledger.revision(dict(project=b['project'],period='2026-11',operation_id='view'))['quantity']=='257'
+    assert ledger.revision(dict(project=b['project'],period=datetime.fromisoformat(b['window_end']).strftime('%Y-%m'),operation_id='view'))['quantity']=='257'
 
 def test_crash_rollback_waiver_seal_and_immutable_revision():
     b=sample()
@@ -36,7 +37,7 @@ def test_crash_rollback_waiver_seal_and_immutable_revision():
     frappe.db.rollback(save_point='crash')
     assert ledger.accept(b)['quantity']=='100'
     assert ledger.accept({**b,'sequence':'2','cumulative':'999','waived':True,'reason':'worker_lost'})['quantity']=='0'
-    view=dict(project=b['project'],period='2026-11',operation_id='revision')
+    view=dict(project=b['project'],period=datetime.fromisoformat(b['window_end']).strftime('%Y-%m'),operation_id='revision')
     before=ledger.revision(view)
     assert before['quantity']=='100'
     assert before['synthetic_amount']=='3.00E-7'
