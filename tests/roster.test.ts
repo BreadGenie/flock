@@ -51,11 +51,16 @@ test('a full default room spans Workers and rejects participant 1,001',async()=>
   return new Promise<any>(r=>{ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.id===1)r(m);});ws.send(JSON.stringify({id:1,method:'join',data:{...g,protocol:1}}));});
  }
  try {
-  const room='storm-'+randomUUID();const results=await Promise.all(Array.from({length:8},(_,i)=>join(room,String(i))));
-  for(let i=8;i<1000;i++){
-   const joined=await join(room,String(i));
-   assert.ok(joined.result,`participant ${i+1}: ${joined.error?.code}`);
-   results.push(joined);
+  const room='storm-'+randomUUID();const results=[];
+  // Reach capacity while the first grants are still valid. Each batch fits
+  // the default room admission lane without queueing behind a larger burst.
+  const batchSize=8;
+  for(let offset=0;offset<1000;offset+=batchSize){
+   const batch=await Promise.all(Array.from({length:batchSize},(_,i)=>join(room,String(offset+i))));
+   for(const [i,joined] of batch.entries()){
+    assert.ok(joined.result,`participant ${offset+i+1}: ${joined.error?.code}`);
+    results.push(joined);
+   }
   }
   assert.equal(results.filter(r=>r.result).length,1000);
   const placements=results.map(r=>r.result.execution.shard);
