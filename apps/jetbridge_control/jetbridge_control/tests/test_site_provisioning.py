@@ -76,6 +76,7 @@ def test_unsafe_output_rolls_back_without_mapping(operator, tmp_path, bad):
         directory.symlink_to(tmp_path, target_is_directory=True)
     elif bad == 'permissions':
         directory.mkdir(mode=0o755)
+        directory.chmod(0o755)
     elif bad == 'occupied':
         directory.mkdir(mode=0o700)
         (directory/'backend.json').symlink_to(tmp_path/'absent')
