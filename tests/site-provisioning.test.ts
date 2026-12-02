@@ -31,7 +31,7 @@ test('operator-generated site credentials isolate public sessions, grants and ga
    credentials.push(credential);
   }
   assert.notEqual(credentials[0].id,credentials[1].id);
-  app=await start({port:0,rtcPort:50140,workerCount:2});
+  app=await start({port:0,rtcPort:50142,workerCount:2});
   const base=`http://127.0.0.1:${(app.server.address() as any).port}`;
   const post=async(i:number,path:string,body:any)=>{
    const r=await fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+credentials[i].secret},body:JSON.stringify(body)});
