@@ -10,7 +10,7 @@ import {nodeControl} from './fixtures/node-control.js';
 const fixture = await nodeControl(import.meta.url);
 
 test('a lost signaling socket preserves transports and replays the roster without reading fresh authority', {timeout: 15_000}, async () => {
-  const app = await start({port: 0, rtcPort: 50098});
+  const app = await start({port: 0, rtcPort: 51979});
   const base = 'http://127.0.0.1:' + (app.server.address() as {port: number}).port;
   const signal = base.replace('http:', 'ws:') + '/signal';
   const room = 'signal-recovery-' + randomUUID();
