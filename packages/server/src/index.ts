@@ -760,6 +760,7 @@ export async function start(
     let queued=0;
     let readRoster:ReturnType<typeof rosterReader>|undefined;
     ws.on("message", (raw) => {
+      if ((peer && (peer.ws !== ws || peer.signaling?.rebinding)) || ws.readyState !== WebSocket.OPEN) return;
       if(++queued>64){ws.close(4008,"slow_consumer");return;}
       queue = queue
         .then(async () => {
@@ -779,33 +780,40 @@ export async function start(
               const signaling = target?.signaling;
               if (!previous || !target || !signaling || bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed)
                 throw new AuthError('resume_unavailable', 'Signaling cannot resume');
-              const detachedSocket = target.ws;
-              if (detachedSocket.readyState !== WebSocket.CLOSED)
-                throw new AuthError('resume_pending', 'Previous signaling socket is closing');
-              await target.drained();
-              if (target.ws !== detachedSocket) throw new AuthError('resume_pending', 'Previous signaling socket is closing');
-              if (ws.readyState !== WebSocket.OPEN || resumable.get(b.key) !== previous || bootMs() >= target.authority ||
-                  bootMs() >= target.shard.lease || target.shard.worker.closed)
-                throw new AuthError('resume_unavailable', 'Signaling cannot resume');
-              const replay = signaling.replay(b.cursor);
-              if (!replay) {
-                cleanup(target, previous.room, false, true, 'signal_replay_unavailable');
-                throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+              if (signaling.rebinding) throw new AuthError('resume_pending', 'Signaling reattachment in progress');
+              const previousSocket = target.ws;
+              signaling.rebinding = true;
+              try {
+                await target.drained();
+                if (ws.readyState !== WebSocket.OPEN || resumable.get(b.key) !== previous ||
+                    bootMs() >= target.authority || bootMs() >= target.shard.lease || target.shard.worker.closed)
+                  throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+                const replay = signaling.replay(b.cursor);
+                if (!replay) {
+                  if (previousSocket.readyState !== WebSocket.OPEN) {
+                    cleanup(target, previous.room, false, true, 'signal_replay_unavailable');
+                  }
+                  throw new AuthError('resume_unavailable', 'Signaling cannot resume');
+                }
+                clearTimeout(authDeadline);
+                if (!signaling.timer) connectionLog("signaling_recovery_start", target, "stale_socket");
+                clearTimeout(signaling.timer);
+                signaling.timer = undefined;
+                socketSignaling.delete(previousSocket);
+                target.ws = ws;
+                target.drained = () => queue;
+                peer = target;
+                room = previous.room;
+                readRoster = rosterReader(room.roster, target.grant.connection);
+                socketSignaling.set(ws, signaling);
+                previousSocket.close(4008, 'signal_replaced');
+                send(ws, {id, result: {connection: target.grant.connection}});
+                connectionLog("signaling_recovery_end", target, "resumed");
+                for (const frame of replay) sendFrame(ws, frame);
+                return;
+              } finally {
+                signaling.rebinding = false;
               }
-              clearTimeout(authDeadline);
-              clearTimeout(signaling.timer);
-              signaling.timer = undefined;
-              socketSignaling.delete(target.ws);
-              target.ws = ws;
-              target.drained = () => queue;
-              peer = target;
-              room = previous.room;
-              readRoster = rosterReader(room.roster, target.grant.connection);
-              socketSignaling.set(ws, signaling);
-              send(ws, {id, result: {connection: target.grant.connection}});
-              connectionLog("signaling_recovery_end", target, "resumed");
-              for (const frame of replay) sendFrame(ws, frame);
-              return;
             } else if(m.method==='enterLobby'){
               if(peer)throw new AuthError('invalid_state','Already joined');
               if(lobbyGrant && lobbyGrant.token!==b.token)throw new AuthError('invalid_state','Lobby identity is fixed for this socket');

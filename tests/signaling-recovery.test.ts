@@ -92,13 +92,15 @@ test('a lost signaling socket preserves transports and replays the roster withou
     }
     assert.ok(members.includes('publisher'));
 
-    const lost = once(guest, 'close');
-    guest.terminate();
-    await lost;
+    const previousSocket = guest;
+    const fenced = once(previousSocket, 'close');
     guest = new WebSocket(signal);
     await once(guest, 'open');
     const resumedGuest = await exchange('resumeSignal', {key: joined.signalingResumeKey, cursor: 0});
     assert.equal(resumedGuest.connection, joined.connection);
+    const [closeCode, closeReason] = await fenced;
+    assert.equal(closeCode, 4008);
+    assert.equal(closeReason.toString(), 'signal_replaced');
     assert.equal((await exchange('mediaInventory', {})).transports[0].id, transport.id);
     await exchange('leave', {});
 

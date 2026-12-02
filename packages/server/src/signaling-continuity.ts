@@ -9,6 +9,7 @@ export class SignalingContinuity {
   private bytes = 0;
   private frames: {seq: number; frame: string; bytes: number}[] = [];
   timer?: ReturnType<typeof setTimeout>;
+  rebinding = false;
 
   record(message: object): string {
     const seq = ++this.cursor;

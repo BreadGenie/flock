@@ -1,6 +1,6 @@
 # Resume signaling on the active Participant Connection
 
-A participant can reattach signaling to the same gateway activation for 75 seconds after socket loss. Negotiate support at join, use a random in-memory capability scoped to the activation, and replay ordered events from a bounded buffer. Reattach only after the old socket has drained. Expiry, moderation, worker fencing, explicit leave and replacement continue to stop media independently of signaling. A reconnect never extends authority. A lost activation or exhausted replay window requires a fresh grant and normal admission.
+A participant can reattach signaling to the same gateway activation for 75 seconds after socket loss. Negotiate support at join, use a random in-memory capability scoped to the activation, and replay ordered events from a bounded buffer. Fence and drain the previous socket before reattaching, including when an intermediary leaves that socket apparently open. Expiry, moderation, worker fencing, explicit leave and replacement continue to stop media independently of signaling. A reconnect never extends authority. A lost activation or exhausted replay window requires a fresh grant and normal admission.
 
 ## Consequences
 
