@@ -93,7 +93,8 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
   let largestClockErrorMs=0;
   for(let i=1;i<chronology.length;i++){
    const previous=chronology[i-1],current=chronology[i];
-   const ticks=((current.timestamp-previous.timestamp+2**31)%2**32)-2**31;
+   // RTP timestamps wrap at 2^32. Take the difference as a signed 32-bit delta.
+   const ticks=(current.timestamp-previous.timestamp)|0;
    const error=Math.abs(ticks/90-(current.at-previous.at));
    largestClockErrorMs=Math.max(largestClockErrorMs,error);
    expect(error,'continuous 90 kHz RTP clock across spatial switches').toBeLessThan(500);
