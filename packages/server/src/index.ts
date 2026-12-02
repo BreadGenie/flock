@@ -153,6 +153,7 @@ export async function start(
     console.info(JSON.stringify({event, connection: peer.grant.connection, reason}));
   const send = (ws: WebSocket, message: object) => {
     const signaling = socketSignaling.get(ws);
+    if (!signaling && ws.readyState !== WebSocket.OPEN) return;
     const encoded = signaling && 'event' in message ? signaling.record(message) : JSON.stringify(message);
     sendFrame(ws, encoded);
   };
@@ -163,12 +164,14 @@ export async function start(
     if (Buffer.byteLength(encoded)+ws.bufferedAmount>262144) {ws.close(4008,"slow_consumer");const t=setTimeout(()=>ws.terminate(),1000);t.unref();return;}
     ws.send(encoded);
   };
-  const dailyEligible=(p:Peer)=>p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
+  const dailyEligible=(p:Peer)=>(p.ws.readyState===WebSocket.OPEN || !!p.signaling) && p.grant.exp>Date.now()/1000 && bootMs()<p.authority && bootMs()<p.shard.lease && !p.shard.worker.closed;
   const dailyBroadcast=(room:Room,event:string,data:unknown)=>{for(const p of room.peers)if(dailyEligible(p))send(p.ws,{event,data});};
   const notifyParticipants = (room:Room, p:Peer, removed=false) => {
     const data=room.roster.change({connection:p.grant.connection,subject:p.grant.subject,...p.grant.role?{role:p.grant.role,name:p.grant.display_name}:{}},removed);
     const broadcast = (message: object) => {
-      for (const other of room.peers) send(other.ws, message);
+      const encoded = JSON.stringify(message);
+      for (const other of room.peers)
+        sendFrame(other.ws, other.signaling?.record(message) ?? encoded);
     };
     if (room.peers.size<=sharedStageThreshold||rosterCoalesceMs<=0) {
       // Small rooms keep immediate per-member deltas; legacy escape hatch.
