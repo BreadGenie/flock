@@ -107,3 +107,42 @@ for(const reply of [{}, {session:'other',incarnation:2}])test(`bound SDK join re
   assert.equal(call.state,'closed');
  }finally{await call.leave();for(const ws of server.clients)ws.terminate();await new Promise<void>(r=>server.close(()=>r()));globalThis.WebSocket=original;}
 });
+
+test('a delayed grant from a previous call cannot block recovery after rejoining', {timeout: 10000}, async () => {
+ const server=new WebSocketServer({port:0});
+ await new Promise<void>(resolve=>server.once('listening',resolve));
+ const url='ws://127.0.0.1:'+(server.address() as {port:number}).port;
+ const grant={token:'test',project:'project',room:'room'};
+ let joins=0;
+ server.on('connection',socket=>socket.on('message',raw=>{
+  const message=JSON.parse(String(raw));
+  if(message.method==='join')joins++;
+  socket.send(JSON.stringify({id:message.id,result:{actions:[],connection:'viewer'}}));
+ }));
+ const oldGrant=Promise.withResolvers<typeof grant>();
+ const firstAttempt=Promise.withResolvers<void>();
+ const recovered=Promise.withResolvers<void>();
+ let attempts=0;
+ const call=new Call({recovery:{freshGrant:async()=>{
+  if(++attempts===1){firstAttempt.resolve();return oldGrant.promise;}
+  return grant;
+ }}});
+ call.onRecoveryChange=phase=>{if(phase==='media_pending')recovered.resolve();};
+ try{
+  await call.connect(url);await call.join(grant);
+  for(const socket of server.clients)socket.close();
+  await firstAttempt.promise;
+  await call.leave();
+  await call.connect(url);await call.join(grant);
+  for(const socket of server.clients)socket.close();
+  await recovered.promise;
+  oldGrant.resolve(grant);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(call.state,'joined');assert.equal(joins,3);assert.equal(attempts,2);
+ }finally{
+  oldGrant.resolve(grant);
+  await call.leave();
+  for(const socket of server.clients)socket.terminate();
+  await new Promise<void>(resolve=>server.close(()=>resolve()));
+ }
+});
