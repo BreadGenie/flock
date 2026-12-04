@@ -2,6 +2,8 @@
 
 Realtime media platform service for FCV2 (Atlas, Central): the Flock SFU plus Tern (TURN) with project-scoped access and the Finch client SDKs. Suite Meet will eventually be built on these primitives.
 
+**Building an app on Flock?** Start with the [developer guide](docs/developers/README.md): [quickstart](docs/developers/quickstart.md), [grant flow and backend API](docs/developers/grant-flow.md), [SDK reference](docs/developers/sdk-reference.md), and [errors and limits](docs/developers/errors-and-limits.md).
+
 ## Tern (TURN) and public development call
 
 Build pinned native dependencies without sudo (logs/builds stay in `.dev/`):
