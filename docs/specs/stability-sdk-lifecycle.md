@@ -17,7 +17,7 @@ Configure automatic recovery once at the application authorization seam:
 ```ts
 const call = new Call({
   recovery: {
-    freshGrant: async reason => backend.issueFreshParticipantGrant(reason),
+    freshGrant: (reason, signal) => backend.issueFreshParticipantGrant(reason, signal),
     recapture: true,
   },
 });
@@ -33,10 +33,19 @@ capture is never automatically reacquired. Without recapture consent, reconnect
 restores subscriptions only. `leave()` cancels recovery and pending media work.
 Terminal authorization closures do not compete with a replacement attachment.
 
-Recovery exposes `recovering`, `media_pending`, `exhausted` and
-`authority_required`; `media_pending` does not assert packet delivery. Ordinary
-signaling retries are 250/500/1000/2000ms; unavailable lease takeover switches to
-1/2/4/8/16/32-second fresh-authority retries. Decision 0007 remains unchanged.
+Fresh-grant recovery enters `recovering` and makes one attempt at a time.
+The first delay is randomized between 125 and 250 ms. After each failure the
+upper bound doubles, up to five seconds. Each delay is drawn from the upper
+half of that interval. A browser `online` event can bring a pending retry forward.
+
+The deadline starts when the SDK needs a fresh grant. It covers waiting,
+grant acquisition, admission and recapture. The default is 60 seconds, or
+70 seconds from the same start for gateway takeover to allow the old lease to
+expire. Set `recovery.reconnectBudgetMs` to override both. Forward the optional
+abort signal to your grant request so Leave and the deadline can cancel the
+fetch. Map a denied or expired login to `AuthorizationError` to stop immediately
+with `authority_required`. A deadline produces `exhausted`. Success produces
+`media_pending` while the browser establishes media delivery.
 
 The same callback supplies proactive renewal. `renew()` is also public and
 single-flight. Renewal starts 30 seconds before expiry, or halfway through the

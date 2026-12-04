@@ -67,7 +67,7 @@ test('session exposes bounded exhausted recovery and leave cancels delayed fresh
  server.on('connection',ws=>ws.on('message',raw=>{const m=JSON.parse(String(raw));if(m.method==='join'){joins++;ws.send(JSON.stringify({id:m.id,result:{actions:[],connection:'viewer'}}));}}));
  const url=`ws://127.0.0.1:${(server.address() as any).port}`;
  let attempts=0;
- const exhausted=new MeetingSession({recovery:{freshGrant:async()=>{attempts++;throw new Error('Backend unavailable');}}});
+ const exhausted=new MeetingSession({recovery:{reconnectBudgetMs:1000,freshGrant:async()=>{attempts++;throw new Error('Backend unavailable');}}});
  let release!:(grant:{token:string;project:string;room:string})=>void,requested!:()=>void;
  const waiting=new Promise<void>(r=>{requested=r;});
  const cancelled=new MeetingSession({recovery:{freshGrant:()=>{requested();return new Promise(r=>{release=r;});}}});
@@ -75,7 +75,7 @@ test('session exposes bounded exhausted recovery and leave cancels delayed fresh
   await exhausted.join(url,{token:'first',project:'p',room:'r'});
   const terminal=new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Recovery exceeded existing budget')),5000);exhausted.subscribe(()=>{if(exhausted.getSnapshot().recovery==='exhausted'){clearTimeout(timer);resolve();}});});
   for(const ws of server.clients)ws.close();await terminal;
-  assert.equal(attempts,4);assert.equal(exhausted.getSnapshot().state,'closed');
+  assert.ok(attempts>=2 && attempts<=3);assert.equal(exhausted.getSnapshot().state,'closed');
   await cancelled.join(url,{token:'second',project:'p',room:'r'});
   for(const ws of server.clients)ws.close();await waiting;
   await cancelled.leave();release({token:'late',project:'p',room:'r'});
@@ -144,5 +144,43 @@ test('a delayed grant from a previous call cannot block recovery after rejoining
   await call.leave();
   for(const socket of server.clients)socket.terminate();
   await new Promise<void>(resolve=>server.close(()=>resolve()));
+ }
+});
+
+for (const stop of ['deadline', 'leave'] as const) test(`a stalled fresh grant is aborted on ${stop}`, {timeout:4000}, async () => {
+ const server = new WebSocketServer({port:0});
+ await new Promise<void>(resolve => server.once('listening', resolve));
+ const grant = {token:'initial', project:'p', room:'r'};
+ const pending = Promise.withResolvers<typeof grant>();
+ const started = Promise.withResolvers<AbortSignal>();
+ const exhausted = Promise.withResolvers<void>();
+ let joins = 0;
+ server.on('connection', socket => socket.on('message', raw => {
+  const m = JSON.parse(String(raw));
+  if (m.method === 'join') joins++;
+  socket.send(JSON.stringify({id:m.id, result:{actions:[], connection:'viewer'}}));
+ }));
+ const call = new Call({recovery:{reconnectBudgetMs:700, freshGrant:async (_reason, signal) => {
+  started.resolve(signal!);
+  return pending.promise;
+ }}});
+ call.onRecoveryChange = state => { if (state === 'exhausted') exhausted.resolve(); };
+ try {
+  await call.connect('ws://127.0.0.1:' + (server.address() as {port:number}).port);
+  await call.join(grant);
+  for (const socket of server.clients) socket.close();
+  const signal = await started.promise;
+  if (stop === 'deadline') await exhausted.promise;
+  else await call.leave();
+  assert.ok(signal.aborted);
+  pending.resolve(grant);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(call.state, 'closed');
+  assert.equal(joins, 1);
+ } finally {
+  pending.resolve(grant);
+  await call.leave();
+  for (const socket of server.clients) socket.terminate();
+  await new Promise<void>(resolve => server.close(() => resolve()));
  }
 });

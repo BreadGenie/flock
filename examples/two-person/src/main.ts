@@ -1,13 +1,15 @@
-import { Call } from "@finch/core";
+import { AuthorizationError, Call } from "@finch/core";
 const params = new URLSearchParams(location.search);
 const call = new Call({
   recovery: params.has("recovery") ? {
     recapture: true,
-    freshGrant: async () => {
-      const response = await fetch("/join-token", {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
+    freshGrant: async (_reason, signal) => {
+      const response = await fetch("/join-token", {signal, method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
         room: (document.getElementById("room") as HTMLInputElement).value,
         subject: (document.getElementById("subject") as HTMLInputElement).value,
       })});
+      if (response.status === 401 || response.status === 403)
+        throw new AuthorizationError("action_denied", "Meeting access denied");
       if (!response.ok) throw new Error("Fresh authority unavailable");
       return response.json();
     },
