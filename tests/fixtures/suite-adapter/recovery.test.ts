@@ -7,7 +7,7 @@ import {writeFileSync,readFileSync,mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {test} from 'node:test'
-import {checkDecodedAudio, checkMovingVideo, writeTone} from './decoded-media.js'
+import {expectRemoteAudio, checkDecodedAudio, checkMovingVideo, writeTone} from './decoded-media.js'
 const relay=process.env.SUITE_TEST_ICE==='relay';
 const turnTransport=process.env.SUITE_TEST_TURN??'udp';
 if(relay&&!['udp','tcp'].includes(turnTransport))throw Error('Expected SUITE_TEST_TURN to be udp or tcp');
@@ -88,14 +88,8 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
    pages.push(page);
    console.log('NORMAL_USER_MIC_ENABLED');
   }
-  for(const page of pages){
-   await page.locator('audio').first().waitFor({state:'attached',timeout:10000});
-   if(!await page.locator('audio').first().evaluate((el:any)=>el.srcObject?.getAudioTracks().some((t:any)=>t.readyState==='live')))throw Error('Remote live audio track missing');
-  }
+  for (const page of pages) await expectRemoteAudio(page, 1, 10000);
   const host=pages[0], peer=pages[1];
-  const remoteAudioCount=()=>peer.locator('audio').evaluateAll(
-   (elements:HTMLAudioElement[])=>elements.filter(element=>!element.muted).length
-  );
   for(const page of pages)await page.getByRole('button',{name:'Enable camera',exact:true}).click();
   const initial=(await (await admissionRequests[0].response())!.json()).data.route;
   const interrupt=async()=>{
@@ -179,11 +173,11 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
   console.log('RECOVERY_RESTORED_BIDIRECTIONAL_MEDIA',JSON.stringify({failedFresh}));
   // An explicit mute removes capture intent; recovery must only restore camera.
   await host.getByRole('button',{name:'Mute microphone',exact:true}).click();
-  await expect.poll(remoteAudioCount).toBe(0);
+  await expectRemoteAudio(peer, 0);
   await interrupt();
   await expect(host.getByRole('button',{name:'Enable microphone',exact:true})).toBeEnabled();
   expect((await capture(host)).live.sort()).toEqual(['video']);
-  await expect.poll(remoteAudioCount).toBe(0);
+  await expectRemoteAudio(peer, 0);
   console.log('MUTED_RECOVERY_VIDEO',JSON.stringify(await settledVideo(peer)));
   console.log('MUTED_RECOVERY_RECEIVED_AUDIO',JSON.stringify(await checkDecodedAudio(host)));
   await checkPaths();
@@ -206,7 +200,7 @@ test('Suite recovery restores media, preserves mute and fences Leave',async(t)=>
   await new Promise(r=>setTimeout(r,5000));
   expect(await capture(host)).toEqual(left);expect(sockets[0].connections).toBe(connections);
   await expect(host.getByRole('button',{name:'Join',exact:true})).toBeVisible();
-  await expect.poll(remoteAudioCount).toBe(0);
+  await expectRemoteAudio(peer, 0);
   await expect.poll(()=>peer.locator('video').evaluateAll((els:HTMLVideoElement[])=>els.filter(el=>!el.muted).length)).toBe(0);
   console.log('LEAVE_FENCED_LATE_GRANT_AND_RECAPTURE');
   await peer.getByRole('button',{name:'Leave',exact:true}).click();

@@ -13,9 +13,17 @@ export function writeTone(path: string) {
  writeFileSync(path,wav,{mode:0o600});
 }
 
+// Suite renders the local speaking meter as a muted audio element.
+export async function expectRemoteAudio(page: Page, count: 0 | 1, timeout = 5000) {
+ await expect.poll(() => page.locator('audio').evaluateAll((elements: HTMLAudioElement[]) =>
+  elements.filter(element => !element.muted).map(element =>
+   (element.srcObject as MediaStream | null)?.getAudioTracks().some(track => track.readyState === 'live') ?? false
+  )
+ ), {timeout}).toEqual(count ? [true] : []);
+}
+
 export async function checkDecodedAudio(page: Page) {
- // The muted local speaking meter is a separate borrowed track.
- await expect.poll(()=>page.locator('audio').evaluateAll(elements=>elements.filter(e=>!(e as HTMLAudioElement).muted).length)).toBe(1);
+ await expectRemoteAudio(page, 1);
  const result=await page.locator('audio').evaluateAll(async elements=>{
   const element=elements.find(e=>!(e as HTMLAudioElement).muted) as HTMLAudioElement;
   if(!element)throw Error('Remote audio absent');
