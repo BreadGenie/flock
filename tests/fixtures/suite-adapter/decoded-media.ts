@@ -54,6 +54,7 @@ export async function checkDecodedAudio(page: Page) {
 }
 
 export async function checkMovingVideo(page: Page) {
+ await page.bringToFront();
  await expect.poll(()=>page.locator('video').evaluateAll((els:HTMLVideoElement[])=>els.filter(el=>!el.muted&&el.videoWidth>0&&!el.paused).length),{timeout:15000}).toBe(1);
  const result=await page.evaluate(async()=>{
   const element=[...document.querySelectorAll('video')].find(el=>!el.muted)!;
@@ -82,7 +83,7 @@ export async function checkMovingVideo(page: Page) {
    sourceChanged:initialTrack!==(element.srcObject as MediaStream)?.getVideoTracks()[0],
    uniqueFrames:new Set(hashes).size,minRange:Math.min(...ranges)};
  });
- expect(result.frames).toBeGreaterThan(10);
+ expect(result.frames,JSON.stringify(result)).toBeGreaterThan(10);
  expect(result.uniqueFrames).toBeGreaterThanOrEqual(4);
  expect(result.minRange).toBeGreaterThan(30);
  return result;

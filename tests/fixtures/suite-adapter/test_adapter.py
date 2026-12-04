@@ -13,10 +13,10 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-OVERLAY = pathlib.Path(os.environ.get('SUITE_ADAPTER_FIXTURE', ROOT / '.dev/suite-adapter/verified'))
+OVERLAY = pathlib.Path(os.environ.get('SUITE_ADAPTER_FIXTURE', ROOT / '.dev/suite-adapter/full-source'))
 class Denied(Exception): pass
 class Room:
-    name='pilot'; owner='alice'; meeting_type='restricted'; allow_guest=0; e2ee_enabled=0
+    name='pilot'; title='Pilot'; owner='alice'; meeting_type='restricted'; allow_guest=0; e2ee_enabled=0
     members=['alice','bob']; banned=[]; active_capture=False
     def get(self,k): return getattr(self,k,None)
     def get_members(self): return self.members
@@ -93,7 +93,9 @@ class AdapterTest(unittest.TestCase):
         first=self.request();second=self.request('bob','b1');fresh=self.request('alice','a1','v1')
         self.assertEqual(first['route'],second['route']);self.assertNotEqual(first['grant']['token'],fresh['grant']['token'])
         grants=[b for p,b in self.calls if p=='/v1/grants']
-        self.assertEqual(grants[0]['actions'],['publish_audio','publish_video','publish_screen','subscribe'])
+        member_actions=['publish_audio','publish_video','publish_screen','subscribe','read_data','send_data','use_captions']
+        self.assertEqual(grants[0]['actions'], member_actions+['moderate_hands','manage_data'])
+        self.assertEqual(grants[1]['actions'], member_actions)
         self.assertNotIn('@',grants[0]['subject']);self.assertEqual(grants[0]['session'],'s1')
     def test_concurrent_first_joins_share_ensure_operation_and_route(self):
         with ThreadPoolExecutor(2) as pool: results=list(pool.map(lambda pair:self.request(*pair),[('alice','a'),('bob','b')]))
@@ -110,14 +112,18 @@ class AdapterTest(unittest.TestCase):
             with self.assertRaises(Denied):self.request(user)
         self.assertFalse(self.calls)
     def test_ban_and_removed_member_recheck_on_every_callback(self):
-        self.request();self.room.banned=['alice']
+        self.request();self.request('bob','b1');self.room.banned=['alice']
         with self.assertRaises(Denied):self.request(version='v1')
-        self.room.banned=[];self.room.members=['bob']
-        with self.assertRaises(Denied):self.request(version='v1')
-    def test_unapproved_restricted_user_denied(self):
+        self.room.banned=[];self.room.members=['alice']
+        self.request('bob','b1','v1')
+        grant=[body for path,body in self.calls if path=='/v1/grants'][-1]
+        self.assertFalse(grant['approved'])
+    def test_unapproved_restricted_user_receives_waiting_grant(self):
         self.room.members=['alice']
-        with self.assertRaises(Denied):self.request('bob')
-        self.assertFalse(self.calls)
+        self.request('bob')
+        grant=[body for path,body in self.calls if path=='/v1/grants'][-1]
+        self.assertFalse(grant['approved'])
+        self.assertEqual(grant['role'],'member')
     def test_independent_tab_and_third_device_denied(self):
         self.request();self.request('bob','b')
         self.request('alice','a2')
@@ -127,7 +133,7 @@ class AdapterTest(unittest.TestCase):
         self.request()
         with self.assertRaisesRegex(Denied,'scope_mismatch'):self.request(version='forged')
     def test_policy_denials(self):
-        for key,value in [('e2ee_enabled',1),('allow_guest',1),('meeting_type','open'),('active_capture',True)]:
+        for key,value in [('e2ee_enabled',1),('meeting_type','unknown'),('active_capture',True)]:
             old=getattr(self.room,key);setattr(self.room,key,value)
             with self.assertRaisesRegex(Denied,'unsupported_policy'):self.request()
             setattr(self.room,key,old)
@@ -238,7 +244,10 @@ class AdapterTest(unittest.TestCase):
         self.request();self.request('bob','b1');self.local.user='alice';self.moderation_delivered=True
         self.assertEqual(self.a.moderate('pilot','bob','remove_participant')['status'],'enforced')
         self.assertNotIn('bob',self.room.members);self.assertNotIn('bob',self.room.banned)
-        with self.assertRaises(Denied):self.request('bob','new')
+        with self.assertRaises(Denied):self.request('bob','b1','v1')
+        self.request('bob','new')
+        grant=[body for path,body in self.calls if path=='/v1/grants'][-1]
+        self.assertFalse(grant['approved'])
     def test_nonhost_cannot_remove_or_approve(self):
         self.local.user='bob'
         with self.assertRaises(Denied):self.a.moderate('pilot','alice','remove_participant')

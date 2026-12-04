@@ -4,10 +4,9 @@ import type {Page} from '@playwright/test';
 
 /** An owned UDP hop for one browser's real ICE candidates. Other peers retain
  * their direct paths. Packet counters prove the fault affected media traffic. */
-export async function groupNetwork(page:Page){
- const address=Object.values(networkInterfaces()).flat().find(row=>row?.family==='IPv4'&&!row.internal)?.address??'127.0.0.1';
- const bridges:{close:()=>void}[]=[];
- const state={drop:false,droppedUp:0,droppedDown:0,forwardedUp:0,forwardedDown:0};
+export async function groupNetwork(page:Page,address=Object.values(networkInterfaces()).flat().find(row=>row?.family==='IPv4'&&!row.internal)?.address??'127.0.0.1'){
+ const bridges:{close:()=>void; clientPort:()=>number|undefined}[]=[];
+ const state={drop:false,dropEvery:0,delayMs:0,droppedUp:0,droppedDown:0,forwardedUp:0,forwardedDown:0};
  await page.routeWebSocket('**/signal',socket=>{
   const server=socket.connectToServer();let closed=false;
   socket.onClose(()=>{closed=true;server.close();});
@@ -19,16 +18,30 @@ export async function groupNetwork(page:Page){
      const front=createSocket('udp4'),back=createSocket('udp4');
      await new Promise<void>(r=>front.bind(0,address,r));await new Promise<void>(r=>back.bind(0,'127.0.0.1',r));
      let client:{port:number;address:string}|undefined;
-     front.on('message',(packet,remote)=>{client=remote;if(state.drop){state.droppedUp++;return;}state.forwardedUp++;back.send(packet,candidate.port,'127.0.0.1');});
-     back.on('message',packet=>{if(state.drop){state.droppedDown++;return;}if(client){state.forwardedDown++;front.send(packet,client.port,client.address);}});
-     bridges.push({close(){front.close();back.close();}});
+     let active=true,up=0,down=0;
+     const forward=(send:()=>void)=>{
+      if(state.delayMs)setTimeout(()=>{if(active)send();},state.delayMs);
+      else send();
+     };
+     front.on('message',(packet,remote)=>{
+      client=remote;up++;
+      if(state.drop||(state.dropEvery>0&&up%state.dropEvery===0)){state.droppedUp++;return;}
+      forward(()=>{state.forwardedUp++;back.send(packet,candidate.port,'127.0.0.1');});
+     });
+     back.on('message',packet=>{
+      const target=client;if(!target)return;
+      down++;
+      if(state.drop||(state.dropEvery>0&&down%state.dropEvery===0)){state.droppedDown++;return;}
+      forward(()=>{state.forwardedDown++;front.send(packet,target.port,target.address);});
+     });
+     bridges.push({clientPort:()=>client?.port,close(){active=false;front.close();back.close();}});
      message.result.iceCandidates=[{...candidate,address,ip:address,port:(front.address() as {port:number}).port}];
     }
    }
    if(!closed)socket.send(JSON.stringify(message));
   });
  });
- return {state,close(){for(const bridge of bridges)bridge.close();}};
+ return {state,clientPorts:()=>bridges.map(bridge=>bridge.clientPort()).filter((port):port is number=>port!==undefined),close(){for(const bridge of bridges)bridge.close();}};
 }
 
 /** Timing one speaker must read that receiver once per poll. Reading every
