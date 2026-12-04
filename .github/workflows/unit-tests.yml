@@ -3,6 +3,10 @@ name: Pull request CI
 on:
   pull_request:
 
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -36,13 +40,20 @@ jobs:
       - run: yarn test:unit
 
   service-tests:
-    name: ${{ matrix.suite }} tests
+    name: ${{ matrix.suite }} tests${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        suite: [Node integration, Python, Browser]
+        suite: [Node integration, Python]
+        include:
+          - suite: Browser
+            shard: 1/3
+          - suite: Browser
+            shard: 2/3
+          - suite: Browser
+            shard: 3/3
     env:
       FLOCK_SERVICE: "1"
     steps:
@@ -81,14 +92,23 @@ jobs:
           echo "6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf  $opus/opus.deb" | sha256sum --check
           dpkg-deb -x "$opus/opus.deb" "$opus"
           LD_LIBRARY_PATH="$opus/usr/lib/x86_64-linux-gnu" python3 tests/scripts/capture-decoder.test.py
-      - name: Install media stack and build packed SDK examples
+      - name: Cache native TURN installation
         if: matrix.suite != 'Python'
+        id: turn-cache
+        uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: .dev/turn
+          key: turn-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-coturn.sh', 'scripts/turn-sources.json') }}
+      - name: Build native TURN installation
+        if: matrix.suite != 'Python' && steps.turn-cache.outputs.cache-hit != 'true'
         env:
           TURN_BUILD_PARENT: ${{ runner.temp }}
+        run: ./scripts/build-coturn.sh
+      - name: Install media stack and build packed SDK examples
+        if: matrix.suite != 'Python'
         run: |
           ./scripts/install.sh
           node scripts/framework-examples.mjs
-          ./scripts/build-coturn.sh
           python3 scripts/install-caption-decoder.py
           ./scripts/dev.sh start
       - name: Run full Node suite and control readiness test
@@ -105,7 +125,7 @@ jobs:
         if: matrix.suite == 'Browser'
         run: |
           yarn playwright install chromium
-          yarn test:browser
+          yarn test:browser --shard="${{ matrix.shard }}"
 
   go-tests:
     name: Go tests
