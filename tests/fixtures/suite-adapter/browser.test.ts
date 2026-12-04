@@ -5,7 +5,7 @@ import {writeFileSync,readFileSync,mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {test} from 'node:test'
-import {checkDecodedAudio, checkMovingVideo, writeTone} from './decoded-media.js'
+import {expectRemoteAudio, checkDecodedAudio, checkMovingVideo, writeTone} from './decoded-media.js'
 const fixture=await nodeControl(import.meta.url)
 test('two isolated normal users join internal page and decode bidirectional media and enforce a live ban',async(t)=>{
  const root=process.cwd(),base=resolve('.dev/suite-adapter'),bench=base+'/test-bench';
@@ -39,10 +39,7 @@ test('two isolated normal users join internal page and decode bidirectional medi
    pages.push(page);
    console.log('NORMAL_USER_MIC_ENABLED');
   }
-  for(const page of pages){
-   await page.locator('audio').first().waitFor({state:'attached',timeout:10000});
-   if(!await page.locator('audio').first().evaluate((el:any)=>el.srcObject?.getAudioTracks().some((t:any)=>t.readyState==='live')))throw Error('Remote live audio track missing');
-  }
+  for (const page of pages) await expectRemoteAudio(page, 1, 10000);
   // Measure the actual receiving media elements, after normal UI capture actions.
   for(const page of pages) await page.getByRole('button',{name:'Enable camera',exact:true}).click();
   for(let i=0;i<pages.length;i++) {
@@ -63,10 +60,7 @@ test('two isolated normal users join internal page and decode bidirectional medi
   }
   // Publish both microphones again so removal is observed against active media.
   for(const page of pages) await page.getByRole('button',{name:'Enable microphone',exact:true}).click();
-  for(const page of pages) {
-   await expect(page.locator('audio')).toHaveCount(1);
-   await expect.poll(()=>page.locator('audio').evaluateAll((els:any[])=>els.some(el=>el.srcObject?.getAudioTracks().some((track:any)=>track.readyState==='live')))).toBe(true);
-  }
+  for (const page of pages) await expectRemoteAudio(page, 1);
   const host=pages[0], target=pages[1];
   const headers=await admissionRequests[0].allHeaders();
   const csrf=headers['x-frappe-csrf-token'];
@@ -91,7 +85,7 @@ test('two isolated normal users join internal page and decode bidirectional medi
    return 'reconciled';
   },{timeout:20000}).toBe('reconciled');
   console.log('ORDINARY_GRANT_RECONCILED_DELIVERY');
-  await expect(host.locator('audio')).toHaveCount(0,{timeout:20000});
+  await expectRemoteAudio(host, 0, 20000);
   await expect(target.getByRole('button',{name:'Enable microphone',exact:true})).toBeDisabled({timeout:20000});
   await expect(target.locator('audio')).toHaveCount(0);
   // Banned user cannot acquire a new activation through the real authenticated API.

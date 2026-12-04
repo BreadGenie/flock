@@ -5,7 +5,7 @@ import {writeFileSync,readFileSync,mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {spawn,execFileSync} from 'node:child_process'
 import {test} from 'node:test'
-import {checkDecodedAudio, checkMovingVideo, writeTone} from './decoded-media.js'
+import {expectRemoteAudio, checkDecodedAudio, checkMovingVideo, writeTone} from './decoded-media.js'
 const fixture=await nodeControl(import.meta.url)
 test('everyday Suite calls rejoin, remove/readmit, expire login and start the next call',async(t)=>{
  const root=process.cwd(),base=resolve('.dev/suite-adapter'),bench=base+'/test-bench';
@@ -30,7 +30,13 @@ test('everyday Suite calls rejoin, remove/readmit, expire login and start the ne
   const admissionRequests:any[]=[];
   for(const user of state.users){
    const ctx=await browser.newContext({extraHTTPHeaders:{'X-Frappe-Site-Name':'suite-adapter-review.localhost'},permissions:['microphone','camera']});
-   const position=pages.length;await ctx.routeWebSocket('**/signal',ws=>{const server=ws.connectToServer();sockets[position]=()=>{server.close();ws.close({code:1001,reason:'Owned recovery test'});};});
+   const position=pages.length;await ctx.routeWebSocket('**/signal',ws=>{
+    const server=ws.connectToServer();
+    sockets[position]=()=>{
+     const close={code:4008,reason:'Fresh grant required'};
+     server.close(close);ws.close(close);
+    };
+   });
    const login=await ctx.request.post(url+'/api/method/login',{form:{usr:user,pwd:state.password}});if(!login.ok())throw Error('Isolated login failed: '+login.status());
    const page=await ctx.newPage();page.on('request',r=>{if(r.url().endsWith('/suite.meet.api.internal_sdk.join'))admissionRequests.push(r);});page.on('pageerror', e=>console.log('PAGE_ERROR',e.name,e.message));page.on('response',async r=>{if(r.url().includes('suite.meet.api.internal_sdk.')){const d=await r.json().catch(()=>({}));console.log('ADAPTER_STATUS',r.status(),d.exc_type,typeof d.message==='string'&&/^[a-z_]+$/.test(d.message)?d.message:'');}});await page.goto(url+'/meet/internal-sdk/'+state.room);
    await page.getByRole('button',{name:'Join',exact:true}).click({timeout:20000});
@@ -40,10 +46,7 @@ test('everyday Suite calls rejoin, remove/readmit, expire login and start the ne
    pages.push(page);
    console.log('NORMAL_USER_MIC_ENABLED');
   }
-  for(const page of pages){
-   await page.locator('audio').first().waitFor({state:'attached',timeout:10000});
-   if(!await page.locator('audio').first().evaluate((el:any)=>el.srcObject?.getAudioTracks().some((t:any)=>t.readyState==='live')))throw Error('Remote live audio track missing');
-  }
+  for (const page of pages) await expectRemoteAudio(page, 1, 10000);
   const host=pages[0],member=pages[1];
   await expect(host.getByRole('button',{name:'Remove participant',exact:true})).toBeVisible();
   await expect(member.getByRole('region',{name:'Call management'})).toHaveCount(0);
@@ -66,11 +69,14 @@ test('everyday Suite calls rejoin, remove/readmit, expire login and start the ne
   await host.getByRole('button',{name:'Remove participant',exact:true}).click();
   await expect(host.getByRole('button',{name:'Allow to join',exact:true})).toBeEnabled({timeout:15000});
   await expect(member.getByRole('button',{name:'Enable microphone',exact:true})).toBeDisabled({timeout:15000});
-  await expect(host.locator('audio')).toHaveCount(0);
+  await expectRemoteAudio(host, 0);
   await member.getByRole('button',{name:'Leave',exact:true}).click();
   await expect(member.getByRole('button',{name:'Join',exact:true})).toBeEnabled({timeout:15000});
-  const forbidden=member.waitForResponse((r:any)=>r.url().endsWith('/suite.meet.api.internal_sdk.join'));
-  await member.getByRole('button',{name:'Join',exact:true}).click();expect((await forbidden).status()).toBe(403);
+  await member.getByRole('button',{name:'Join',exact:true}).click();
+  await expect(member.getByText('Waiting for host approval.',{exact:false})).toBeVisible();
+  await expect(member.getByRole('button',{name:'Enable microphone',exact:true})).toBeDisabled();
+  await expectRemoteAudio(member, 0);
+  await expectRemoteAudio(host, 0);
   await member.getByRole('button',{name:'Leave',exact:true}).click();
   await host.getByRole('button',{name:'Allow to join',exact:true}).click();
   await expect(host.getByRole('button',{name:'Remove participant',exact:true})).toBeEnabled();
@@ -78,14 +84,14 @@ test('everyday Suite calls rejoin, remove/readmit, expire login and start the ne
   console.log('READMITTED_AUDIO',JSON.stringify(await checkDecodedAudio(host)));
   console.log('READMITTED_VIDEO',JSON.stringify(await checkMovingVideo(host)));
   console.log('EVERYDAY_REMOVE_REQUIRES_HOST_READMISSION_WITHOUT_BAN');
-  // Expired Suite cookies must make SDK recovery terminal, even if login returns.
+  // A fresh-grant rebuild must check the expired Suite login.
   const expired=member.waitForResponse((r:any)=>r.url().endsWith('/suite.meet.api.internal_sdk.fresh_grant'));
   await member.context().clearCookies();sockets[1]();
   expect([401,403]).toContain((await expired).status());
-  await expect(host.locator('audio')).toHaveCount(0,{timeout:15000});
+  await expectRemoteAudio(host, 0, 15000);
   const login=await member.context().request.post(url+'/api/method/login',{form:{usr:state.users[1],pwd:state.password}});expect(login.ok()).toBe(true);
   await new Promise(r=>setTimeout(r,5000));
-  await expect(host.locator('audio')).toHaveCount(0);
+  await expectRemoteAudio(host, 0);
   // Suite may redirect an expired session to login. Returning still needs Join.
   await member.goto(url+'/meet/internal-sdk/'+state.room);
   await expect(member.getByRole('button',{name:'Join',exact:true})).toBeEnabled({timeout:15000});
