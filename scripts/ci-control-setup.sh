@@ -55,5 +55,6 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
   printf 'CONTROL_MARIADB_HOME=%s\nFLOCK_CONTROL_SERVICE=%s\n' "$CONTROL_MARIADB_HOME" "$FLOCK_CONTROL_SERVICE" >>"$GITHUB_ENV"
 fi
 if [[ -n "${GITHUB_PATH:-}" ]]; then
-  printf '%s\n' "$redis_home/bin" >>"$GITHUB_PATH"
+  # The TURN supervisor uses Python's timerfd API, including in media jobs.
+  printf '%s\n' "$redis_home/bin" "$PWD/.dev/control-bench/env/bin" >>"$GITHUB_PATH"
 fi
