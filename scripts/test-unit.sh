@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Some metering and stack reporter fixtures create temporary directories here.
+mkdir -p .dev
+
+# The full test suite also exercises the running control and media services.
+exec tsx --test --test-reporter=tap \
+  tests/auth.test.ts \
+  tests/authority-fencing.test.ts \
+  tests/caption-config.test.ts \
+  tests/caption-processor.test.ts \
+  tests/caption-room.test.ts \
+  tests/caption-vad.test.ts \
+  tests/framework-ssr.test.ts \
+  tests/framework.test.ts \
+  tests/initial-sdk-demand.test.ts \
+  tests/input-ownership.test.ts \
+  tests/media-health.test.ts \
+  tests/mediasoup-install.test.ts \
+  tests/metering-coalescing.test.ts \
+  tests/metering-quarantine-cli.test.ts \
+  tests/metering-retirement.test.ts \
+  tests/metering-spool.test.ts \
+  tests/pilot-share.test.ts \
+  tests/pilot-usage-readback.test.ts \
+  tests/playback.test.ts \
+  tests/port-plan.test.ts \
+  tests/problem-report.test.ts \
+  tests/recording-capture.test.ts \
+  tests/recording-receiver.test.ts \
+  tests/relay-outage-sdk.test.ts \
+  tests/renewal-continuity.test.ts \
+  tests/renewal-sequence.test.ts \
+  tests/room-data.test.ts \
+  tests/roster-gap-pagination.test.ts \
+  tests/roster-resync-storm.test.ts \
+  tests/selection-levels.test.ts \
+  tests/session.test.ts \
+  tests/shared-stage-sdk.test.ts \
+  tests/stack-health.test.ts \
+  tests/stack-reporter.test.ts \
+  tests/stall-trace.test.ts \
+  tests/transcription-capture.test.ts \
+  tests/transport-lifecycle.test.ts \
+  tests/turn.test.ts \
+  tests/video-layer-recovery.test.ts
