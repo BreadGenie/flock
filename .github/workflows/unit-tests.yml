@@ -34,3 +34,77 @@ jobs:
       - run: yarn lint
       - run: yarn build
       - run: yarn test:unit
+
+  service-tests:
+    name: ${{ matrix.suite }} tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Node integration, Python, Browser]
+    env:
+      FLOCK_SERVICE: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .node-version
+      - uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
+        with:
+          enable-cache: false
+      - run: corepack enable
+      - run: bash scripts/ci-control-setup.sh
+      - name: Test Python control app, transcription worker and TURN supervisor
+        if: matrix.suite == 'Python'
+        run: |
+          ./scripts/control-bench.sh test
+          python3 -m unittest discover -s workers/transcription
+          python3 tests/turn-supervisor.py
+          python3 scripts/install-caption-decoder.py
+          .dev/control-bench/env/bin/python tests/scripts/capture-decoder.test.py
+      - name: Install media stack and build packed SDK examples
+        if: matrix.suite != 'Python'
+        env:
+          TURN_BUILD_PARENT: ${{ runner.temp }}
+        run: |
+          ./scripts/install.sh
+          node scripts/framework-examples.mjs
+          ./scripts/build-coturn.sh
+          python3 scripts/install-caption-decoder.py
+          ./scripts/dev.sh start
+      - name: Run full Node suite and control readiness test
+        if: matrix.suite == 'Node integration'
+        run: |
+          yarn test
+          yarn tsx --test tests/scripts/control-start.test.ts
+      - name: Run real TURN wire tests
+        if: matrix.suite == 'Node integration'
+        run: |
+          python3 tests/authority-turn.py
+          python3 tests/turn-supervisor-wire.py wire
+      - name: Run Chromium suite
+        if: matrix.suite == 'Browser'
+        run: |
+          yarn playwright install chromium
+          yarn test:browser
+
+  go-tests:
+    name: Go tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version-file: tools/receivers/go.mod
+          cache-dependency-path: tools/*/go.sum
+      - name: Test each Go module
+        run: |
+          for module in tools/*/go.mod; do
+            go -C "$(dirname "$module")" test -mod=readonly ./...
+          done

@@ -9,7 +9,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON = ROOT / '.dev/control-bench/env/bin/python'
-LIB = ctypes.CDLL(str(ROOT / '.dev/browser-deps/pulse-deps/root/usr/lib/x86_64-linux-gnu/libopus.so.0'))
+opus = ROOT / '.dev/browser-deps/pulse-deps/root/usr/lib/x86_64-linux-gnu/libopus.so.0'
+LIB = ctypes.CDLL(str(opus) if opus.is_file() else 'libopus.so.0')
 LIB.opus_encoder_create.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
 LIB.opus_encoder_create.restype = ctypes.c_void_p
 LIB.opus_encode_float.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_float), ctypes.c_int, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_int]
@@ -41,8 +42,20 @@ class Decoder(unittest.TestCase):
                     self.assertIn('silent', result.stdout + result.stderr)
 
     def test_decodes_moving_video_and_rejects_repeated_keyframes(self):
-        source = Path(json.loads((ROOT / '.dev/scale-batch-6/inputs.json').read_text())['q'])
-        data = source.read_bytes()
+        # Encode moving frames locally so the test also runs before any scale benchmark.
+        ivf = subprocess.check_output([
+            ROOT / '.dev/captions/bin/ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+            'testsrc2=size=160x120:rate=30', '-frames:v', '40', '-c:v', 'libvpx',
+            '-f', 'ivf', 'pipe:1',
+        ])
+        offset = 32
+        frames = []
+        while offset < len(ivf):
+            length, = struct.unpack_from('<I', ivf, offset)
+            offset += 12
+            frames.append(struct.pack('>I', length) + ivf[offset:offset + length])
+            offset += length
+        data = b''.join(frames)
         size, = struct.unpack('>I', data[:4])
         frozen = data[:4 + size] * 30
         for content, expected in [(data, 0), (frozen, 1)]:
