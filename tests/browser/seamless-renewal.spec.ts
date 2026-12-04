@@ -1,3 +1,4 @@
+import {demoOrigin,turnPort,turnTlsPort} from './stack-urls';
 import {test, expect, type Page} from '@playwright/test';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -7,7 +8,7 @@ import {inRenewal, observeRenewalIce, observeScreenIce, observeSenderEncodings, 
   type EncodingSample, type IceRestart, type LayerChange, type ScreenPath} from './renewal-continuity';
 
 const externalGateway = process.env.SEAMLESS_GATEWAY;
-const demo = process.env.SEAMLESS_DEMO ?? 'http://127.0.0.1:7881';
+const demo = process.env.SEAMLESS_DEMO ?? demoOrigin;
 const controlDuration = Number(process.env.SEAMLESS_CONTROL_MS);
 const traceEnabled = process.env.SEAMLESS_TRACE === '1';
 const fault = process.env.SEAMLESS_TEST_STALL;
@@ -105,7 +106,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       if (tracePath) process.env.FLOCK_STALL_TRACE = tracePath;
       else delete process.env.FLOCK_STALL_TRACE;
       process.env.TURN_SECRET_FILE ??= resolve('.dev/data/turn-secret');
-      process.env.TURN_URLS ??= 'turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp,turns:127.0.0.1:5349?transport=tcp';
+      process.env.TURN_URLS ??= `turn:127.0.0.1:${turnPort}?transport=udp,turn:127.0.0.1:${turnPort}?transport=tcp,turns:127.0.0.1:${turnTlsPort}?transport=tcp`;
       const {start} = await import('../../packages/server/dist/index.js');
       app = await start({port: 0, rtcPort: Number(process.env.SEAMLESS_TEST_RTC_PORT ?? 50971),
         workerCount: Number(process.env.FLOCK_WORKERS ?? 7), testFaults: Boolean(fault)});

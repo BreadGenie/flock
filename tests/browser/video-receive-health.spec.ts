@@ -1,3 +1,4 @@
+import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 import {progressUntil,observeReceiveEpochs,expectMediaProgress,sampleInbound} from './progress';
 for(const scenario of [false,true,'transport','slow-sender-stats','slow-receiver-stats']){
@@ -8,7 +9,7 @@ test(scenario==='slow-receiver-stats'?'native receive stats work stays inside th
  const {start}=await import('../../packages/server/dist/index.js');
  const {readFileSync}=await import('node:fs');
  process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";
- process.env.TURN_URLS="turn:127.0.0.1:3478?transport=udp";
+ process.env.TURN_URLS=turnUdpUrl;
  const app=await start({port:7896,rtcPort:50103,testFaults:true});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
@@ -29,7 +30,7 @@ test(scenario==='slow-receiver-stats'?'native receive stats work stays inside th
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){
    await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7896/signal'}}));
    await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7896/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
+   await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();
   }
   const sample=sampleInbound;
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);

@@ -1,7 +1,8 @@
+import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 test('hidden camera keeps base upload and a pin restores full demand through the packed SDK',async({browser})=>{
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
- process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS="turn:127.0.0.1:3478?transport=udp";
+ process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS=turnUdpUrl;
  const app=await start({port:7869,rtcPort:50128,testParticipantLimit:3});const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  // Keep the 30-fps camera generator local to this quality proof.
  const captureBrowser=browser.browserType().name()==='chromium'?await browser.browserType().launch({headless:true,args:['--use-fake-device-for-media-stream=fps=30','--use-fake-ui-for-media-stream','--autoplay-policy=no-user-gesture-required']}):browser;
@@ -17,7 +18,7 @@ test('hidden camera keeps base upload and a pin restores full demand through the
   for(const [p,subject] of [[a,'a'],[b,'b'],[c,'thumbnail']] as const){
    await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7869/signal'}}));
    await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7869/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
+   await p.goto(demoOrigin);await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
   }
   await c.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
   await a.locator('#camera').click();
