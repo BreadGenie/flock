@@ -84,6 +84,27 @@ export interface DeviceStorage {
   get(source: "mic" | "camera"): string | undefined | Promise<string | undefined>;
   set(source: "mic" | "camera", deviceId: string): void | Promise<void>;
 }
+function waitForReconnect(backoff: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const jitter = (maximum: number) => maximum * (0.5 + Math.random() / 2);
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      if (typeof window !== "undefined") window.removeEventListener("online", online);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const due = performance.now() + jitter(backoff);
+    const online = () => {
+      clearTimeout(timer);
+      timer = setTimeout(finish, Math.min(jitter(250), Math.max(0, due - performance.now())));
+    };
+    let timer = setTimeout(finish, due - performance.now());
+    if (typeof window !== "undefined") window.addEventListener("online", online, {once:true});
+    signal.addEventListener("abort", finish, {once:true});
+  });
+}
+
 export class Call {
   transcription?:TranscriptionState;
   onTranscription?: (state:TranscriptionState|undefined)=>void;
@@ -144,11 +165,19 @@ export class Call {
     iceTransportPolicy?: "all" | "relay";
     turnTransport?: "udp" | "tcp" | "tls";
     recovery?: {
-      freshGrant: (reason: "reconnect" | "renew") => Promise<JoinGrant>;
+      /** Fresh-grant rebuild deadline in milliseconds. Defaults to 60 seconds.
+       * With the default, gateway takeover allows 70 seconds for the old owner lease. */
+      reconnectBudgetMs?: number;
+      /** Throw AuthorizationError for denied credentials. Pass signal to fetch to cancel a rebuild request. */
+      freshGrant: (reason: "reconnect" | "renew", signal?: AbortSignal) => Promise<JoinGrant>;
       /** Explicit consent to reacquire mic/camera after signaling loss. Screen is never recaptured. */
       recapture?: boolean;
     };
-  } = {}) {}
+  } = {}) {
+    const budget = options.recovery?.reconnectBudgetMs;
+    if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 1 || budget > 2147483647))
+      throw new RangeError("reconnectBudgetMs must be a positive timer duration");
+  }
   onRecoveryChange?: (state: "recovering" | "media_pending" | "exhausted" | "authority_required" | undefined) => void;
   private authorityRoute?: Readonly<{project:string;room:string;session?:string;incarnation?:number}>;
   private validateRecoveryGrant(grant:{project:string;room:string;session?:string;incarnation?:number}) {
@@ -593,6 +622,7 @@ export class Call {
     for(const [id,meter] of this.meters)if(![...this.publications.values()].some(p=>p.id===id)){void meter.context.close();this.meters.delete(id);}
   }
   private recoveryEpoch = 0;
+  private rebuildController?: AbortController;
   private recovering = false;
   private signalingUrl?: string;
   private resumeKey?: string;
@@ -835,6 +865,7 @@ export class Call {
     } else this.dispose(authorityError);
   }
   private failAuthority(error: AuthorizationError) {
+    this.rebuildController?.abort();
     this.socket?.close(4003, "authority_closed");
     this.dispose(error);
     this.onRecoveryChange?.("authority_required");
@@ -1597,47 +1628,80 @@ export class Call {
     );
   }
   private async recover(sources: Source[], takeover: boolean) {
-    const epoch = this.recoveryEpoch, config = this.options.recovery!;
+    const config = this.options.recovery!;
+    const controller = new AbortController();
+    const {signal} = controller;
+    this.rebuildController = controller;
     this.recovering = true;
-    this.onRecoveryChange?.("recovering");
-    this.socket?.close(4008, "rebuild");
-    this.dispose();
-    let delays = takeover ? [1000,2000,4000,8000,16000,32000] : [250,500,1000,2000];
-    try {
-      for (let attempt = 0; attempt < delays.length; attempt++) {
-        await new Promise(resolve => setTimeout(resolve, delays[attempt]));
-        if (epoch !== this.recoveryEpoch) return;
+    const started = performance.now();
+    const expired = new FinchError("reconnect_timeout", "Fresh-grant recovery deadline exceeded");
+    const deadline = () => started + (config.reconnectBudgetMs ?? (takeover ? 70_000 : 60_000));
+    const expire = () => controller.abort(expired);
+    let timer = setTimeout(expire, deadline() - started);
+    const check = () => {
+      if (performance.now() >= deadline()) expire();
+      signal.throwIfAborted();
+    };
+    const stopped = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), {once:true});
+    });
+    const rebuild = async () => {
+      let backoff = takeover ? 1000 : 250;
+      for (;;) {
+        await waitForReconnect(backoff, signal);
+        check();
         try {
-          const grant = await config.freshGrant("reconnect");
-          if (epoch !== this.recoveryEpoch) return;
+          const grant = await config.freshGrant("reconnect", signal);
+          check();
           this.validateRecoveryGrant(grant);
           await this.connect(this.signalingUrl!);
+          check();
           await this.join(grant);
-          if (epoch !== this.recoveryEpoch) return;
+          check();
           if (config.recapture) {
             for (const source of sources) {
-              if (epoch !== this.recoveryEpoch) return;
               if (this.desired.has(source)) await this.publish(source);
+              check();
             }
           }
-          if (epoch !== this.recoveryEpoch) return;
           this.onRecoveryChange?.("media_pending");
           return;
         } catch (error) {
-          if (epoch !== this.recoveryEpoch) return;
+          check();
           this.socket?.close(); this.dispose();
-          if (error instanceof AuthorizationError && error.code !== "replacement_unavailable") {
-            this.onRecoveryChange?.("authority_required"); this.reportError(error); return;
+          if (error instanceof AuthorizationError) {
+            if (error.code !== "replacement_unavailable") throw error;
+            if (!takeover) {
+              takeover = true;
+              clearTimeout(timer);
+              timer = setTimeout(expire, Math.max(0, deadline() - performance.now()));
+            }
           }
-          if (error instanceof AuthorizationError && error.code === "replacement_unavailable" && !takeover) {
-            takeover = true; delays = [1000,2000,4000,8000,16000,32000]; attempt = -1;
-          }
-          if (attempt === delays.length - 1) {this.onRecoveryChange?.("exhausted"); this.reportError(error as Error);}
+          backoff = Math.min(5000, backoff * 2);
         }
       }
-    } finally { if (epoch === this.recoveryEpoch) this.recovering = false; }
+    };
+    try {
+      this.socket?.close(4008, "rebuild");
+      this.dispose();
+      this.onRecoveryChange?.("recovering");
+      await Promise.race([stopped, rebuild()]);
+    } catch (error) {
+      if (this.rebuildController !== controller || (signal.aborted && signal.reason !== expired)) return;
+      this.socket?.close(); this.dispose();
+      this.onRecoveryChange?.(error instanceof AuthorizationError ? "authority_required" : "exhausted");
+      this.reportError(error as Error);
+    } finally {
+      clearTimeout(timer);
+      if (this.rebuildController === controller) {
+        this.rebuildController = undefined;
+        this.recovering = false;
+      }
+    }
   }
   async leave() {
+    this.rebuildController?.abort();
+    this.rebuildController = undefined;
     ++this.recoveryEpoch;
     this.recovering = false;
     this.resumingSignal = false;

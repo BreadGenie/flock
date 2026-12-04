@@ -5,10 +5,11 @@ import { MeetingProvider, MeetingSession, useMeeting } from "@finch/react";
 import { Meeting } from "@finch/react-ui";
 import "@finch/react-ui/style.css";
 let activationIdentity: Readonly<{room:string;subject:string}>;
-async function freshGrant() {
-  const result = await fetch("/join-token", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
+async function freshGrant(_reason?: "reconnect" | "renew", signal?: AbortSignal) {
+  const result = await fetch("/join-token", {signal,method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
+  if (result.status === 401 || result.status === 403) throw new AuthorizationError("invalid_grant", "Meeting access denied");
   const grant = await result.json();
-  if (!result.ok) throw result.status === 403 ? new AuthorizationError("invalid_grant",grant.message) : new Error(grant.message);
+  if (!result.ok) throw new Error(grant.message);
   return grant;
 }
 const session = new MeetingSession({iceTransportPolicy: new URLSearchParams(location.search).get("ice") === "relay" ? "relay" : "all", recovery:{freshGrant,recapture:true}});
