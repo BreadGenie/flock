@@ -52,8 +52,8 @@
     "browser": "firefox",
     "file": "daily-features.spec.ts",
     "case": "daily activity 3: delivery, history, hands, reactions and input continuity",
-    "symptom": "receive gap just over the 1 s budget after a device switch (about 1.06 s)",
-    "observations": "group10-retention, media-reliability"
+    "symptom": "Maximum receive gap exceeds the 1 s continuity budget (about 1.06–1.67 s)",
+    "observations": "group10-retention, media-reliability. Intermittent-flakes recheck on an isolated quiet stack (load 2–3): 7 of 41 runs failed continuity. Sender-side outbound-rtp sampling showed the sending Firefox itself stop audio after its first 7–9 packets, and stop two of three camera encodings, for 1.0–1.5 s; receivers mirrored those counters. Every failure began before the device switch, when the window opened within the sender's first audio packets. The stall is upstream of Flock, so no causal fix is available here; one further run timed out with the late joiner still idle"
   },
   {
     "browser": "firefox",
