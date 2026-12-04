@@ -974,7 +974,6 @@ export class Call {
       this.resumeKey = typeof joined.signalingResumeKey === "string" ? joined.signalingResumeKey : undefined;
       this.receiveTranscription(joined.transcription);
       this.updateDaily({...joined.daily,reactions:[]});
-      this.roomData.reset();if(joined.actions?.includes("read_data"))await this.roomData.sync();
       if(joined.session)this.authorityRoute=Object.freeze({project:options.project,room:options.room,session:joined.session,incarnation:joined.incarnation});
       if(initialDemand&&joined.receiverDemandRevision===initialDemand.revision){
         this.demandConfigured=true;this.demandRevision=initialDemand.revision;this.nextDemandRevision=initialDemand.revision;
@@ -996,7 +995,13 @@ export class Call {
     const check = () => {
       if (generation !== this.generation) throw new FinchError("obsolete_activation", "Media setup superseded");
     };
-    check();this.registerPublications(joined.producers??[]);
+    check();
+    this.roomData.reset();
+    if (joined.actions?.includes("read_data")) {
+      await this.roomData.sync();
+      check();
+    }
+    this.registerPublications(joined.producers??[]);
     if(typeof joined.maxVisibleCameras==='number'&&Number.isSafeInteger(joined.maxVisibleCameras)&&joined.maxVisibleCameras>=1&&joined.maxVisibleCameras<=49)this.visibleCameraLimit=joined.maxVisibleCameras;
     this.applySharedStage(joined.sharedStage);
     this.actions = new Set(joined.actions ?? ["publish_audio","publish_video","publish_screen","subscribe"]);
