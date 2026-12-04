@@ -1712,7 +1712,9 @@ export class Call {
     try {
       if (joined && this.socket?.readyState === WebSocket.OPEN) await this.request("leave");
     } finally {
-      this.socket?.close();
+      // Admission may already have committed while its reply is still in flight.
+      // Explicit Leave abandons that attachment even without a confirmed join.
+      this.socket?.close(4008, "leave");
       this.dispose();
     }
   }
