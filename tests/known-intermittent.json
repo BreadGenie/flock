@@ -66,15 +66,8 @@
     "browser": "chromium",
     "file": "group-mixed.spec.ts",
     "case": "25 participants decode media with 4 browsers, 14 native publishers and 7 native receivers",
-    "symptom": "`Connection closed` while setting receiver demand",
-    "observations": "batch-c"
-  },
-  {
-    "browser": "chromium",
-    "file": "group-mixed.spec.ts",
-    "case": "25 participants decode media with 4 browsers, 14 native publishers and 7 native receivers",
     "symptom": "Browser speaker switch exceeds 1,000 ms after rejoin and simulated packet loss.",
-    "observations": "General fixes gate: candidate 6/10 and main 10/10 in the initial paired run. Both passed 4/4 with main first. Earlier sweeps saw the same speaker-switch assertion at 1,021 ms on the candidate and 1,241 ms on main. Candidate paired misses were 1,019–1,095 ms."
+    "observations": "General fixes gate: candidate 6/10 and main 10/10 in the initial paired run. Both passed 4/4 with main first. Earlier sweeps saw the same speaker-switch assertion at 1,021 ms on the candidate and 1,241 ms on main. Candidate paired misses were 1,019–1,095 ms. Intermittent-flakes recheck on an isolated stack at load 4–10: 29/30, with one browser speaker switch at 1,088 ms."
   },
   {
     "browser": "chromium",
