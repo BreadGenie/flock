@@ -123,3 +123,67 @@ test('muting while a fresh grant is delayed prevents microphone recapture', asyn
     release();
   }
 });
+
+for (const timing of ['during resume', 'before losing the close reply'] as const)
+test(`muting ${timing} retires the publication before unmuting`, async ({page, context, browserName}) => {
+  if (browserName !== 'firefox') await context.grantPermissions(['microphone']);
+  const peer = await context.newPage();
+  const room = 'mute-resume-' + crypto.randomUUID();
+  let disconnect!: () => void;
+  let resumeHeld = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.routeWebSocket('**/signal', socket => {
+    const remote = socket.connectToServer();
+    let closeRequest: number | undefined;
+    disconnect = () => socket.close({code: 1001, reason: 'Temporary disconnect'});
+    remote.onMessage(raw => {
+      if (closeRequest !== undefined && JSON.parse(String(raw)).id === closeRequest) disconnect();
+      else socket.send(raw);
+    });
+    socket.onMessage(async raw => {
+      const request = JSON.parse(String(raw));
+      if (timing === 'before losing the close reply' && !resumeHeld && request.method === 'closeProducer') closeRequest = request.id;
+      if (request.method === 'resumeSignal') {
+        resumeHeld = true;
+        await gate;
+      }
+      remote.send(raw);
+    });
+  });
+  try {
+    for (const [participant, subject] of [[page, 'publisher'], [peer, 'listener']] as const) {
+      await participant.goto('http://127.0.0.1:7881?recovery=1');
+      await participant.locator('#room').fill(room);
+      await participant.locator('#subject').fill(subject);
+      await participant.locator('#join').click();
+      await expect(participant.locator('#status')).toHaveText('joined');
+    }
+    await page.locator('#mic').click();
+    await expect(peer.locator('#remote audio')).toHaveCount(1);
+    const transports = () => page.evaluate(async () => (await (window as any).finch.mediaInventory()).transports);
+    const originalTransports = await transports();
+    if (timing === 'during resume') {
+      disconnect();
+      await expect.poll(() => resumeHeld).toBe(true);
+    }
+    const capture = await page.evaluate(async () => {
+      const call = (window as any).finch;
+      const track = call.localTracks().mic;
+      await call.unpublish('mic');
+      return track.readyState;
+    });
+    expect(capture).toBe('ended');
+    await expect.poll(() => resumeHeld).toBe(true);
+    release();
+    await expect(peer.locator('#remote audio')).toHaveCount(0);
+    const inventory = () => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers);
+    await expect.poll(async () => inventory().catch(() => undefined)).toEqual([]);
+    expect(await transports()).toEqual(originalTransports);
+    await page.evaluate(() => (window as any).finch.publishMic());
+    expect(await inventory()).toHaveLength(1);
+    await expect(peer.locator('#remote audio')).toHaveCount(1);
+  } finally {
+    release();
+  }
+});

@@ -598,6 +598,7 @@ export class Call {
   private resumeKey?: string;
   private signalCursor = 0;
   private resumingSignal = false;
+  private pendingProducerCloses = new Set<string>();
   private authorityExpires = 0;
   private renewalTimer?: ReturnType<typeof setTimeout>;
   private renewing?: Promise<void>;
@@ -857,7 +858,23 @@ export class Call {
           socket = this.socket = new WebSocket(this.signalingUrl!);
           this.bindSignalMessages(socket);
           await this.waitForSignal(socket, Math.min(5_000, remaining()));
-          await this.request("resumeSignal", {key, cursor: this.signalCursor}, Math.min(5_000, remaining()));
+          if (epoch !== this.recoveryEpoch) return;
+          await this.sendSignalRequest("resumeSignal", {key, cursor: this.signalCursor}, Math.min(5_000, remaining()));
+          if (epoch !== this.recoveryEpoch) return;
+          // A mute stops capture immediately. Finish any unacknowledged closes
+          // on the same Participant Connection before exposing it as resumed.
+          if (this.pendingProducerCloses.size) {
+            const inventory = await this.sendSignalRequest("mediaInventory", {}, Math.min(5_000, remaining()));
+            const live = new Set(inventory.producers.map((p: {id: string}) => p.id));
+            for (const producerId of this.pendingProducerCloses) {
+              if (epoch !== this.recoveryEpoch) return;
+              // An earlier close may have succeeded before its reply was lost.
+              if (live.has(producerId)) {
+                await this.sendSignalRequest("closeProducer", {producerId}, Math.min(5_000, remaining()));
+              }
+              this.pendingProducerCloses.delete(producerId);
+            }
+          }
           if (epoch !== this.recoveryEpoch || socket.readyState !== WebSocket.OPEN) continue;
           this.resumingSignal = false;
           socket.onclose = event => this.signalClosed(socket!, event);
@@ -877,7 +894,13 @@ export class Call {
     }
   }
   private request(method: string, data: unknown = {},timeoutMs=10000): Promise<any> {
-    if (this.socket?.readyState !== WebSocket.OPEN || (this.resumingSignal && method !== "resumeSignal")){
+    if (this.resumingSignal){
+      const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
+    }
+    return this.sendSignalRequest(method, data, timeoutMs);
+  }
+  private sendSignalRequest(method: string, data: unknown, timeoutMs: number): Promise<any> {
+    if (this.socket?.readyState !== WebSocket.OPEN) {
       const error=new FinchError("not_connected", "Connect first");this.rememberReportError(error);return Promise.reject(error);
     }
     const id = ++this.sequence;
@@ -1447,7 +1470,18 @@ export class Call {
     p.close();
     if(p.track!==retained)p.track?.stop();
     p.track?.dispatchEvent(new Event("ended"));
-    await this.request("closeProducer", { producerId: p.id });
+    if (!this.resumeKey) {
+      await this.request("closeProducer", { producerId: p.id });
+      return;
+    }
+    this.pendingProducerCloses.add(p.id);
+    if (this.resumingSignal || this.socket?.readyState !== WebSocket.OPEN) return;
+    try {
+      await this.request("closeProducer", {producerId: p.id});
+      this.pendingProducerCloses.delete(p.id);
+    } catch (error) {
+      if (!this.resumingSignal) throw error;
+    }
   }
   /** Authoritative inventories owned by this Participant Connection. */
   mediaInventory(): Promise<{
@@ -1637,6 +1671,7 @@ export class Call {
     this.pendingSubscriptions.clear();
     this.socket = undefined;
     this.resumeKey = undefined;
+    this.pendingProducerCloses.clear();
     this.signalCursor = 0;
     this.authorityExpires = 0;
     clearTimeout(this.renewalTimer);clearTimeout(this.rosterSummaryTimer);this.rosterSummaryTimer=undefined;clearTimeout(this.participantsEmitTimer);this.participantsEmitTimer=undefined;
