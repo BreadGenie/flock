@@ -4,6 +4,18 @@ Vocabulary for the independent realtime service and applications that consume it
 
 ## Language
 
+**Flock**:
+The realtime platform: SFU, control app and server-side packages.
+_Avoid_: Jetbridge
+
+**Finch**:
+The client SDK family that browsers and apps use to join Flock calls.
+_Avoid_: Flock SDK, Jetbridge SDK
+
+**Tern**:
+Flock's TURN relay deployment.
+_Avoid_: Jetbridge TURN
+
 **Project**:
 An isolated collection of realtime resources with its own credentials and quotas.
 _Avoid_: Suite site, billing account
