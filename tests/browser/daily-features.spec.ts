@@ -1,3 +1,4 @@
+import {gatewayOrigin} from './stack-urls';
 import {observeMediaTiming,mediaTiming} from './media-timing';
 import {test,expect,type Page} from '@playwright/test';
 import {readFileSync} from 'node:fs';
@@ -46,7 +47,7 @@ for(const size of [3,10])test(`daily activity ${size}: delivery, history, hands,
   const supported=await pages[0].evaluate(()=>(window as any).finch.speakerSupported);expect(await pages[0].getByLabel('Speaker device').count()).toBe(supported?1:0);
   const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8'));
   const removed=pages.at(-1)!,before=await removed.evaluate(()=>(window as any).chatEvents.length);
-  await fetch('http://127.0.0.1:7880/v1/moderation',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({kind:'ban_subject',room,subject:'daily-'+(size-1),operation_id:crypto.randomUUID()})});
+  await fetch(gatewayOrigin+'/v1/moderation',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({kind:'ban_subject',room,subject:'daily-'+(size-1),operation_id:crypto.randomUUID()})});
   await expect.poll(async()=>(await snapshot(removed)).state).toBe('closed');
   await pages[1].evaluate(()=>(window as any).finch.sendChat('after ban'));
   await expect.poll(async()=>(await snapshot(pages[0])).daily.messages.at(-1)?.text).toBe('after ban');

@@ -9,14 +9,14 @@
   {
     "browser": "firefox",
     "file": "video-demand.spec.ts",
-    "case": "hidden camera keeps base upload and a pin restores full demand",
+    "case": "hidden camera keeps base upload and a pin restores full demand through the packed SDK",
     "symptom": "720p not restored within 5 s after pin",
     "observations": "Batch C gate; 10/10 in repeats (batch-c)"
   },
   {
     "browser": "firefox",
     "file": "decode-stall.spec.ts",
-    "case": "encoded-frame loss stops decode while RTP advances",
+    "case": "encoded-frame loss stops decode while RTP advances; owned keyframe restores the same Consumer",
     "symptom": "owned keyframe restore misses its deadline",
     "observations": "batch-6b, Batch C control-latency round"
   },
@@ -30,43 +30,57 @@
   {
     "browser": "firefox",
     "file": "group-calls.spec.ts",
-    "case": "ordinary group 3/6/10",
+    "case": "ordinary group 3 has per-receiver moving video and decoded audio",
+    "symptom": "local camera track not present 5 s after Camera under full-suite load; after a speaker promotion fewer than expected cameras visible",
+    "observations": "metering-throughput, guests-lobby, media-reliability; the fork reduction comparison passed 10/10 on the branch and 9/10 on main (paired evidence)"
+  },
+  {
+    "browser": "firefox",
+    "file": "group-calls.spec.ts",
+    "case": "ordinary group 6 has per-receiver moving video and decoded audio",
+    "symptom": "local camera track not present 5 s after Camera under full-suite load; after a speaker promotion fewer than expected cameras visible",
+    "observations": "metering-throughput, guests-lobby, media-reliability; the fork reduction comparison passed 10/10 on the branch and 9/10 on main (paired evidence)"
+  },
+  {
+    "browser": "firefox",
+    "file": "group-calls.spec.ts",
+    "case": "ordinary group 10 has per-receiver moving video and decoded audio",
     "symptom": "local camera track not present 5 s after Camera under full-suite load; after a speaker promotion fewer than expected cameras visible",
     "observations": "metering-throughput, guests-lobby, media-reliability; the fork reduction comparison passed 10/10 on the branch and 9/10 on main (paired evidence)"
   },
   {
     "browser": "firefox",
     "file": "daily-features.spec.ts",
-    "case": "daily activity: input continuity",
-    "symptom": "receive gap just over the 1 s budget after a device switch (about 1.06 s)",
-    "observations": "group10-retention, media-reliability"
+    "case": "daily activity 3: delivery, history, hands, reactions and input continuity",
+    "symptom": "Maximum receive gap exceeds the 1 s continuity budget (about 1.06–1.67 s)",
+    "observations": "group10-retention, media-reliability. Intermittent-flakes recheck on an isolated quiet stack (load 2–3): 7 of 41 runs failed continuity. Sender-side outbound-rtp sampling showed the sending Firefox itself stop audio after its first 7–9 packets, and stop two of three camera encodings, for 1.0–1.5 s; receivers mirrored those counters. Every failure began before the device switch, when the window opened within the sender's first audio packets. The stall is upstream of Flock, so no causal fix is available here; one further run timed out with the late joiner still idle"
   },
   {
     "browser": "firefox",
     "file": "small-session.spec.ts",
-    "case": "two-person call ends and rejoins the same room",
+    "case": "packed two-person call ends and rejoins the same durable room in a new incarnation",
     "symptom": "rejoin step timeout",
     "observations": "sdk-platform-hooks"
   },
   {
     "browser": "chromium",
     "file": "group-mixed.spec.ts",
-    "case": "25 participants decode media",
-    "symptom": "`Connection closed` while setting receiver demand",
-    "observations": "batch-c"
-  },
-  {
-    "browser": "chromium",
-    "file": "group-mixed.spec.ts",
     "case": "25 participants decode media with 4 browsers, 14 native publishers and 7 native receivers",
     "symptom": "Browser speaker switch exceeds 1,000 ms after rejoin and simulated packet loss.",
-    "observations": "General fixes gate: candidate 6/10 and main 10/10 in the initial paired run. Both passed 4/4 with main first. Earlier sweeps saw the same speaker-switch assertion at 1,021 ms on the candidate and 1,241 ms on main. Candidate paired misses were 1,019–1,095 ms."
+    "observations": "General fixes gate: candidate 6/10 and main 10/10 in the initial paired run. Both passed 4/4 with main first. Earlier sweeps saw the same speaker-switch assertion at 1,021 ms on the candidate and 1,241 ms on main. Candidate paired misses were 1,019–1,095 ms. Intermittent-flakes recheck on an isolated stack at load 4–10: 29/30, with one browser speaker switch at 1,088 ms."
   },
   {
     "browser": "chromium",
     "file": "group-calls.spec.ts",
-    "case": "ordinary group 6/10",
-    "symptom": "6-person case hit its 240 s test timeout; 10-person speaker switch took 1,932 ms against 1,000 ms",
+    "case": "ordinary group 6 has per-receiver moving video and decoded audio",
+    "symptom": "Test hit its 240 s timeout",
+    "observations": "Cursor retirement: isolated retries passed; branch 10/10 per case, main 10/10 per case (evidence) Stock 3.32.1 passed 9/10 and stock 3.31.0 passed 10/10 in the ten-person pin comparison (evidence)."
+  },
+  {
+    "browser": "chromium",
+    "file": "group-calls.spec.ts",
+    "case": "ordinary group 10 has per-receiver moving video and decoded audio",
+    "symptom": "Speaker switch took 1,932 ms against 1,000 ms",
     "observations": "Cursor retirement: isolated retries passed; branch 10/10 per case, main 10/10 per case (evidence) Stock 3.32.1 passed 9/10 and stock 3.31.0 passed 10/10 in the ten-person pin comparison (evidence)."
   },
   {
@@ -86,7 +100,7 @@
   {
     "browser": "chromium",
     "file": "guests-lobby.spec.ts",
-    "case": "ten six-person admissions deliver decoded video and audio within budget",
+    "case": "ten six-person admissions deliver decoded video and rotating-speaker audio within budget",
     "symptom": "video admission p95 2,096 ms against 2,000 ms under full-suite load",
     "observations": "Cursor retirement orchestrator gate: isolated retry passed; branch 10/10 (p95 602–835 ms) (evidence)"
   },
@@ -100,14 +114,14 @@
   {
     "browser": "chromium",
     "file": "seamless-renewal.spec.ts",
-    "case": "scheduled renewal preserves camera, mic and screen across three renewals",
+    "case": "scheduled renewal preserves camera mic and screen across three renewals",
     "symptom": "Camera presentation exceeds 300 ms",
     "observations": "Matched before **15/20**, after **17/20**. Final maximum 396.5 ms. Renewal investigation"
   },
   {
     "browser": "chromium",
     "file": "seamless-renewal.spec.ts",
-    "case": "permission reduction preserves allowed media",
+    "case": "permission reduction stops denied video immediately and preserves allowed media",
     "symptom": "Allowed camera presentation exceeds 300 ms",
     "observations": "Matched before **17/20**, after **17/20**. Worst gap fell from 1,679.5 to 427.9 ms. Renewal investigation"
   },
@@ -142,7 +156,7 @@
   {
     "browser": "firefox",
     "file": "seamless-renewal.spec.ts",
-    "case": "scheduled renewal preserves camera, mic and screen across three renewals",
+    "case": "scheduled renewal preserves camera mic and screen across three renewals",
     "symptom": "One camera presentation gap exceeded 300 ms",
     "observations": "Matched before **8/10**, after **9/10**. Final maximum 321.1 ms. Renewal investigation Stock coturn initially passed 7/10 on the branch and 9/10 on main. After the TURN heartbeat fix it passed 10/10 on the branch and 9/10 on main. Paired results Stock 3.32.1 passed 7/10 and 3.31.0 passed 9/10, with a 1,617.7 ms in-renewal gap on 3.32.1 (pin evidence). The TURN/TCP diagnosis also observed Firefox upper simulcast encodings stopping with lower layers still active, including in no-renewal controls. See the silent-layer fallback design."
   },

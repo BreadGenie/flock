@@ -1,3 +1,4 @@
+import {gatewayOrigin} from './stack-urls';
 import {directIce} from './direct-ice';
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
@@ -109,7 +110,7 @@ test('packed sessions preserve failed input, replace successfully, recover pinne
 test('packed two-person call ends and rejoins the same durable room in a new incarnation',async({browser})=>{
  const {readFileSync}=await import('node:fs');
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
- const post=async(method:string,b:any)=>{const response=await fetch(`http://127.0.0.1:7880/v1/sessions/${method}`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify(b)});expect(response.ok).toBe(true);return response.json();};
+ const post=async(method:string,b:any)=>{const response=await fetch(`${gatewayOrigin}/v1/sessions/${method}`,{method:'POST',headers:{authorization:`Bearer ${secret}`},body:JSON.stringify(b)});expect(response.ok).toBe(true);return response.json();};
  const context=await browser.newContext({permissions:browser.browserType().name()==='firefox'?[]:['camera','microphone']});
  if(process.env.SESSION_ICE==='direct')await directIce(context);
  const pages=[await context.newPage(),await context.newPage()];const room='incarnation-'+randomUUID();

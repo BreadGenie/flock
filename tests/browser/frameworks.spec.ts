@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { gatewayOrigin } from "./stack-urls";
 test("packed React and Vue clients exchange RTP, toggle media and show moderation removal", async ({
   browser,
 }) => {
@@ -92,7 +93,7 @@ test("packed React and Vue clients exchange RTP, toggle media and show moderatio
     const secret = JSON.parse(
       readFileSync(".dev/data/backend-alpha.json", "utf8"),
     ).secret;
-    const result = await fetch("http://127.0.0.1:7880/v1/moderation", {
+    const result = await fetch(gatewayOrigin + "/v1/moderation", {
       method: "POST",
       headers: { authorization: "Bearer " + secret },
       body: JSON.stringify({

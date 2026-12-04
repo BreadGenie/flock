@@ -1,7 +1,8 @@
+import {demoOrigin,turnUdpUrl} from './stack-urls';
 import {test,expect} from '@playwright/test';
 test('louder fourth microphone replaces a selected speaker within one second without deselection repairs',async({browser})=>{
  const {start}=await import('../../packages/server/dist/index.js');const {readFileSync}=await import('node:fs');
- process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS="turn:127.0.0.1:3478?transport=udp";
+ process.env.TURN_SECRET_FILE=process.cwd()+"/.dev/data/turn-secret";process.env.TURN_URLS=turnUdpUrl;
  const app=await start({port:7868,rtcPort:50127,testParticipantLimit:6,testFaults:true});
  const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
  const context=await browser.newContext();const pages=[];const consumeAttempts:string[]=[];let pauseAudio:(id:string)=>void=()=>{throw Error('No receiver socket');};
@@ -32,7 +33,7 @@ test('louder fourth microphone replaces a selected speaker within one second wit
    await p.addInitScript(()=>{const w=window as any;w.testSenders=[];const add=RTCPeerConnection.prototype.addTransceiver;RTCPeerConnection.prototype.addTransceiver=function(...args){const t=add.apply(this,args);w.testSenders.push(t.sender);return t;};});
    await p.route('**/config',r=>r.fulfill({json:{signaling:'ws://127.0.0.1:7868/signal'}}));
    await p.route('**/join-token',async r=>{const response=await fetch('http://127.0.0.1:7868/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body:r.request().postData()});await r.fulfill({status:response.status,contentType:'application/json',body:await response.text()});});
-   await p.goto('http://127.0.0.1:7881');
+   await p.goto(demoOrigin);
    await p.evaluate((i)=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),dest=ctx.createMediaStreamDestination();gain.gain.value=[.04,.08,.16,.01][i]??0;osc.connect(gain).connect(dest);osc.start();(window as any).speakerGain=gain;(window as any).speakerContext=ctx;navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream;};},i);
    await p.locator('#room').fill(room);await p.locator('#subject').fill('speaker-'+i);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');if(i<4){await p.evaluate(()=>{const b=document.createElement('button');b.id='start-speaker';b.textContent='Start speaker';b.onclick=()=>{void (window as any).speakerContext.resume();};document.body.append(b);});await p.locator('#start-speaker').click();await expect.poll(()=>p.evaluate(()=>(window as any).speakerContext.state)).toBe('running');await p.locator('#mic').click();}
   }

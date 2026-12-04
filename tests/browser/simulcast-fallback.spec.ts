@@ -1,3 +1,4 @@
+import {demoOrigin} from './stack-urls';
 import {expect, test} from '@playwright/test';
 
 // Keep the same Consumer and resume video on a live lower layer within
@@ -6,7 +7,7 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
   const context = await browser.newContext({
     permissions: browser.browserType().name() === 'firefox' ? [] : ['camera', 'microphone'],
   });
-  const demo = process.env.SEAMLESS_DEMO ?? 'http://127.0.0.1:7881';
+  const demo = process.env.SEAMLESS_DEMO ?? demoOrigin;
   const room = 'simulcast-fallback-' + Date.now();
   try {
     const sender = await context.newPage();
