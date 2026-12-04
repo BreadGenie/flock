@@ -985,9 +985,12 @@ export class Call {
       await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
-    await this.transports.prepare(joined,this.actions,ice,generation);
-    check();this.localConnection=joined.connection;
-    await this.trackRosterSize(joined);
+    this.localConnection=joined.connection;
+    await Promise.all([
+      this.transports.prepare(joined,this.actions,ice,generation),
+      this.trackRosterSize(joined),
+    ]);
+    check();
     if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
     check();this.change("joined");
     const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];
@@ -1572,7 +1575,13 @@ export class Call {
           await this.connect(this.signalingUrl!);
           await this.join(grant);
           if (epoch !== this.recoveryEpoch) return;
-          if (config.recapture) for (const source of sources) await this.publish(source);
+          if (config.recapture) {
+            for (const source of sources) {
+              if (epoch !== this.recoveryEpoch) return;
+              if (this.desired.has(source)) await this.publish(source);
+            }
+          }
+          if (epoch !== this.recoveryEpoch) return;
           this.onRecoveryChange?.("media_pending");
           return;
         } catch (error) {
@@ -1587,10 +1596,11 @@ export class Call {
           if (attempt === delays.length - 1) {this.onRecoveryChange?.("exhausted"); this.reportError(error as Error);}
         }
       }
-    } finally { this.recovering = false; }
+    } finally { if (epoch === this.recoveryEpoch) this.recovering = false; }
   }
   async leave() {
     ++this.recoveryEpoch;
+    this.recovering = false;
     this.resumingSignal = false;
     this.authorityRoute=undefined;
     this.desired.clear();

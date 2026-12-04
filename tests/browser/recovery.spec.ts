@@ -63,3 +63,63 @@ for(let iteration=0;iteration<Number(process.env.RECOVERY_LOOP??1);iteration++)f
  }catch(error){console.log('RECOVERY_FAILURE',JSON.stringify({disconnectAt,joinedObservedAt,grants,grantEvents,cleanup:control?.state(),held,observations:await Promise.all(pages.map(joinObservations))}));throw error;}
  finally{closingContext=true;try{await context.close();}finally{await control?.close();}}
 });
+
+test('muting while a fresh grant is delayed prevents microphone recapture', async ({page,browserName}) => {
+  if(browserName!=='firefox')await page.context().grantPermissions(['microphone']);
+  let grants = 0;
+  let grantHeld = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/join-token', async route => {
+    if (++grants === 2) {
+      grantHeld = true;
+      await gate;
+    }
+    await route.continue();
+  });
+  let disconnect!: () => void;
+  await page.routeWebSocket('**/signal', socket => {
+    const remote = socket.connectToServer();
+    disconnect = () => {
+      const close = {code: 4008, reason: 'Rebuild'};
+      remote.close(close);
+      socket.close(close);
+    };
+  });
+  await page.addInitScript(() => {
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    (window as any).micRequests = 0;
+    navigator.mediaDevices.getUserMedia = options => {
+      if (options?.audio) (window as any).micRequests++;
+      return capture(options);
+    };
+  });
+  try {
+    await page.goto('http://127.0.0.1:7881?recovery=1');
+    await page.locator('#room').fill('mute-recovery-' + Date.now());
+    await page.locator('#subject').fill('publisher');
+    await page.evaluate(() => {
+      const w = window as any;
+      const previous = w.finch.onRecoveryChange;
+      w.finch.onRecoveryChange = (state: string) => {
+        w.recoveryPhase = state;
+        previous?.(state);
+      };
+    });
+    await page.locator('#join').click();
+    await expect(page.locator('#status')).toHaveText('joined');
+    await page.locator('#mic').click();
+    const inventory = () => page.evaluate(async () => (await (window as any).finch.mediaInventory()).producers);
+    await expect.poll(inventory).toHaveLength(1);
+    disconnect();
+    await expect.poll(() => grantHeld).toBe(true);
+    await page.evaluate(() => (window as any).finch.unpublish('mic'));
+    release();
+    await expect(page.locator('#status')).toHaveText('joined');
+    await expect.poll(() => page.evaluate(() => (window as any).recoveryPhase)).toBe('media_pending');
+    expect(await page.evaluate(() => (window as any).micRequests)).toBe(1);
+    expect(await inventory()).toEqual([]);
+  } finally {
+    release();
+  }
+});
