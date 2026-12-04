@@ -18,11 +18,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('suite',type=pathlib.Path);args=parser.parse_args()
     source=args.suite.resolve()
     if not FIXTURE.is_dir():raise SystemExit('Run verify_patch.py first')
-    run('git','diff','--exit-code','875e9cc','--','packages/sdk-core','packages/vue')
+    run('git','diff','--exit-code','875e9cc','--','packages/core','packages/vue')
     run('yarn','build')
-    packs=FIXTURE/'.dev/jetbridge-sdk';packs.mkdir(parents=True,exist_ok=True)
-    for package in ('sdk-core','vue'):run('npm','pack','./packages/'+package,'--pack-destination',packs)
-    expected={'jetbridge-sdk-core-0.1.0.tgz':'385d866c8c3d7b1f5001bbf4211d258feb8e5c525b4d83a7522e19d5ee5ce990','jetbridge-vue-0.1.0.tgz':'70a5205d56e6e94f06998cf384b18cc4938e8e5fd2ef6b6ffd0cb45f7998bb3b'}
+    packs=FIXTURE/'.dev/finch-sdk';packs.mkdir(parents=True,exist_ok=True)
+    for package in ('core','vue'):run('npm','pack','./packages/'+package,'--pack-destination',packs)
+    expected={'finch-core-0.1.0.tgz':'385d866c8c3d7b1f5001bbf4211d258feb8e5c525b4d83a7522e19d5ee5ce990','finch-vue-0.1.0.tgz':'70a5205d56e6e94f06998cf384b18cc4938e8e5fd2ef6b6ffd0cb45f7998bb3b'}
     for name,digest in expected.items():
         if hashlib.sha256((packs/name).read_bytes()).hexdigest()!=digest:raise SystemExit('Pack differs from reviewed source: '+name)
     runtime=FIXTURE.parent/'sdk-runtime';runtime.mkdir(exist_ok=True)

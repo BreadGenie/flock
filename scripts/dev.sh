@@ -4,12 +4,12 @@ cd "$(dirname "$0")/.."
 ROOT="$PWD"
 # setsid/nohup do not escape an agent's systemd cgroup. Keep the local stack
 # in its own user service so ending the invoking agent cannot kill every daemon.
-unit="jetbridge-dev-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
-if [[ "${1:-status}" == start && "${JETBRIDGE_SERVICE:-0}" != 1 ]]; then
+unit="flock-dev-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
+if [[ "${1:-status}" == start && "${FLOCK_SERVICE:-0}" != 1 ]]; then
   # Shared control services must live outside this media-only transient unit.
   ./scripts/control-bench.sh start
-  launch_env=(JETBRIDGE_SERVICE=1)
-  for name in JETBRIDGE_METERING_MAX_CURSORS JETBRIDGE_PROCESSING_POOL JETBRIDGE_PROCESSING_PORT JETBRIDGE_PROCESSING_URL PATH LD_LIBRARY_PATH JETBRIDGE_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT JETBRIDGE_WORKERS JETBRIDGE_ROOM_PARTICIPANT_LIMIT JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT JETBRIDGE_WORKER_BUSY_CPU_PERCENT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE RTC_UDP_BUFFER_POLICY JETBRIDGE_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS JETBRIDGE_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_CLI_PORT TURN_MIN_PORT TURN_MAX_PORT TURN_LISTEN_IP TURN_INSTALL_PREFIX TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
+  launch_env=(FLOCK_SERVICE=1)
+  for name in FLOCK_METERING_MAX_CURSORS FLOCK_PROCESSING_POOL FLOCK_PROCESSING_PORT FLOCK_PROCESSING_URL PATH LD_LIBRARY_PATH FLOCK_PROFILE PUBLIC_IP RTC_LISTEN_IP RTC_ANNOUNCED_IP SERVER_PORT DEMO_PORT RTC_PORT FLOCK_WORKERS FLOCK_ROOM_PARTICIPANT_LIMIT FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT FLOCK_WORKER_BUSY_CPU_PERCENT RTC_MIN_PORT RTC_MAX_PORT RTC_RECV_BUFFER_SIZE RTC_SEND_BUFFER_SIZE RTC_UDP_BUFFER_POLICY FLOCK_DATA_DIR CONTROL_URL CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS FLOCK_CREDENTIALS TURN_PORT TURN_TLS_PORT TURN_CLI_PORT TURN_MIN_PORT TURN_MAX_PORT TURN_LISTEN_IP TURN_INSTALL_PREFIX TURN_URLS CLOUDFLARED_BIN TUNNEL_METRICS_PORT; do
     [[ ! -v "$name" ]] || launch_env+=("$name=${!name}")
   done
   systemd-run --user --quiet --collect --unit="$unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=10s \
@@ -19,20 +19,20 @@ fi
 mkdir -p .dev
 # Size the live/unretired source budget explicitly. Retirement requires a
 # committed terminal receipt and leaves a durable identity fence.
-export JETBRIDGE_METERING_MAX_CURSORS="${JETBRIDGE_METERING_MAX_CURSORS:-1000000}"
-export JETBRIDGE_PROFILE="${JETBRIDGE_PROFILE:-loopback}"
-if [[ "${2:-}" == --public ]]; then export JETBRIDGE_PROFILE=public; fi
+export FLOCK_METERING_MAX_CURSORS="${FLOCK_METERING_MAX_CURSORS:-1000000}"
+export FLOCK_PROFILE="${FLOCK_PROFILE:-loopback}"
+if [[ "${2:-}" == --public ]]; then export FLOCK_PROFILE=public; fi
 export TURN_PORT="${TURN_PORT:-3478}" TURN_TLS_PORT="${TURN_TLS_PORT:-5349}" TURN_CLI_PORT="${TURN_CLI_PORT:-5766}"
-if [[ "$JETBRIDGE_PROFILE" == public ]]; then
+if [[ "$FLOCK_PROFILE" == public ]]; then
   export PUBLIC_IP="${PUBLIC_IP:-103.48.90.246}"
   export RTC_LISTEN_IP="${RTC_LISTEN_IP:-172.16.0.2}" RTC_ANNOUNCED_IP="${RTC_ANNOUNCED_IP:-$PUBLIC_IP}"
 fi
 export SERVER_PORT="${SERVER_PORT:-7880}" DEMO_PORT="${DEMO_PORT:-7881}" RTC_PORT="${RTC_PORT:-50000}"
-export JETBRIDGE_DATA_DIR="${JETBRIDGE_DATA_DIR:-$ROOT/.dev/data}"
+export FLOCK_DATA_DIR="${FLOCK_DATA_DIR:-$ROOT/.dev/data}"
 export CONTROL_URL="${CONTROL_URL:-http://127.0.0.1:${CONTROL_PORT:-8020}}"
 export TURN_INSTALL_PREFIX="${TURN_INSTALL_PREFIX:-$ROOT/.dev/turn}"
 export TURN_HEALTH_FILE="$ROOT/.dev/turn-health.json"
-export JETBRIDGE_CREDENTIALS="${JETBRIDGE_CREDENTIALS:-$JETBRIDGE_DATA_DIR/backend-alpha.json}"
+export FLOCK_CREDENTIALS="${FLOCK_CREDENTIALS:-$FLOCK_DATA_DIR/backend-alpha.json}"
 running() {
   local name="$1" pid expected_cwd cmdline
   [[ -f ".dev/$name.pid" ]] || return 1
@@ -74,18 +74,18 @@ case "${1:-status}" in
     [[ ! -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]] || export CHECK_TURN=1
     node scripts/check-ports.mjs
     ./scripts/control-bench.sh start
-    for i in {1..100}; do [[ -f "$JETBRIDGE_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
+    for i in {1..100}; do [[ -f "$FLOCK_DATA_DIR/backend-alpha.json" ]] && break; sleep .1; done
     trap 'stop' ERR
     if [[ -x "$TURN_INSTALL_PREFIX/bin/turnserver" ]]; then
-      export TURN_SECRET_FILE="$JETBRIDGE_DATA_DIR/turn-secret"
+      export TURN_SECRET_FILE="$FLOCK_DATA_DIR/turn-secret"
       export TURN_URLS="${TURN_URLS:-turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=udp,turn:${PUBLIC_IP:-127.0.0.1}:$TURN_PORT?transport=tcp,turns:${PUBLIC_IP:-127.0.0.1}:$TURN_TLS_PORT?transport=tcp}"
       node scripts/configure-turn.mjs
       rm -f "$TURN_HEALTH_FILE"
-      setsid nohup python3 "$ROOT/scripts/turn-session-supervisor.py" run "$TURN_CLI_PORT" "$JETBRIDGE_DATA_DIR/turn-cli-password" "$TURN_HEALTH_FILE" "$TURN_INSTALL_PREFIX/bin/turnserver" "$ROOT/.dev/turnserver.conf" >.dev/turn.log 2>&1 < /dev/null & echo $! >.dev/turn.pid
-    elif [[ "$JETBRIDGE_PROFILE" == public ]]; then
+      setsid nohup python3 "$ROOT/scripts/turn-session-supervisor.py" run "$TURN_CLI_PORT" "$FLOCK_DATA_DIR/turn-cli-password" "$TURN_HEALTH_FILE" "$TURN_INSTALL_PREFIX/bin/turnserver" "$ROOT/.dev/turnserver.conf" >.dev/turn.log 2>&1 < /dev/null & echo $! >.dev/turn.pid
+    elif [[ "$FLOCK_PROFILE" == public ]]; then
       echo 'Run scripts/build-coturn.sh first'; exit 1
     fi
-    if [[ "$JETBRIDGE_PROFILE" == public ]]; then
+    if [[ "$FLOCK_PROFILE" == public ]]; then
       CLOUD="${CLOUDFLARED_BIN:-$(command -v cloudflared || true)}"
       if [[ -z "$CLOUD" ]]; then
         for candidate in "$HOME"/.t3/tools/cloudflared/*/linux-x64/cloudflared; do
@@ -114,7 +114,7 @@ case "${1:-status}" in
     for i in {1..50}; do if curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null 2>&1; then break; fi; sleep .1; done
     curl -fsS "http://127.0.0.1:$DEMO_PORT/config" >/dev/null
     [[ ! -f .dev/public-url ]] || cat .dev/public-url
-    echo "Jetbridge ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"
+    echo "Flock ready: http://127.0.0.1:$DEMO_PORT (logs/PIDs: $ROOT/.dev)"
     ;;
   stop)
     stop
@@ -124,7 +124,7 @@ case "${1:-status}" in
     fi
     state=$(systemctl --user show "$unit" --property=ActiveState --value 2>/dev/null || true)
     [[ "$state" != active && "$state" != deactivating ]] || { echo "Owned unit still $state"; exit 1; }
-    # Control DB/Redis are shared with Jetbridge's local Central. Keep them up.
+    # Control DB/Redis are shared with Flock's local Central. Keep them up.
     echo 'Dev stack stopped (owned processes and transient unit reaped)'
     ;;
   status) ./scripts/control-bench.sh status; for name in server demo turn tunnel; do if running "$name"; then echo "$name running PID $(cat ".dev/$name.pid")"; else echo "$name stopped"; fi; done ;;

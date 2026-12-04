@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {RoomData} from '../packages/server/src/room-data.js';
 import type {Grant} from '../packages/server/src/auth.js';
-const grant=(subject:string,role:Grant['role']='member'):Grant=>({v:1,iss:'jetbridge-local',aud:'jetbridge-participant',project:'p',room:'r',session:'s',incarnation:1,connection:subject,endpoint:subject,subject,role,role_policy:true,jti:subject,exp:Date.now()/1000+300,actions:['read_data','send_data','manage_data']});
+const grant=(subject:string,role:Grant['role']='member'):Grant=>({v:1,iss:'flock-local',aud:'flock-participant',project:'p',room:'r',session:'s',incarnation:1,connection:subject,endpoint:subject,subject,role,role_policy:true,jti:subject,exp:Date.now()/1000+300,actions:['read_data','send_data','manage_data']});
 const host=grant('host','host'),member=grant('member');
 test('authorized room data stamps and sequences history, restriction takes effect immediately',()=>{
  const data=new RoomData();
@@ -56,7 +56,7 @@ test('size, rate, schema, history and stale cursor bounds fail closed',()=>{
 });
 
 test('SDK reconciles snapshot, notices during replay and repeated notices without duplication',async()=>{
- const {RoomDataClient}=await import('../packages/sdk-core/src/room-data.js');
+ const {RoomDataClient}=await import('../packages/core/src/room-data.js');
  const server=new RoomData();server.configure(host,'chat',{mode:'append',write:'all'});
  let duringReplay=true;
  const client=new RoomDataClient(async(method,b:any)=>{

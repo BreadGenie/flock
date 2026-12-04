@@ -27,7 +27,7 @@ test('bounded lease renewal preserves exact media past its native horizon under 
    await p.goto('http://127.0.0.1:7881');
    if(!i)await p.evaluate(()=>{const ctx=new AudioContext(),osc=ctx.createOscillator(),dest=ctx.createMediaStreamDestination();osc.connect(dest);osc.start();navigator.mediaDevices.getUserMedia=async()=>{await ctx.resume();return dest.stream.clone();};});
    await p.locator('#room').fill(room);await p.locator('#subject').fill(i?'listener':'source');await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');
-   if(!i)await p.locator('#mic').click();else await p.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
+   if(!i)await p.locator('#mic').click();else await p.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
   }
   await expect.poll(async()=>(await sampleInbound(pages[1])).some((s:any)=>s.bytesReceived>0)).toBe(true);
   const connect=async(subject:string,actions:string[])=>{

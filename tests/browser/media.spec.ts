@@ -36,7 +36,7 @@ test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", asy
   const stats = async (page: typeof a) =>
     page.evaluate(
       async () =>
-        (await (window as any).jetbridge.inboundStats()) as {
+        (await (window as any).finch.inboundStats()) as {
           kind: string;
           bytesReceived: number;
         }[],
@@ -64,7 +64,7 @@ test("two packed-SDK clients exchange audio/video, screen and leave/rejoin", asy
     console.log("Inbound RTP increasing:", JSON.stringify(await stats(page)));
   }
   for (const page of [a, b]) {
-    const pairs = await page.evaluate(() => (window as any).jetbridge.selectedCandidates());
+    const pairs = await page.evaluate(() => (window as any).finch.selectedCandidates());
     console.log("Selected candidates:", JSON.stringify(pairs));
     expect(pairs).toHaveLength(2);
     for (const pair of pairs) {
@@ -104,7 +104,7 @@ test("packed SDK reports typed cross-project and wrong-room authorization errors
   const { readFileSync } = await import("node:fs");
   const credentials = JSON.parse(
     readFileSync(
-      `${process.env.JETBRIDGE_DATA_DIR ?? ".dev/data"}/credentials.json`,
+      `${process.env.FLOCK_DATA_DIR ?? ".dev/data"}/credentials.json`,
       "utf8",
     ),
   );
@@ -124,7 +124,7 @@ test("packed SDK reports typed cross-project and wrong-room authorization errors
   ]) {
     const error = await page.evaluate(
       async ({ token, project, room, url }) => {
-        const call = (window as any).jetbridge;
+        const call = (window as any).finch;
         await call.connect(url);
         try {
           await call.join({ token, project, room });

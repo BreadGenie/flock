@@ -1,0 +1,32 @@
+"""Local issuer only; no Central or Suite dependency."""
+import json
+import os
+import secrets
+from pathlib import Path
+import frappe
+from flock_control.authority.operations import insert
+import hashlib
+
+def run():
+    directory = Path(os.environ['FLOCK_DATA_DIR'])
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = directory / 'credentials.json'
+    if not path.exists():
+        value = dict(projects=[dict(id=p, secret=secrets.token_hex(32)) for p in ('alpha','beta')])
+        path.write_text(json.dumps(value)); path.chmod(0o600)
+    value = json.loads(path.read_text())
+    for item in value['projects']:
+        project = item['id']
+        if not frappe.db.exists('Project', project):
+            insert('Project', project, resource_version=0, status='active')
+        hashed = hashlib.sha256(item['secret'].encode()).hexdigest()
+        if not frappe.db.exists('Backend Credential', hashed):
+            insert('Backend Credential', hashed, project=project, secret_hash=hashed, status='active')
+        backend = directory / f'backend-{project}.json'
+        backend.write_text(json.dumps(item)); backend.chmod(0o600)
+    path.chmod(0o600)
+    fleet = directory / 'fleet-secret'
+    if not fleet.exists():
+        fleet.write_text(secrets.token_hex(32))
+    fleet.chmod(0o600)
+    frappe.db.commit()

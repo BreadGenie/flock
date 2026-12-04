@@ -8,7 +8,7 @@ import {metering} from '../packages/server/src/metering/gateway.js';
 
 test('connected duration observations continue while checkpoint acceptance is held',async()=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/cadence-'));
- const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  let release!:()=>void;const held=new Promise<void>(r=>release=r);const rows:any[]=[];
  let entered!:()=>void;const sending=new Promise<void>(r=>entered=r);
  // Native transport adapter and control acceptance are the module boundaries.
@@ -20,13 +20,13 @@ test('connected duration observations continue while checkpoint acceptance is he
   const duration=rows.filter(r=>r.leg_type==='duration');
   assert.ok(duration.length>=3,`only ${duration.length} duration checkpoints while delivery was held`);
   assert.ok(Number(duration.at(-1).cumulative)>=1500);
- }finally{release();await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+ }finally{release();await meter.close();if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
 
 
 test('an attachment after authority expiry emits no reversed byte window',async()=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/expired-meter-'));
- const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  const rows:any[]=[];
  const transport=Object.assign(new EventEmitter(),{id:'expired',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
  const meter=metering({call:async(_,body)=>{rows.push(...body.checkpoints);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'expired');
@@ -35,12 +35,12 @@ test('an attachment after authority expiry emits no reversed byte window',async(
   await delay(1100);await meter.close();
   assert.ok(rows.every(r=>r.window_end>=r.window_start),JSON.stringify(rows));
   assert.equal(rows.length,0,'no authorized interval exists to checkpoint');
- }finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+ }finally{if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
 
 test('state changes publish durable evidence without moving the native observation cadence',async()=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/event-cadence-'));
- const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  let reads=0;
  const transport=Object.assign(new EventEmitter(),{id:'events',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{reads++;return [{bytesSent:1000}];}});
  const meter=metering({call:async(_,body)=>({results:body.checkpoints.map(()=>({accepted:true}))})},'events');
@@ -49,12 +49,12 @@ test('state changes publish durable evidence without moving the native observati
   transport.emit('iceselectedtuplechange');transport.emit('icestatechange');transport.emit('dtlsstatechange');
   await delay(100);
   assert.equal(reads,0,'state events must not introduce earlier counter baselines or extra eligible duration');
- }finally{await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+ }finally{await meter.close();if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
 
 test('transport replacement keeps the connection duration cumulative monotonic',async()=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/replacement-cadence-'));
- const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  const rows:any[]=[];
  const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:1000}]});
  const a=transport('old'),b=transport('new');
@@ -65,12 +65,12 @@ test('transport replacement keeps the connection duration cumulative monotonic',
   meter.track(b as any,binding);await delay(1700);await meter.close();
   const duration=rows.filter(r=>r.leg_type==='duration');assert.ok(duration.length>=4);
   for(let i=1;i<duration.length;i++)assert.ok(BigInt(duration[i].cumulative)>=BigInt(duration[i-1].cumulative),'replacement reused a source identity with a reset counter');
- }finally{if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+ }finally{if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
 
 test('one sampler pass stages one contiguous connection interval across overlapping native transports',{timeout:10000},async()=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/union-cadence-'));
- const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  let resolve!: (rows:any[])=>void;const observed=new Promise<any[]>(r=>resolve=r);
  const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>{await delay(2);return [{bytesSent:1000}];}});
  const meter=metering({call:async(_,body)=>{const duration=body.checkpoints.filter((r:any)=>r.leg_type==='duration');if(duration.length)resolve(duration);return {results:body.checkpoints.map(()=>({accepted:true}))};}},'union-cadence');
@@ -80,12 +80,12 @@ test('one sampler pass stages one contiguous connection interval across overlapp
   const duration=await observed;
   assert.equal(duration.length,1,'the two overlapping transports belong to one connection observation in this pass');
   assert.equal(duration[0].source_id.startsWith('connection-c-duration-'),true);
- }finally{await meter.close();if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
+ }finally{await meter.close();if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;rmSync(dir,{recursive:true,force:true});}
 });
 
 test('one SFU egress counter follows the transport across direct and relay paths',async t=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/sfu-egress-'));
- const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,10,14)});
  let sent=100;
  const transport=Object.assign(new EventEmitter(),{id:'send',closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:sent}]});
@@ -112,14 +112,14 @@ test('one SFU egress counter follows the transport across direct and relay paths
   assert.equal(rows.filter(r=>r.leg_type==='sfu_egress').at(-1)?.cumulative,'240');
   assert.equal(rows.filter(r=>['direct','turn'].includes(r.leg_type)).length,0);
  }finally{
-  if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;
+  if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;
   rmSync(dir,{recursive:true,force:true});
  }
 });
 
 test('renewal extends SFU egress for both transports sharing a grant',async t=>{
  const dir=mkdtempSync(join(process.cwd(),'.dev/renewed-egress-'));
- const saved=process.env.JETBRIDGE_DATA_DIR;process.env.JETBRIDGE_DATA_DIR=dir;
+ const saved=process.env.FLOCK_DATA_DIR;process.env.FLOCK_DATA_DIR=dir;
  t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,10,14)});
  let sent=100;
  const transport=(id:string)=>Object.assign(new EventEmitter(),{id,closed:false,dtlsState:'connected',iceState:'connected',iceSelectedTuple:{remotePort:51000},getStats:async()=>[{bytesSent:sent}]});
@@ -143,7 +143,7 @@ test('renewal extends SFU egress for both transports sharing a grant',async t=>{
    assert.equal(last?.cumulative,'120',id+' transport crossed the original grant expiry');
   }
  }finally{
-  if(saved===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=saved;
+  if(saved===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=saved;
   rmSync(dir,{recursive:true,force:true});
  }
 });

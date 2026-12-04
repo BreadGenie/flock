@@ -1,5 +1,5 @@
 import {AuthError} from '../auth.js';
-import type {CaptionStatus,CaptionText} from '@jetbridge/processing-protocol';
+import type {CaptionStatus,CaptionText} from '@flock/processing-protocol';
 
 type Speaker={connection:string;subject:string;displayName:string};
 export type CaptionSource={id:string;speaker:()=>Speaker|undefined};

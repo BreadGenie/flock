@@ -67,7 +67,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   const sample=sampleInbound;
   if(mode!=='never')await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
-  const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const originalSend=inventory.transports.find((t:any)=>t.direction==='send').id;const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
+  const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).finch.mediaInventory());const originalSend=inventory.transports.find((t:any)=>t.direction==='send').id;const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
   let originalRelay:number|undefined;
   if(forcedRelay){
     expect(healthyAudio.producerId).toBe(inventory.producers.find((p:any)=>p.kind==='audio').id);
@@ -86,20 +86,20 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     });
     await b.waitForTimeout(1000);
     for(const [page,old] of [[a,x],[b,y.filter((s:any)=>s.kind!=='video')]] as const){
-      const next=await sample(page);const inventory=page===b?await a.evaluate(async()=> (window as any).jetbridge.mediaInventory()):undefined;if(page===b&&(mode==='transport'||mode==='permanent')&&!inventory.transports.some((t:any)=>t.id===originalSend))continue;expect(old).toHaveLength(page===a?2:1);
+      const next=await sample(page);const inventory=page===b?await a.evaluate(async()=> (window as any).finch.mediaInventory()):undefined;if(page===b&&(mode==='transport'||mode==='permanent')&&!inventory.transports.some((t:any)=>t.id===originalSend))continue;expect(old).toHaveLength(page===a?2:1);
       for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId)??((mode==='transport'||mode==='permanent')&&page===b?next.find((v:any)=>v.producerId===inventory?.producers.find((p:any)=>p.kind===r.kind)?.id):undefined);expect(v).toBeTruthy();if(v.producerId!==r.producerId){expect(v.bytesReceived).toBeGreaterThan(0);continue;}expectMediaProgress(r,v);}
     }
   };
   if(mode!=="never")for(let i=0;i<7;i++)await unaffected();
-  if(mode!=="never")expect(await a.evaluate(()=>(window as any).jetbridge.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
+  if(mode!=="never")expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   // Different counter origins need not share an offset. Expose one genuine
   // native counter with a deliberate observation offset, then restore SFU ingress.
-  if(mode==='encoder'){const values=await a.evaluate(()=>(window as any).jetbridge.mediaHealth());expect(values.find((p:any)=>p.id===affected.producerId).packets).toBeGreaterThan(1000000);console.log('COUNTER_ORIGIN_OFFSET_OBSERVED');hideIngress=false;await a.evaluate(()=>{(window as any).counterOffset=false;});}
+  if(mode==='encoder'){const values=await a.evaluate(()=>(window as any).finch.mediaHealth());expect(values.find((p:any)=>p.id===affected.producerId).packets).toBeGreaterThan(1000000);console.log('COUNTER_ORIGIN_OFFSET_OBSERVED');hideIngress=false;await a.evaluate(()=>{(window as any).counterOffset=false;});}
   if(mode==='missing'){hideSourceStats=true;await a.evaluate(()=>{(window as any).hideSourceStats=true;});}
   await a.evaluate(async()=>{(window as any).staticVideo=false;});
   if(mode==='missing'){
     for(let i=0;i<5;i++)await unaffected();
-    const health=await a.evaluate(()=>(window as any).jetbridge.mediaHealth());
+    const health=await a.evaluate(()=>(window as any).finch.mediaHealth());
     expect(health.find((p:any)=>p.id===affected.producerId)).toMatchObject({state:'unknown',attempts:0});
     hideSourceStats=false;await a.evaluate(()=>{(window as any).hideSourceStats=false;});
   }
@@ -109,7 +109,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     await unaffected();await unaffected();
     const pauseMs=Date.now()-start;
     await a.evaluate(async()=>{const w=window as any,sender=w.pauseSender as RTCRtpSender;const params=sender.getParameters();params.encodings.forEach(e=>e.active=true);await sender.setParameters(params);await sender.replaceTrack(w.pauseTrack);});
-    const report=JSON.parse(await a.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
+    const report=JSON.parse(await a.evaluate(async()=>(window as any).finch.exportDiagnostics()));
     console.log('SHORT_PAUSE_PROOF',JSON.stringify({pauseMs,recovery:report.recovery}));
     expect(report.recovery).toEqual([]);
     await progressUntil(5000,unaffected,async()=>(await sample(b)).some((s:any)=>s.producerId===affected.producerId&&s.consumerId===affected.consumerId&&s.framesDecoded>paused.framesDecoded));
@@ -118,20 +118,20 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   if(mode!=="never")await unaffected();const stopped=(await sample(b)).find((s:any)=>s.producerId===affected.producerId);if(mode!=="never")await unaffected();if(mode!=="never")expect((await sample(b)).find((s:any)=>s.producerId===affected.producerId).bytesReceived).toBe(stopped.bytesReceived);
   if(mode==='permanent'){
     await progressUntil(45000,unaffected,async()=> (await a.locator('#status').textContent())?.includes('media_recovery_exhausted')??false);
-    const report=JSON.parse(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));
+    const report=JSON.parse(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));
     expect(report.recovery.map((e:any)=>e.action)).toEqual(['replace_track','restart_send_ice','republish','replace_send_transport','exhausted']);
     console.log('sender permanent give-up/observed ms',report.recovery.find((e:any)=>e.action==='exhausted').at-start,Date.now()-start);
     const count=report.recovery.length;
-    const inventory=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const audioId=inventory.producers.find((p:any)=>p.kind==='audio').id;
+    const inventory=await a.evaluate(async()=> (window as any).finch.mediaInventory());const audioId=inventory.producers.find((p:any)=>p.kind==='audio').id;
     await progressUntil(15000,unaffected,async()=> (await sample(b)).some((s:any)=>s.producerId===audioId&&s.bytesReceived>0));
     for(let i=0;i<4;i++){const before=(await sample(b)).find((s:any)=>s.producerId===audioId);await unaffected();expectMediaProgress(before,(await sample(b)).find((s:any)=>s.producerId===audioId));}
-    expect(JSON.parse(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics())).recovery).toHaveLength(count);return;
+    expect(JSON.parse(await a.evaluate(async()=> (window as any).finch.exportDiagnostics())).recovery).toHaveLength(count);return;
   }
   // A republish can leak one frame before the old-transport fault is reapplied.
   // Full transport recovery requires a new native send transport as well as decode.
-  await progressUntil(35000,unaffected,async()=>{const rows=await sample(b);const current=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const expected=current.producers.find((p:any)=>p.kind==='video')?.id;if(mode==='transport'&&current.transports.some((t:any)=>t.id===originalSend))return false;return rows.some((s:any)=>s.producerId===expected&&(mode!=='transport'||s.producerId!==affected.producerId)&&s.framesDecoded>(mode==='transport'||mode==='never'?0:stopped.framesDecoded)&&s.bytesReceived>(mode==='transport'||mode==='never'?0:stopped.bytesReceived)&&(typeof stopped?.totalAudioEnergy!=='number'||s.totalAudioEnergy>stopped.totalAudioEnergy));});
-  const repairMs=Date.now()-start;const report=JSON.parse(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));if(mode==='transport')console.log('SENDER_PHASE_PROOF',JSON.stringify({mode,start,repairMs,recovery:report.recovery,phases:report.recoveryPhases,layers}));if(mode==='transport')expect(repairMs).toBeLessThan(9000);const attempt=report.recovery.find((e:any)=>e.id===affected.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();if(mode==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_send_transport')).toBe(true);console.log('sender',mode,'detection/repair ms',attempt.at-start,repairMs);
-  for(let i=0;i<3;i++){const x=await sample(b);await unaffected();const y=await sample(b);if(mode==='transport'){const current=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());for(const p of current.producers){const old=x.find((r:any)=>r.producerId===p.id),next=y.find((r:any)=>r.producerId===p.id);expect(next.bytesReceived).toBeGreaterThan(old.bytesReceived);if(p.kind==='video')expect(next.framesDecoded).toBeGreaterThan(old.framesDecoded);}continue;}expect(y.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived).toBeGreaterThan(x.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived);expect(y.find((s:any)=>s.kind==='video').bytesReceived).toBeGreaterThan(x.find((s:any)=>s.kind==='video').bytesReceived);}
+  await progressUntil(35000,unaffected,async()=>{const rows=await sample(b);const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());const expected=current.producers.find((p:any)=>p.kind==='video')?.id;if(mode==='transport'&&current.transports.some((t:any)=>t.id===originalSend))return false;return rows.some((s:any)=>s.producerId===expected&&(mode!=='transport'||s.producerId!==affected.producerId)&&s.framesDecoded>(mode==='transport'||mode==='never'?0:stopped.framesDecoded)&&s.bytesReceived>(mode==='transport'||mode==='never'?0:stopped.bytesReceived)&&(typeof stopped?.totalAudioEnergy!=='number'||s.totalAudioEnergy>stopped.totalAudioEnergy));});
+  const repairMs=Date.now()-start;const report=JSON.parse(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));if(mode==='transport')console.log('SENDER_PHASE_PROOF',JSON.stringify({mode,start,repairMs,recovery:report.recovery,phases:report.recoveryPhases,layers}));if(mode==='transport')expect(repairMs).toBeLessThan(9000);const attempt=report.recovery.find((e:any)=>e.id===affected.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();if(mode==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_send_transport')).toBe(true);console.log('sender',mode,'detection/repair ms',attempt.at-start,repairMs);
+  for(let i=0;i<3;i++){const x=await sample(b);await unaffected();const y=await sample(b);if(mode==='transport'){const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());for(const p of current.producers){const old=x.find((r:any)=>r.producerId===p.id),next=y.find((r:any)=>r.producerId===p.id);expect(next.bytesReceived).toBeGreaterThan(old.bytesReceived);if(p.kind==='video')expect(next.framesDecoded).toBeGreaterThan(old.framesDecoded);}continue;}expect(y.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived).toBeGreaterThan(x.find((s:any)=>s.producerId===healthyAudio.producerId).bytesReceived);expect(y.find((s:any)=>s.kind==='video').bytesReceived).toBeGreaterThan(x.find((s:any)=>s.kind==='video').bytesReceived);}
   if(forcedRelay){
     expect(report.recovery.some((e:any)=>e.id===affected.producerId&&e.action==='restart_send_ice')).toBe(true);
     const relay=await readSendRelay(false);
@@ -140,7 +140,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     console.log('RESTARTED_SEND_RELAY',relay!.port);
   }
   if(mode==='post-pause'){
-    const count=JSON.parse(await a.evaluate(async()=>(window as any).jetbridge.exportDiagnostics())).recovery.length;
+    const count=JSON.parse(await a.evaluate(async()=>(window as any).finch.exportDiagnostics())).recovery.length;
     const before=(await sample(b)).find((s:any)=>s.kind==='video');
     const restore=a.evaluate(async()=>{
       const w=window as any;
@@ -155,7 +155,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     await unaffected();await unaffected();const pauseMs=await restore;
     const restored=forcedRelay?(await sample(b)).find((s:any)=>s.kind==='video'):before;
     expect(restored).toMatchObject({producerId:before.producerId,consumerId:before.consumerId});
-    const report=JSON.parse(await a.evaluate(async()=>(window as any).jetbridge.exportDiagnostics()));
+    const report=JSON.parse(await a.evaluate(async()=>(window as any).finch.exportDiagnostics()));
     console.log('POST_REPAIR_PAUSE_PROOF',JSON.stringify({pauseMs,before:count,after:report.recovery.length,recovery:report.recovery}));
     expect(report.recovery).toHaveLength(count);
     await progressUntil(5000,unaffected,async()=>(await sample(b)).some((s:any)=>s.producerId===before.producerId&&s.consumerId===before.consumerId&&s.framesDecoded>restored.framesDecoded));
@@ -163,7 +163,7 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
   if(turnLog){
     const mic=(await sample(b)).find((s:any)=>s.kind==='audio');
     expectMediaProgress(healthyAudio,mic);
-    const current=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());
+    const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());
     expect(current.producers.find((p:any)=>p.kind==='audio').id).toBe(healthyAudio.producerId);
     expect(current.transports.find((t:any)=>t.direction==='send').id).toBe(originalSend);
     // Read only this test's window. Keep protocol log contents out of reports.
@@ -179,5 +179,5 @@ for(const scenario of ['stopped','encoder','never','missing','brief','post-pause
     expect(rejections,'TURN ALLOCATE 486 responses').toBe(0);
   }
   const after=await sample(a);expect(reverse.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived))).toBe(true);
- }catch(error){console.log('FAULT ERROR',String(error));console.log('SENDER_LAYER_PROOF',JSON.stringify({mode,layers}));console.log(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await turnLog?.close();await context.close();}
+ }catch(error){console.log('FAULT ERROR',String(error));console.log('SENDER_LAYER_PROOF',JSON.stringify({mode,layers}));console.log(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));throw error;}finally{await turnLog?.close();await context.close();}
 });

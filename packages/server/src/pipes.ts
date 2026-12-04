@@ -44,7 +44,7 @@ export class RoomPipes{
  async acquire(origin:Origin,destination:ExecutionShard,reference:string){
   const publicationDeadline=()=>Math.min(origin.authority(),origin.shard.lease,destination.lease);
   const authorize=()=>{
-   if(publicationDeadline()<=bootMs())throw Error('jetbridge_deadline_expired');
+   if(publicationDeadline()<=bootMs())throw Error('flock_deadline_expired');
    if(this.stopped||origin.producer.closed||destination.router.closed)throw Error('Publication unavailable');
    return publicationDeadline();
   };

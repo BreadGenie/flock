@@ -20,7 +20,7 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
     expect(readlinkSync(`/proc/${pid}/cwd`)).toBe(resolve(repoRoot));
     process.kill(pid,kind);
   };
-  const credential=JSON.parse(readFileSync(resolve(process.env.JETBRIDGE_DATA_DIR ?? resolve(repoRoot,'.dev/data'),'backend-alpha.json'),'utf8'));
+  const credential=JSON.parse(readFileSync(resolve(process.env.FLOCK_DATA_DIR ?? resolve(repoRoot,'.dev/data'),'backend-alpha.json'),'utf8'));
   const context=await browser.newContext({permissions:['camera','microphone']});
   const pages=[await context.newPage(),await context.newPage()];
   const room='fault-'+Date.now();
@@ -31,13 +31,13 @@ test('SIGSTOP gateway loses the affected Worker and its live neighbouring public
       const grant=await res.json();
       await page.goto(demo);
       await page.evaluate(async({grant,server})=>{
-        const call=(window as any).jetbridge;
+        const call=(window as any).finch;
         await call.connect(server.replace('http:','ws:')+'/signal');
         await call.join(grant);
         await call.publishCamera();
       },{grant,server});
     }
-    const bytes=async()=>Promise.all(pages.map(page=>page.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).reduce((n:number,s:any)=>n+s.bytesReceived,0))));
+    const bytes=async()=>Promise.all(pages.map(page=>page.evaluate(async()=> (await (window as any).finch.inboundStats()).reduce((n:number,s:any)=>n+s.bytesReceived,0))));
     // SDK camera method names are verified by the ordinary browser suite.
     await expect.poll(async()=>Math.min(...await bytes())).toBeGreaterThan(0);
     const initial=await bytes();

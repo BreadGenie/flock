@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Execute via ssh on the explicitly authorized experiment host only.
 set -euxo pipefail
-work=/tmp/jetbridge-scale-64b99a7
+work=/tmp/flock-scale-64b99a7
 [[ -d "$work" && -f "$work/runtime.tgz" ]]
 hostname
 uname -a
@@ -16,7 +16,7 @@ cleanup() {
   set +e
   sysctl -w net.core.rmem_max="$rmem" net.core.wmem_max="$wmem"
   sysctl net.core.rmem_max net.core.wmem_max
-  docker rm -f jetbridge-scale-64b99a7
+  docker rm -f flock-scale-64b99a7
   if [[ -z "$had_image" ]]; then docker image rm "$image"; fi
   rm -rf -- "$work"
   docker ps -a --no-trunc
@@ -39,7 +39,7 @@ PY
 }
 grants
 docker pull "$image"
-run() { docker run --rm --name jetbridge-scale-64b99a7 --network none --memory 2g --pids-limit 64 -v "$work:/work" -w /work -e SOURCE_SHA=1d76e7b -e N="$1" -e BURST="${2:-1}" -e BUFFER=16777216 -e SECONDS=5 "$image" node tests/load/rtp.mjs; }
+run() { docker run --rm --name flock-scale-64b99a7 --network none --memory 2g --pids-limit 64 -v "$work:/work" -w /work -e SOURCE_SHA=1d76e7b -e N="$1" -e BURST="${2:-1}" -e BUFFER=16777216 -e SECONDS=5 "$image" node tests/load/rtp.mjs; }
 for n in 2 25 100 250 500 1000; do run "$n"; done
 run 250 20
 # Preserve any pre-existing ceiling higher than requested test ceiling.

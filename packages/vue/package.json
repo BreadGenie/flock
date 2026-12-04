@@ -1,5 +1,5 @@
 {
-  "name": "@jetbridge/vue",
+  "name": "@finch/vue",
   "version": "0.1.0",
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -13,7 +13,7 @@
     }
   },
   "dependencies": {
-    "@jetbridge/sdk-core": "0.1.0"
+    "@finch/core": "0.1.0"
   },
   "peerDependencies": {
     "vue": "^3.5.0"

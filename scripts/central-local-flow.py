@@ -9,9 +9,9 @@ from uuid import uuid4
 from decimal import Decimal
 
 import frappe
-from jetbridge_control.metering.central import Central, PREFIX
-from jetbridge_control.metering.ledger import OCTET_UNITS, revision
-from jetbridge_control.authority.operations import insert
+from flock_control.metering.central import Central, PREFIX
+from flock_control.metering.ledger import OCTET_UNITS, revision
+from flock_control.authority.operations import insert
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT / '.dev/control-bench/sites')
@@ -32,8 +32,8 @@ try:
         frappe.db.commit()
     elif action == 'cleanup':
         import re
-        from jetbridge_control.benchmark_cleanup import pending_projects,delete_project_rows
-        from jetbridge_control.authority.operations import lock
+        from flock_control.benchmark_cleanup import pending_projects,delete_project_rows
+        from flock_control.authority.operations import lock
         if not re.fullmatch(r'central-[0-9a-f-]{36}',project):raise ValueError('not_a_central_fixture')
         path=ROOT / f'.dev/data/backend-{project}.json'
         credential=json.loads(path.read_text())
@@ -45,7 +45,7 @@ try:
         # This fixture issues credentials only for the live local gateway.
         # Check both live gateway data directories, without opening spools
         # retained from unrelated browser fixtures.
-        gateway_data = Path(os.environ.get('JETBRIDGE_DATA_DIR', ROOT / '.dev/data'))
+        gateway_data = Path(os.environ.get('FLOCK_DATA_DIR', ROOT / '.dev/data'))
         pilot_data = ROOT / '.dev/suite-pilot/data'
         if any(project in pending_projects(path) for path in (gateway_data, pilot_data)):
             print('retained_pending');sys.exit(0)
@@ -69,11 +69,11 @@ try:
             mode,unit=family.split()
             quantity=Decimal(seal['commercial_units']['outbound_gb' if unit=='GB' else 'connection_minutes']).quantize(Decimal('0.000000001'))
             assert quantity>0
-            service = 'Jetbridge ' + family
+            service = 'Flock ' + family
             payload = dict(service=service, quantity=str(quantity), cluster=None, sequence=7, period=period)
             # Dedicated Project's seal is a delta for Incremental. For Authoritative
             # use this local service's running period total across repeated flow runs.
-            frappe.init(site='central.jetbridge.localhost'); frappe.connect()
+            frappe.init(site='central.flock.localhost'); frappe.connect()
             subject = config['subscriptions'][family]['service_subject']
             def total():
                 rows = frappe.get_all('Usage Rollup', filters=dict(resource_id=subject, period_start=period+'-01'), fields=['quantity','sequence'])
@@ -101,7 +101,7 @@ try:
             assert abs(used()-(baseline+2*quantity))<=Decimal('0.000000001')
             assert adapter.report(lost)['state'] == 'recorded'
             assert abs(used()-(baseline+2*quantity))<=Decimal('0.000000001')
-            frappe.init(site='central.jetbridge.localhost'); frappe.connect()
+            frappe.init(site='central.flock.localhost'); frappe.connect()
             after = total()
             expected = baseline + 2 * quantity
             assert Decimal(str(after.quantity)) == expected, (after, expected)

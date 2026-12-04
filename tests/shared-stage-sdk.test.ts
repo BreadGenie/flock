@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,WebSocket} from 'ws';
-import {Call} from '../packages/sdk-core/src/index.js';
-import {MeetingSession} from '../packages/sdk-core/src/session.js';
+import {Call} from '../packages/core/src/index.js';
+import {MeetingSession} from '../packages/core/src/session.js';
 
 // SDK shared-stage snapshot: red before batch 8.
 test('Call tracks the versioned epoch-gated shared stage and MeetingSession exposes it',async()=>{

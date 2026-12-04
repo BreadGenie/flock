@@ -19,19 +19,19 @@ test('live microphone with detached RTP sender is repaired without interrupting 
   await a.evaluate(()=>{const button=document.createElement('button');button.id='start-oscillator';button.textContent='Start test audio';button.onclick=()=>{void (window as any).oscillator.resume();};document.body.append(button);});
   await a.locator('#start-oscillator').click();
   await expect.poll(()=>a.evaluate(()=>(window as any).oscillator.state)).toBe('running');
-  const sample=(p:typeof a)=>p.evaluate(async()=> (window as any).jetbridge.inboundStats());
+  const sample=(p:typeof a)=>p.evaluate(async()=> (window as any).finch.inboundStats());
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const before=await sample(b),reverse=await sample(a);const audio=before.find((s:any)=>s.kind==='audio'),video=before.find((s:any)=>s.kind==='video');
   await a.evaluate(async()=>{await (window as any).oscillator.suspend();});
   await a.evaluate(async()=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='audio');if(!sender)throw Error('No native audio sender');await sender.replaceTrack(null);});
   // Silence with flat RTP is intentionally ineligible (DTX-safe negative control).
   await b.waitForTimeout(6500);
-  expect(await a.evaluate(()=>(window as any).jetbridge.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
+  expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   const stopped=(await sample(b)).find((s:any)=>s.producerId===audio.producerId);await b.waitForTimeout(1100);expect((await sample(b)).find((s:any)=>s.producerId===audio.producerId).bytesReceived).toBe(stopped.bytesReceived);
   const start=Date.now();
   await a.evaluate(async()=>{await (window as any).oscillator.resume();});
   await expect.poll(async()=>{const rows=await sample(b);const movingVideo=rows.find((s:any)=>s.producerId===video.producerId);expect(movingVideo.consumerId).toBe(video.consumerId);expect(movingVideo.framesDecoded).toBeGreaterThan(video.framesDecoded);return rows.some((s:any)=>s.kind==='audio'&&s.bytesReceived>stopped.bytesReceived&&(typeof stopped.totalAudioEnergy!=='number'||s.totalAudioEnergy>stopped.totalAudioEnergy));},{timeout:15000}).toBe(true);
-  const repairMs=Date.now()-start;const report=JSON.parse(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));const attempt=report.recovery.find((e:any)=>e.id===audio.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();console.log('sender detection/repair ms',attempt.at-start,repairMs);
+  const repairMs=Date.now()-start;const report=JSON.parse(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));const attempt=report.recovery.find((e:any)=>e.id===audio.producerId&&e.action==='replace_track');expect(attempt).toBeTruthy();console.log('sender detection/repair ms',attempt.at-start,repairMs);
   for(let i=0;i<3;i++){const x=await sample(b);await b.waitForTimeout(1000);const y=await sample(b);expect(y.find((s:any)=>s.producerId===video.producerId).framesDecoded).toBeGreaterThan(x.find((s:any)=>s.producerId===video.producerId).framesDecoded);expect(y.find((s:any)=>s.kind==='audio').bytesReceived).toBeGreaterThan(x.find((s:any)=>s.kind==='audio').bytesReceived);}
   const after=await sample(a);expect(reverse.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived))).toBe(true);
  }finally{await context.close();}

@@ -13,7 +13,7 @@ test('a large-room storm gets room_busy before joining an unbounded control queu
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const c of req)body+=c;
   if(req.url?.endsWith('/admit')){entered();await hold;}
-  const result=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});res.statusCode=result.status;if(result.headers.get('server-timing'))res.setHeader('server-timing',result.headers.get('server-timing')!);res.end(await result.text());
+  const result=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});res.statusCode=result.status;if(result.headers.get('server-timing'))res.setHeader('server-timing',result.headers.get('server-timing')!);res.end(await result.text());
  });
  let app:Awaited<ReturnType<typeof start>>|undefined;const sockets:WebSocket[]=[];let timer:NodeJS.Timeout|undefined;
  t.after(async()=>{clearTimeout(timer);release();for(const ws of sockets)ws.terminate();try{await app?.close();}finally{try{await closeHttp(proxy);}finally{if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;}}});

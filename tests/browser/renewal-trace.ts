@@ -102,7 +102,7 @@ export function startRenewalTrace() {
   const lastParameters = new Map<string, string>();
   const poll = async () => {
     try {
-      const demand = [...w.jetbridge.senderDemand.entries()];
+      const demand = [...w.finch.senderDemand.entries()];
       const demandKey = JSON.stringify(demand);
       if (demandKey !== lastDemand) {
         lastDemand = demandKey;
@@ -110,8 +110,8 @@ export function startRenewalTrace() {
       }
       for (const pc of w.peers as RTCPeerConnection[]) {
         const index = identify(pc);
-        const tracks = Object.entries(w.jetbridge.localTracks()) as [string, MediaStreamTrack][];
-        const cameras = [...w.jetbridge.publications.entries()]
+        const tracks = Object.entries(w.finch.localTracks()) as [string, MediaStreamTrack][];
+        const cameras = [...w.finch.publications.entries()]
           .filter(([source, producer]) => source === 'camera' && pc.getSenders().includes(producer.rtpSender)) as
           [string, {id: string; track: MediaStreamTrack; rtpSender: RTCRtpSender}][];
         for (const [, camera] of cameras) {

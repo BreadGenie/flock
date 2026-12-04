@@ -63,19 +63,19 @@ for(let iteration=0;iteration<Number(process.env.HEALTH_LOOP??1);iteration++)tes
   // Qualify the source before timing a new subscription. Camera capture and
   // first encoder output are independent of the receiver's control queue.
   cameraAt=Date.now();timeline.push({at:cameraAt,event:'source-start'});await a.locator('#camera').click();
-  await expect.poll(async()=>(await a.evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers.some((r:any)=>r.kind==='video')).toBe(true);
+  await expect.poll(async()=>(await a.evaluate(async()=>(window as any).finch.mediaInventory())).producers.some((r:any)=>r.kind==='video')).toBe(true);
   announcedAt=Date.now();timeline.push({at:announcedAt,event:'publication-ready'});
-  const id=(await a.evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers.find((r:any)=>r.kind==='video').id;
+  const id=(await a.evaluate(async()=>(window as any).finch.mediaInventory())).producers.find((r:any)=>r.kind==='video').id;
   await expect.poll(async()=>(await sampleInbound(b)).some((r:any)=>r.producerId===id&&r.framesDecoded>0)).toBe(true);
   const initial=(await sampleInbound(b)).find((r:any)=>r.producerId===id);
   timeline.push({at:Date.now(),event:'source-flowing',consumerId:initial.consumerId});
-  await b.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
-  await expect.poll(async()=>(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.some((r:any)=>r.producerId===id)).toBe(false);
+  await b.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
+  await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.some((r:any)=>r.producerId===id)).toBe(false);
   const audio=(await sampleInbound(b)).find((r:any)=>r.kind==='audio');
   armed=true;await expect.poll(()=>healthAt).toBeGreaterThan(0);
   await b.evaluate(()=>(window as any).nativeFirstSeen.clear());
   const start=Date.now();timeline.push({at:start,event:'subscription-start'});
-  await b.evaluate(async id=>(window as any).jetbridge.setReceiverDemand(2,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),id);
+  await b.evaluate(async id=>(window as any).finch.setReceiverDemand(2,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),id);
   await expect.poll(async()=>(await sampleInbound(b)).some((r:any)=>r.producerId===id&&r.consumerId!==initial.consumerId&&r.framesDecoded>0),{timeout:1000,intervals:[25]}).toBe(true);
   const elapsedMs=Date.now()-start;
   expect(elapsedMs).toBeLessThan(1000);
@@ -110,9 +110,9 @@ test('cold camera publication reaches first decode within one second',async({bro
   await a.locator('#mic').click();
   await expect.poll(async()=>(await sampleInbound(b)).some((r:any)=>r.kind==='audio'&&r.bytesReceived>0)).toBe(true);
   start=Date.now();await a.locator('#camera').click();
-  await expect.poll(async()=>(await a.evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers.some((r:any)=>r.kind==='video')).toBe(true);
+  await expect.poll(async()=>(await a.evaluate(async()=>(window as any).finch.mediaInventory())).producers.some((r:any)=>r.kind==='video')).toBe(true);
   announcedAt=Date.now();
-  const id=(await a.evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers.find((r:any)=>r.kind==='video').id;
+  const id=(await a.evaluate(async()=>(window as any).finch.mediaInventory())).producers.find((r:any)=>r.kind==='video').id;
   await expect.poll(async()=>(await sampleInbound(b)).some((r:any)=>r.producerId===id&&r.framesDecoded>0),{timeout:1000,intervals:[25]}).toBe(true);
   const elapsedMs=Date.now()-start;expect(elapsedMs).toBeLessThan(1000);
   const timing=await signalingTiming(b),row=timing.native.find((r:any)=>r.kind==='video');

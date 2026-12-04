@@ -44,7 +44,7 @@ test('native enforcement receipt fences an admit response held after database co
  let held=false,release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
-  const upstream=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});
+  const upstream=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});
   const result=await upstream.text();
   if(req.url==='/internal/v1/admit'){held=true;await gate;}
   res.writeHead(upstream.status,{'content-type':'application/json'});res.end(result);

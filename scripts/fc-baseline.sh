@@ -13,7 +13,7 @@ import sys
 import time
 
 BENCH = Path('/home/t3code/projects/exp/fc-bench')
-STATE = Path('/home/t3code/projects/jetbridge/.dev/fc-baseline')
+STATE = Path('/home/t3code/projects/flock/.dev/fc-baseline')
 DB = BENCH / 'vendor/mariadb-11.8.6-linux-systemd-x86_64'
 PILOT = [str(BENCH / 'env/bin/python'), '-m', 'frappe.utils.bench_helper', 'frappe']
 SERVICES = {

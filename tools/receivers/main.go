@@ -1,4 +1,4 @@
-// Receive-only Jetbridge wire client. No browser, media server, or fake RTP path.
+// Receive-only Flock wire client. No browser, media server, or fake RTP path.
 package main
 
 import (
@@ -22,7 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"jetbridge/receivers/internal/samplebuilder"
+	"flock/receivers/internal/samplebuilder"
 )
 
 type M = map[string]any
@@ -493,7 +493,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 		if kind == "video" {
 			rtpmap = "VP8/90000"
 		}
-		lines = append(lines, "a=rtpmap:"+pt+" "+rtpmap, "a=ssrc:"+ssrc+" cname:jetbridge", "a=ssrc:"+ssrc+" msid:jetbridge "+str(c["id"]), "a=msid:jetbridge "+str(c["id"]))
+		lines = append(lines, "a=rtpmap:"+pt+" "+rtpmap, "a=ssrc:"+ssrc+" cname:flock", "a=ssrc:"+ssrc+" msid:flock "+str(c["id"]), "a=msid:flock "+str(c["id"]))
 		for _, v := range list(codec["rtcpFeedback"]) {
 			fb := obj(v)
 			line := "a=rtcp-fb:" + pt + " " + str(fb["type"])
@@ -529,7 +529,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 			"a=mid:"+probationMID, "a=sendonly", "a=rtcp-mux", "a=rtpmap:"+pt+" VP8/90000",
 			"a=rtcp-fb:"+pt+" transport-cc", fmt.Sprintf("a=extmap:%d %s", twccID, transportCCURI),
 			fmt.Sprintf("a=ssrc:%d cname:probator", probationSSRC),
-			fmt.Sprintf("a=ssrc:%d msid:jetbridge probator", probationSSRC), "a=msid:jetbridge probator",
+			fmt.Sprintf("a=ssrc:%d msid:flock probator", probationSSRC), "a=msid:flock probator",
 			"a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]),
 			"a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive")
 	}
@@ -635,7 +635,7 @@ func receive(api *webrtc.API, s *signal, sources []any, start time.Time) (*webrt
 				lines[i] = "a=group:BUNDLE " + strings.Join(mids, " ")
 			}
 		}
-		lines = append(lines, "m=audio 9 UDP/TLS/RTP/SAVPF "+pt, "c=IN IP4 0.0.0.0", "a=mid:"+mid, "a=sendonly", "a=rtcp-mux", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive", "a=rtpmap:"+pt+" opus/48000/2", "a=ssrc:"+ssrc+" cname:jetbridge", "a=ssrc:"+ssrc+" msid:jetbridge "+str(c["id"]), "a=msid:jetbridge "+str(c["id"]))
+		lines = append(lines, "m=audio 9 UDP/TLS/RTP/SAVPF "+pt, "c=IN IP4 0.0.0.0", "a=mid:"+mid, "a=sendonly", "a=rtcp-mux", "a=ice-ufrag:"+str(ip["usernameFragment"]), "a=ice-pwd:"+str(ip["password"]), "a=fingerprint:"+str(fp["algorithm"])+" "+str(fp["value"]), "a=setup:passive", "a=rtpmap:"+pt+" opus/48000/2", "a=ssrc:"+ssrc+" cname:flock", "a=ssrc:"+ssrc+" msid:flock "+str(c["id"]), "a=msid:flock "+str(c["id"]))
 		for _, v := range list(rp["headerExtensions"]) {
 			ext := obj(v)
 			lines = append(lines, "a=extmap:"+str(ext["id"])+" "+str(ext["uri"]))

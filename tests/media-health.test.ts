@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {MediaHealth, type ProducerEvidence} from '../packages/sdk-core/src/media-health.js';
+import {MediaHealth, type ProducerEvidence} from '../packages/core/src/media-health.js';
 
 function pending<T>() {
   let resolve!: (value: T) => void;

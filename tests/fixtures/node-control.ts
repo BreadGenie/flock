@@ -36,9 +36,9 @@ export async function nodeControl(file:string){
  writeFileSync(resolve(directory,'credentials.json'),JSON.stringify({projects}),{mode:0o600});
  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
  await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-c',
-  "import frappe;from jetbridge_control.bootstrap import run;frappe.init(site='control.localhost',sites_path='.');frappe.connect();run();frappe.destroy()"],
-  {cwd:resolve('.dev/control-bench/sites'),env:{...process.env,JETBRIDGE_DATA_DIR:directory}});
- process.env.JETBRIDGE_DATA_DIR=directory;
+  "import frappe;from flock_control.bootstrap import run;frappe.init(site='control.localhost',sites_path='.');frappe.connect();run();frappe.destroy()"],
+  {cwd:resolve('.dev/control-bench/sites'),env:{...process.env,FLOCK_DATA_DIR:directory}});
+ process.env.FLOCK_DATA_DIR=directory;
  if(mode==='project'){
   process.env.CONTROL_URL=originalUrl;
   console.log('NODE_CONTROL_FIXTURE',JSON.stringify({label,mode,projects:projects.map(p=>p.id)}));
@@ -46,14 +46,14 @@ export async function nodeControl(file:string){
   return {directory,projects,alpha:projects[0],beta:projects[1],url:originalUrl};
  }
  async function cleanup(){
-  const {stdout}=await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-m','jetbridge_control.node_fixture_cleanup','--directory',directory],{cwd:resolve('.dev/control-bench/sites')});
+  const {stdout}=await promisify(execFile)(resolve('.dev/control-bench/env/bin/python'),['-m','flock_control.node_fixture_cleanup','--directory',directory],{cwd:resolve('.dev/control-bench/sites')});
   console.log('NODE_CONTROL_CLEANUP',stdout.trim());
  }
  const socket=resolve(directory,'control.sock');
  if(Buffer.byteLength(socket)>=104)throw Error('Owned control socket path too long');
  const output=createWriteStream(resolve(directory,'control.log'));
- const child=spawn(resolve('.dev/control-bench/env/bin/gunicorn'),['--workers','1','--graceful-timeout','5','--bind',`unix:${socket}`,'jetbridge_control.api:application'],
-  {cwd:resolve('.dev/control-bench/sites'),env:{...process.env,JETBRIDGE_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
+ const child=spawn(resolve('.dev/control-bench/env/bin/gunicorn'),['--workers','1','--graceful-timeout','5','--bind',`unix:${socket}`,'flock_control.api:application'],
+  {cwd:resolve('.dev/control-bench/sites'),env:{...process.env,FLOCK_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
  child.stdout.pipe(output,{end:false});child.stderr.pipe(output,{end:false});
  const exited=once(child,'close');
  const proxy=createServer((incoming,response)=>{
@@ -87,7 +87,7 @@ export async function nodeControl(file:string){
   await new Promise<void>((ready,reject)=>{proxy.once('error',reject);proxy.listen(0,'127.0.0.1',()=>ready());});
   const url=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;
   const fleet=readFileSync(resolve(directory,'fleet-secret'),'utf8').trim();
-  const healthy=await fetch(url+'/internal/v1/health',{method:'POST',headers:{authorization:'Bearer '+fleet,'x-jetbridge-protocol':'1'},signal:AbortSignal.timeout(5000)});
+  const healthy=await fetch(url+'/internal/v1/health',{method:'POST',headers:{authorization:'Bearer '+fleet,'x-flock-protocol':'1'},signal:AbortSignal.timeout(5000)});
   if(!healthy.ok||(await healthy.json()).status!=='ok')throw Error('Owned control fixture unhealthy');
   process.env.CONTROL_URL=url;
   console.log('NODE_CONTROL_FIXTURE',JSON.stringify({label,mode,projects:projects.map(p=>p.id),url,pid:child.pid,directory}));

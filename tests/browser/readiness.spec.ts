@@ -27,7 +27,7 @@ async function join(page: Page, room: string, subject: string) {
   }
 }
 async function flowing(page: Page) {
-  const sample=()=>page.evaluate(async()=> (window as any).jetbridge.inboundStats());
+  const sample=()=>page.evaluate(async()=> (window as any).finch.inboundStats());
   await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
   const before=await sample();
   await expect.poll(async()=> {
@@ -68,8 +68,8 @@ test('permanent readiness failure reports exhaustion and leaves zero server Cons
  try{
   const room='permanent-'+Date.now();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();
   await expect.poll(()=>failures).toBe(3);await expect(b.locator('#status')).toContainText('Permanent injected');
-  await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.mediaInventory()).consumers.length)).toBe(0);
-  expect(await b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBe(0);
+  await expect.poll(()=>b.evaluate(async()=> (await (window as any).finch.mediaInventory()).consumers.length)).toBe(0);
+  expect(await b.evaluate(async()=> (await (window as any).finch.inboundStats()).length)).toBe(0);
  }finally{await context.close();}
 });
 
@@ -79,9 +79,9 @@ for(const method of ['consume','resume']) test(`lost ${method} reply is cleaned 
  try{
   const room='lost-readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');await a.locator('#mic').click();await a.locator('#camera').click();
   await expect.poll(()=>dropped).toBe(true);
-  await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).filter((s:any)=>s.bytesReceived>0).length),{timeout:20000}).toBe(2);
+  await expect.poll(()=>b.evaluate(async()=> (await (window as any).finch.inboundStats()).filter((s:any)=>s.bytesReceived>0).length),{timeout:20000}).toBe(2);
   await flowing(b);
-  const inventory=await b.evaluate(async()=> (window as any).jetbridge.mediaInventory());expect(inventory.consumers).toHaveLength(2);expect(inventory.consumers.every((c:any)=>!c.paused)).toBe(true);
+  const inventory=await b.evaluate(async()=> (window as any).finch.mediaInventory());expect(inventory.consumers).toHaveLength(2);expect(inventory.consumers.every((c:any)=>!c.paused)).toBe(true);
   await expect(b.locator('#status')).toHaveText('joined');
  }finally{await context.close();}
 });
@@ -92,7 +92,7 @@ test('native receiver setup rejection rolls back server allocation before retry'
   const room='local-readiness-'+Date.now();await join(a,room,'a');await join(b,room,'b');
   await b.evaluate(()=>{const original=RTCPeerConnection.prototype.setRemoteDescription;let first=true;(window as any).rejected=false;RTCPeerConnection.prototype.setRemoteDescription=async function(description){if(first){first=false;(window as any).rejected=true;throw new Error('Injected native setup failure');}return original.call(this,description);};});
   await a.locator('#mic').click();await a.locator('#camera').click();await expect.poll(()=>b.evaluate(()=>(window as any).rejected)).toBe(true);
-  await flowing(b);expect((await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers).toHaveLength(2);await expect(b.locator('#status')).toHaveText('joined');
+  await flowing(b);expect((await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers).toHaveLength(2);await expect(b.locator('#status')).toHaveText('joined');
  }finally{await context.close();}
 });
 });

@@ -10,7 +10,7 @@ import {start} from '../../packages/server/src/index.js';
 const controlData=process.env.TURN_TEST_CONTROL_DATA ?? '.dev/data';
 const {secret,project='alpha'}=JSON.parse(readFileSync(resolve(controlData,'backend-alpha.json'),'utf8'));
 const healthFile=process.env.TURN_HEALTH_FILE;
-const dataDir=process.env.JETBRIDGE_DATA_DIR;
+const dataDir=process.env.FLOCK_DATA_DIR;
 assert.ok(healthFile && dataDir);
 const state=JSON.parse(readFileSync(healthFile,'utf8'));
 copyFileSync(resolve(controlData,'fleet-secret'),resolve(dataDir,'fleet-secret'));

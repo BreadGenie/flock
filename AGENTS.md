@@ -1,4 +1,4 @@
-# Jetbridge
+# Flock
 
 Realtime media platform service for FCV2 (Atlas, Central): mediasoup SFU, coturn TURN, a Frappe control app on MariaDB, and browser SDKs. See `README.md` for running it.
 

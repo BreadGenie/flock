@@ -1,5 +1,5 @@
 {
-  "name": "jetbridge-react-meeting",
+  "name": "flock-react-meeting",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,9 +8,9 @@
     "start": "node backend.mjs"
   },
   "dependencies": {
-    "@jetbridge/react": "file:../../artifacts/jetbridge-react-0.1.0.tgz",
-    "@jetbridge/react-ui": "file:../../artifacts/jetbridge-react-ui-0.1.0.tgz",
-    "@jetbridge/sdk-core": "file:../../artifacts/jetbridge-sdk-core-0.1.0.tgz",
+    "@finch/react": "file:../../artifacts/finch-react-0.1.0.tgz",
+    "@finch/react-ui": "file:../../artifacts/finch-react-ui-0.1.0.tgz",
+    "@finch/core": "file:../../artifacts/finch-core-0.1.0.tgz",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

@@ -6,8 +6,8 @@
      "y-webrtc": "^10.3.0",
 -    "yjs": "^13.6.30"
 +    "yjs": "^13.6.30",
-+    "@jetbridge/sdk-core": "file:../.dev/jetbridge-sdk/jetbridge-sdk-core-0.1.0.tgz",
-+    "@jetbridge/vue": "file:../.dev/jetbridge-sdk/jetbridge-vue-0.1.0.tgz"
++    "@finch/core": "file:../.dev/finch-sdk/finch-core-0.1.0.tgz",
++    "@finch/vue": "file:../.dev/finch-sdk/finch-vue-0.1.0.tgz"
    },
    "devDependencies": {
      "@tiptap/extension-text": "^3.26.0",
@@ -16,7 +16,7 @@
 @@ -0,0 +1,11 @@
 +<script setup lang="ts">
 +import { computed, ref } from 'vue'
-+import { useTrack } from '@jetbridge/vue'
++import { useTrack } from '@finch/vue'
 +const props = defineProps<{ track: MediaStreamTrack; muted?: boolean }>()
 +const element = ref<HTMLMediaElement | null>(null)
 +useTrack(element, computed(() => props.track))
@@ -30,7 +30,7 @@
 @@ -0,0 +1,55 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest'
 +const calls = vi.hoisted(() => ({ instances: [] as any[] }))
-+vi.mock('@jetbridge/sdk-core', () => ({
++vi.mock('@finch/core', () => ({
 +  AuthorizationError: class extends Error { constructor(public code: string, message: string) { super(message) } },
 +  MeetingSession: class {
 +    join = vi.fn(async () => {}); leave = vi.fn(async () => {})
@@ -38,7 +38,7 @@
 +  },
 +}))
 +import { createActivation, type Admission } from './activation'
-+const response = (): Admission => ({route: {version:'v',backend:'b',signaling_url:'wss://media.example/pilot/signal',project:'p',room:'r',session:'s',incarnation:1,protocol:1,policy:'plaintext-restricted-v1',release:'jetbridge-dc37960-protocol1'}, grant:{token:'one',project:'p',room:'r',session:'s',incarnation:1,protocol:1}})
++const response = (): Admission => ({route: {version:'v',backend:'b',signaling_url:'wss://media.example/pilot/signal',project:'p',room:'r',session:'s',incarnation:1,protocol:1,policy:'plaintext-restricted-v1',release:'flock-dc37960-protocol1'}, grant:{token:'one',project:'p',room:'r',session:'s',incarnation:1,protocol:1}})
 +function setup() { const api = {join:vi.fn(async () => response()),fresh:vi.fn(async () => ({...response(),grant:{...response().grant,token:'fresh'}})),leave:vi.fn(async () => {})}; return {api, active:createActivation('meeting',api)} }
 +beforeEach(() => { calls.instances.length=0 })
 +describe('one immutable activation using SDK automatic recovery', () => {
@@ -86,7 +86,7 @@
 --- /dev/null
 +++ b/frontend/src/apps/meet/internal/activation.ts
 @@ -0,0 +1,43 @@
-+import { AuthorizationError, MeetingSession, type JoinGrant } from '@jetbridge/sdk-core'
++import { AuthorizationError, MeetingSession, type JoinGrant } from '@finch/core'
 +export type Route = { version: string; backend: string; signaling_url: string; project: string; room: string; session: string; incarnation: number; protocol: number; policy: string; release: string }
 +export type Admission = { route: Route; grant: JoinGrant }
 +type Params = { meeting_id: string; activation: string; version?: string }
@@ -118,7 +118,7 @@
 +      const response = await api.join(params())
 +      pin = Object.freeze({ ...response.route })
 +      if (cancelled) { await api.leave(params()); return }
-+      if (pin.release !== 'jetbridge-dc37960-protocol1' || pin.protocol !== 1)
++      if (pin.release !== 'flock-dc37960-protocol1' || pin.protocol !== 1)
 +        throw new AuthorizationError('scope_mismatch', 'Unsupported meeting release')
 +      await session.join(pin.signaling_url, response.grant)
 +    },
@@ -238,7 +238,7 @@
      "@tiptap/pm": "3.26.0",
 -    "@tiptap/vue-3": "3.26.0"
 +    "@tiptap/vue-3": "3.26.0",
-+    "@jetbridge/sdk-core": "file:.dev/jetbridge-sdk/jetbridge-sdk-core-0.1.0.tgz"
++    "@finch/core": "file:.dev/finch-sdk/finch-core-0.1.0.tgz"
    },
    "dependencies": {
      "vue": "^3.5.38"
@@ -533,7 +533,7 @@
 +import requests
 +
 +ACTIONS = ['publish_audio', 'publish_video', 'publish_screen', 'subscribe']
-+RELEASE = 'jetbridge-dc37960-protocol1'
++RELEASE = 'flock-dc37960-protocol1'
 +_creating = ContextVar('internal_sdk_create', default=False)
 +
 +
@@ -996,17 +996,17 @@
    resolved "https://registry.yarnpkg.com/@isaacs/cliui/-/cliui-9.0.0.tgz#4d0a3f127058043bf2e7ee169eaf30ed901302f3"
    integrity sha512-AokJm4tuBHillT+FpMtxQ60n8ObyXBatq7jD2/JA9dxbDDokKQm8KMht5ibGzLVU9IJDIKK4TPKgMHEYMn3lMg==
  
-+"@jetbridge/sdk-core@0.1.0", "@jetbridge/sdk-core@file:.dev/jetbridge-sdk/jetbridge-sdk-core-0.1.0.tgz":
++"@finch/core@0.1.0", "@finch/core@file:.dev/finch-sdk/finch-core-0.1.0.tgz":
 +  version "0.1.0"
-+  resolved "file:.dev/jetbridge-sdk/jetbridge-sdk-core-0.1.0.tgz#2d88f84393ee2540ca4d54c0d552c455cb6763e3"
++  resolved "file:.dev/finch-sdk/finch-core-0.1.0.tgz#2d88f84393ee2540ca4d54c0d552c455cb6763e3"
 +  dependencies:
 +    mediasoup-client "3.18.8"
 +
-+"@jetbridge/vue@file:.dev/jetbridge-sdk/jetbridge-vue-0.1.0.tgz":
++"@finch/vue@file:.dev/finch-sdk/finch-vue-0.1.0.tgz":
 +  version "0.1.0"
-+  resolved "file:.dev/jetbridge-sdk/jetbridge-vue-0.1.0.tgz#25541359a3aa8a97f4003cb7d2805ac2e8ef744b"
++  resolved "file:.dev/finch-sdk/finch-vue-0.1.0.tgz#25541359a3aa8a97f4003cb7d2805ac2e8ef744b"
 +  dependencies:
-+    "@jetbridge/sdk-core" "0.1.0"
++    "@finch/core" "0.1.0"
 +
  "@jridgewell/gen-mapping@^0.3.12", "@jridgewell/gen-mapping@^0.3.2", "@jridgewell/gen-mapping@^0.3.5":
    version "0.3.13"

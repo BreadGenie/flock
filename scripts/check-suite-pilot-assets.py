@@ -20,14 +20,14 @@ class Assets(HTMLParser):
 def check_sdk():
     root = Path(__file__).resolve().parents[1]
     assets = root / '.dev/suite-pilot/source/suite/public/frontend/assets'
-    expected = root / 'packages/sdk-core/dist/index.js'
+    expected = root / 'packages/core/dist/index.js'
     if not expected.is_file():
         raise SystemExit('Build the current SDK before checking pilot assets: yarn build')
     embedded = []
     for path in assets.glob('*.js.map'):
         source_map = json.loads(path.read_text())
         for name, content in zip(source_map.get('sources', []), source_map.get('sourcesContent', [])):
-            if name.endswith('@jetbridge/sdk-core/dist/index.js'):
+            if name.endswith('@finch/core/dist/index.js'):
                 embedded.append(content)
     if not embedded or any(content != expected.read_text() for content in embedded):
         raise SystemExit('Pilot SDK bundle is stale or unverifiable. Rebuild the owned pilot frontend with the current SDK; see the pilot setup instructions in README.md.')

@@ -8,9 +8,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { MeetingSession, attachTrack } from "@jetbridge/sdk-core";
-export { MeetingSession } from "@jetbridge/sdk-core";
-export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@jetbridge/sdk-core";
+import { MeetingSession, attachTrack } from "@finch/core";
+export { MeetingSession } from "@finch/core";
+export { DEFAULT_VISIBLE_CAMERA_LIMIT } from "@finch/core";
 export type {
   CallOptions,
   JoinGrant,
@@ -24,7 +24,7 @@ export type {
   RemoteTrack,
   RemotePublication,
   SharedStageState,
-} from "@jetbridge/sdk-core";
+} from "@finch/core";
 const Context = createContext<MeetingSession | null>(null);
 /** Owns exactly one session for this provider lifetime. Session prop is initial-only. */
 export function MeetingProvider({
@@ -62,11 +62,11 @@ export function useTrack(track: MediaStreamTrack | undefined) {
   return ref;
 }
 
-export { REACTION_EMOJI } from "@jetbridge/sdk-core";
-export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@jetbridge/sdk-core";
+export { REACTION_EMOJI } from "@finch/core";
+export type { Poll, DailyState, ChatMessage, RaisedHand, Reaction, ReactionEmoji } from "@finch/core";
 
-export type { ParticipantRole, AdmissionState, LobbyEntry, LobbyState } from "@jetbridge/sdk-core";
+export type { ParticipantRole, AdmissionState, LobbyEntry, LobbyState } from "@finch/core";
 
-export type {DeviceStorage,LocalInput,MediaProcessor,ProcessorContext,ProcessorError} from "@jetbridge/sdk-core";
+export type {DeviceStorage,LocalInput,MediaProcessor,ProcessorContext,ProcessorError} from "@finch/core";
 
-export type { RoomDataState, DataEntry, DataPolicy, DataValue, DataWrite, DataDelta } from "@jetbridge/sdk-core";
+export type { RoomDataState, DataEntry, DataPolicy, DataValue, DataWrite, DataDelta } from "@finch/core";

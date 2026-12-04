@@ -3,13 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 test('local Central receives a sealed real call once through retries', async ({ browser }) => {
-  test.skip(process.env.JETBRIDGE_CENTRAL_LIVE !== '1', 'explicit local Central opt-in');
+  test.skip(process.env.FLOCK_CENTRAL_LIVE !== '1', 'explicit local Central opt-in');
   const project = 'central-' + randomUUID();
   const python = '.dev/control-bench/env/bin/python';
   const run = (action: string) => execFileSync(python, ['scripts/central-local-flow.py', action, project], {encoding:'utf8', env:{...process.env, NO_PROXY:'*'}});
   run('prepare');
   const { spawn } = await import('node:child_process');
-  const demo = spawn(process.execPath, ['backend.mjs'], {cwd:'examples/two-person', env:{...process.env, DEMO_PORT:'7882', JETBRIDGE_CREDENTIALS:`../../.dev/data/backend-${project}.json`}, stdio:'ignore'});
+  const demo = spawn(process.execPath, ['backend.mjs'], {cwd:'examples/two-person', env:{...process.env, DEMO_PORT:'7882', FLOCK_CREDENTIALS:`../../.dev/data/backend-${project}.json`}, stdio:'ignore'});
   const context = await browser.newContext({permissions:['camera','microphone']});
   try {
     await expect.poll(async()=>{try {return (await fetch('http://127.0.0.1:7882/config')).status;}catch{return 0;}}).toBe(200);

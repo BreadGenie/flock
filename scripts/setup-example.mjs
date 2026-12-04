@@ -6,7 +6,7 @@ const example = "examples/two-person";
 const lockPath = `${example}/package-lock.json`;
 const lockText = readFileSync(lockPath, "utf8");
 const lock = JSON.parse(lockText);
-const sdk = lock.packages["node_modules/@jetbridge/sdk-core"];
+const sdk = lock.packages["node_modules/@finch/core"];
 const tarball = readFileSync(new URL(sdk.resolved.slice(5), new URL("../examples/two-person/", import.meta.url)));
 sdk.integrity = "sha512-" + createHash("sha512").update(tarball).digest("base64");
 

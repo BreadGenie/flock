@@ -7,7 +7,7 @@ import {WebSocketServer,WebSocket,type RawData} from 'ws';
 import {
  captionStatuses,MAX_MESSAGE_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,privateUrl,
  type CaptionStatus,type RunView,type SpeechHints,type TrackMessage,type WorkerEvent,
-} from '@jetbridge/processing-protocol';
+} from '@flock/processing-protocol';
 import type {openStore} from '../store.js';
 import type {ProcessingMeter} from '../metering/processing.js';
 import type {CaptionEvents} from './room.js';
@@ -59,7 +59,7 @@ export class ProcessingGateway {
  }
  private async upgrade(req:IncomingMessage,socket:Duplex,head:Buffer){
   const reject=()=>{if(!socket.destroyed)socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');};
-  const {authorization,'x-jetbridge-run':runId,'x-jetbridge-attempt':attempt}=req.headers;
+  const {authorization,'x-flock-run':runId,'x-flock-attempt':attempt}=req.headers;
   const run=typeof runId==='string'?this.rooms.get(runId):undefined;
   if(req.url!==TRACK_PATH||!run||typeof attempt!=='string'||!/^[a-f0-9]{32}$/.test(attempt)
      ||!authorization||!/^Bearer [a-f0-9]{64}$/.test(authorization)||this.verifying>=MAX_TRACKS){reject();return;}

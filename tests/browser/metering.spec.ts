@@ -17,7 +17,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
   const room='meter-'+randomUUID();
   const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
   const requestEvidence=(signal?:AbortSignal)=>fetch(`${controlUrl}/internal/v1/usage-evidence`,{
-   method:'POST',signal,headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},
+   method:'POST',signal,headers:{authorization:'Bearer '+fleet,'X-Flock-Protocol':'1','Content-Type':'application/json'},
    body:JSON.stringify({project:'alpha',session}),
   });
   const evidence=async()=>{
@@ -43,7 +43,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
     await page.locator('#camera').click();await page.locator('#mic').click();
    }
    const selected=async()=> (await Promise.all(pages.map(page=>page.evaluate(async()=>
-    (await (window as any).jetbridge.selectedCandidates()).map((p:any)=>({kind:p.local.candidateType,port:p.local.port})),
+    (await (window as any).finch.selectedCandidates()).map((p:any)=>({kind:p.local.candidateType,port:p.local.port})),
    )))).flat();
    await expect.poll(async()=> (await selected()).map(p=>p.kind)).toEqual(Array(4).fill(path==='relay'?'relay':'host'));
    if(legacy&&path==='direct'&&(await selected()).some(p=>p.port>=min&&p.port<=max)){
@@ -84,7 +84,7 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    const boundary=async()=>{
     const quietAt=Date.now();
     await sending(false);await new Promise(r=>setTimeout(r,Number(process.env.METER_QUIET_MS??1000)));
-    const repair=await Promise.all(pages.map(p=>p.evaluate(async at=>(JSON.parse(await (window as any).jetbridge.exportDiagnostics())).recovery.filter((e:any)=>e.at>=at && ['replace_track','restart_send_ice','republish','replace_send_transport'].includes(e.action)),quietAt)));
+    const repair=await Promise.all(pages.map(p=>p.evaluate(async at=>(JSON.parse(await (window as any).finch.exportDiagnostics())).recovery.filter((e:any)=>e.at>=at && ['replace_track','restart_send_ice','republish','replace_send_transport'].includes(e.action)),quietAt)));
     console.log('METER_QUIET_REPAIRS',JSON.stringify({path,repair}));
     expect(repair.flat(),'quiescent boundaries must not trigger sender repair').toHaveLength(0);
     const target=legacy?Date.now()-1000:Math.ceil(quietAt/1000)*1000;let view:any;
@@ -116,10 +116,10 @@ for(const path of ['direct','relay'])test(`synthetic ledger reconciles two-perso
    for(const page of pages)await page.locator('#leave').click();
    return;
   }catch(error){
-   console.log('METER_FAILURE',JSON.stringify({path,evidence:await evidence(),diagnostics:await Promise.all(context.pages().map(p=>p.evaluate(async()=>JSON.parse(await (window as any).jetbridge.exportDiagnostics())).catch(()=>null)))}));
+   console.log('METER_FAILURE',JSON.stringify({path,evidence:await evidence(),diagnostics:await Promise.all(context.pages().map(p=>p.evaluate(async()=>JSON.parse(await (window as any).finch.exportDiagnostics())).catch(()=>null)))}));
    throw error;
   }finally{
-   for(const p of context.pages())await p.evaluate(async()=>{await (window as any).jetbridge?.leave();}).catch(()=>{});
+   for(const p of context.pages())await p.evaluate(async()=>{await (window as any).finch?.leave();}).catch(()=>{});
    await new Promise(r=>setTimeout(r,250));
    await context.close();
   }
@@ -147,26 +147,26 @@ for(const forceSwitch of [false,true]) test(`packed SDK ${forceSwitch?'switches 
    await pages[i].locator('#join').click();await expect(pages[i].locator('#status')).toHaveText('joined');
    await pages[i].locator('#mic').click();
   }
-  await expect.poll(()=>pages[0].evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBeGreaterThan(0);
+  await expect.poll(()=>pages[0].evaluate(async()=> (await (window as any).finch.inboundStats()).length)).toBeGreaterThan(0);
   if(forceSwitch){
-  const selected=()=>pages[0].evaluate(async()=> (await (window as any).jetbridge.selectedCandidates()).map((p:any)=>p.local.candidateType));
+  const selected=()=>pages[0].evaluate(async()=> (await (window as any).finch.selectedCandidates()).map((p:any)=>p.local.candidateType));
   await expect.poll(selected).toEqual(['host','host']);
   await pages[0].evaluate(async()=>{
    for(const pc of (window as any).testPeerConnections) if(pc.signalingState!=='closed')pc.setConfiguration({...pc.getConfiguration(),iceTransportPolicy:'relay'});
-   await (window as any).jetbridge.restartIce();
+   await (window as any).finch.restartIce();
   });
   await expect.poll(selected,{timeout:10000}).toEqual(['relay','relay']);
   await pages[0].evaluate(async()=>{
    for(const pc of (window as any).testPeerConnections) if(pc.signalingState!=='closed')pc.setConfiguration({...pc.getConfiguration(),iceTransportPolicy:'all'});
-   await (window as any).jetbridge.restartIce();
+   await (window as any).finch.restartIce();
   });
   await expect.poll(selected,{timeout:20000}).toEqual(['host','host']);
-  }else await pages[0].evaluate(async()=>{await (window as any).jetbridge.restartIce();});
-  await expect.poll(()=>pages[0].evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBeGreaterThan(0);
+  }else await pages[0].evaluate(async()=>{await (window as any).finch.restartIce();});
+  await expect.poll(()=>pages[0].evaluate(async()=> (await (window as any).finch.inboundStats()).length)).toBeGreaterThan(0);
   const fleet=readFileSync('.dev/data/fleet-secret','utf8').trim();
   const session=createHash('sha256').update(JSON.stringify(['alpha',room,1])).digest('hex');
   await expect.poll(async()=>{
-   const r=await fetch(`${controlUrl}/internal/v1/usage-evidence`,{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
+   const r=await fetch(`${controlUrl}/internal/v1/usage-evidence`,{method:'POST',headers:{authorization:'Bearer '+fleet,'X-Flock-Protocol':'1','Content-Type':'application/json'},body:JSON.stringify({project:'alpha',session})});
    return Number((await r.json()).connected_milliseconds);
   }).toBeGreaterThan(1000);
   for(const page of pages)await page.locator('#leave').click();

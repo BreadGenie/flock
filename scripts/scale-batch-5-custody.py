@@ -2,7 +2,7 @@
 """Read-only final ownership audit; never signal a discovered process."""
 from pathlib import Path
 import json,subprocess,os
-root=Path.cwd();server=int((root/'.dev/server.pid').read_text());expected=int(os.environ.get('JETBRIDGE_WORKERS','3'))
+root=Path.cwd();server=int((root/'.dev/server.pid').read_text());expected=int(os.environ.get('FLOCK_WORKERS','3'))
 owned=[]
 for proc in Path('/proc').iterdir():
  if not proc.name.isdigit():continue
@@ -11,7 +11,7 @@ for proc in Path('/proc').iterdir():
   if args.startswith(str(root/'node_modules/mediasoup/worker/out/Release/mediasoup-worker')):
    stat=(proc/'stat').read_text().split(') ',1)[1].split();owned.append(dict(pid=int(proc.name),parent=int(stat[1]),state=stat[0],start=stat[19]))
  except (FileNotFoundError,ProcessLookupError,PermissionError):pass
-print('JETBRIDGE_NATIVE_WORKERS',json.dumps(owned))
+print('FLOCK_NATIVE_WORKERS',json.dumps(owned))
 assert len(owned)==expected and all(p['parent']==server and p['state']!='Z' for p in owned),'Unexpected owned native Worker'
 listeners=subprocess.check_output(['ss','-lntup'],text=True)
 for line in listeners.splitlines():

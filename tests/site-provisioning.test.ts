@@ -20,7 +20,7 @@ test('operator-generated site credentials isolate public sessions, grants and ga
  let app:Awaited<ReturnType<typeof start>>|undefined;
  try{
   for(let i=0;i<2;i++){
-   const {stdout,stderr}=await execute(python,['-m','jetbridge_control.provisioning','bootstrap','--site-uuid',identities[i],
+   const {stdout,stderr}=await execute(python,['-m','flock_control.provisioning','bootstrap','--site-uuid',identities[i],
     '--environment',i===0?'fixture-production':'fixture-staging','--operation-id','initial',
     '--output-dir',outputs[i],'--identity-confirmed'],{cwd});
    const receipt=JSON.parse(stdout);
@@ -65,7 +65,7 @@ test('operator-generated site credentials isolate public sessions, grants and ga
   // Scope cleanup by generated site UUID; no shared demo or Suite records.
   await execute(python,['-c',`import frappe,json,sys
 frappe.init(site='control.localhost',sites_path='.');frappe.connect()
-from jetbridge_control.tests.provisioning_fixtures import cleanup
+from flock_control.tests.provisioning_fixtures import cleanup
 cleanup(json.loads(sys.argv[1]), projects=json.loads(sys.argv[2]))
 frappe.db.commit();frappe.destroy()`,JSON.stringify(identities),JSON.stringify(fixture.projects.map(p=>p.id))],{cwd});
   for(const directory of outputs)rmSync(directory,{recursive:true,force:true});

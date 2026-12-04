@@ -1,4 +1,0 @@
-[pre_model_sync]
-
-[post_model_sync]
-jetbridge_control.metering.migrations.checkpoint_receipts

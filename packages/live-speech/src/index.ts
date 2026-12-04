@@ -5,7 +5,7 @@ import {WebSocket} from 'ws';
 import {
  MAX_MESSAGE_BYTES,MAX_PACKET_BYTES,MAX_QUEUED_BYTES,MAX_TRACKS,TRACK_PATH,privateUrl,
  type Claim,type RunView,type TrackMessage,type WorkerEvent,
-} from '@jetbridge/processing-protocol';
+} from '@flock/processing-protocol';
 import {captionConfig} from './config.js';
 import {LiveSpeechStream} from './stream.js';
 
@@ -17,17 +17,17 @@ type Control={
 function options(){
  const server=captionConfig();
  if(!server)throw Error('Live speech requires a caption server');
- const pool=process.env.JETBRIDGE_PROCESSING_POOL;
+ const pool=process.env.FLOCK_PROCESSING_POOL;
  if(!pool||!/^[A-Za-z0-9_-]{1,64}$/.test(pool))throw Error('Live speech requires a processing pool');
- const credential=readFileSync(process.env.JETBRIDGE_PROCESSING_KEY_FILE??
-  resolve(process.env.JETBRIDGE_DATA_DIR??'.dev/data','processing-workers',pool),'utf8').trim();
+ const credential=readFileSync(process.env.FLOCK_PROCESSING_KEY_FILE??
+  resolve(process.env.FLOCK_DATA_DIR??'.dev/data','processing-workers',pool),'utf8').trim();
  if(!/^[a-f0-9]{64}$/.test(credential))throw Error('Invalid processing worker key');
  const url=privateUrl(process.env.CONTROL_URL??'http://127.0.0.1:8020','https:','http:');
- const capacity=Number(process.env.JETBRIDGE_PROCESSING_RUNS??4);
+ const capacity=Number(process.env.FLOCK_PROCESSING_RUNS??4);
  if(!Number.isInteger(capacity)||capacity<1||capacity>MAX_TRACKS)throw Error('Invalid worker capacity');
  async function call<T>(action:string,body:unknown):Promise<T>{
   const result=await fetch(new URL('/internal/v1/processing-'+action,url),{
-   method:'POST',headers:{authorization:'Bearer '+credential,'x-jetbridge-protocol':'1','content-type':'application/json'},
+   method:'POST',headers:{authorization:'Bearer '+credential,'x-flock-protocol':'1','content-type':'application/json'},
    body:JSON.stringify(body),signal:AbortSignal.timeout(1500),redirect:'error',
   });
   if(!result.ok){await result.body?.cancel();throw Error('Processing control refused request');}
@@ -45,7 +45,7 @@ async function handle(claim:Claim,control:Control,server:{url:string;key:string;
  const url=privateUrl(claim.url,'wss:','ws:');
  if(url.pathname!==TRACK_PATH||claim.kind!=='live_speech'||signal.aborted||performance.now()>=until)return;
  const ws=new WebSocket(url,{
-  headers:{authorization:'Bearer '+claim.credential,'x-jetbridge-run':claim.run,'x-jetbridge-attempt':claim.attempt},
+  headers:{authorization:'Bearer '+claim.credential,'x-flock-run':claim.run,'x-flock-attempt':claim.attempt},
   maxPayload:MAX_MESSAGE_BYTES,handshakeTimeout:1500,
  });
  const tracks=new Map<number,LiveSpeechStream>();

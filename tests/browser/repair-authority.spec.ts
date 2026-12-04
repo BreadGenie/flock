@@ -39,43 +39,43 @@ for(const mode of ['renewal','expiry'])test(`video sender ${mode}: bounded repai
   const sample=sampleInbound;
   if(mode!=='never')await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
-  const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
+  const before=await sample(b),reverse=await sample(a);const inventory=await a.evaluate(async()=> (window as any).finch.mediaInventory());const affected={...before.find((s:any)=>s.kind==='video'),producerId:inventory.producers.find((s:any)=>s.kind==='video').id},healthyAudio=before.find((s:any)=>s.kind==='audio');
   if(mode!=="never")await a.evaluate(async()=>{(window as any).staticVideo=true;});
   await a.evaluate(async({mode,firefox})=>{const w=window as any;const sender=w.senders.find((s:RTCRtpSender)=>s.track?.kind==='video'&&w.senderOwners.get(s)?.connectionState!=='closed');if(!sender){if(mode==='never')return;throw Error('No native video sender');}w.hasFault=true;if(firefox||mode==='encoder'){const params=sender.getParameters();params.encodings.forEach(e=>e.active=false);await sender.setParameters(params);}else await sender.replaceTrack(null);if(mode==='transport'||mode==='permanent')w.blockVideo=true;},{mode,firefox:browser.browserType().name()==='firefox'});
   const unaffected=async()=>{
     const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);
     for(const [page,old] of [[a,x],[b,y.filter((s:any)=>s.kind!=='video')]] as const){
-      const next=await sample(page);const inventory=page===b?await a.evaluate(async()=> (window as any).jetbridge.mediaInventory()):undefined;expect(old).toHaveLength(page===a?2:1);
+      const next=await sample(page);const inventory=page===b?await a.evaluate(async()=> (window as any).finch.mediaInventory()):undefined;expect(old).toHaveLength(page===a?2:1);
       for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId)??((mode==='transport'||mode==='permanent')&&page===b?next.find((v:any)=>v.producerId===inventory?.producers.find((p:any)=>p.kind===r.kind)?.id):undefined);expect(v).toBeTruthy();if(v.producerId!==r.producerId){expect(v.bytesReceived).toBeGreaterThan(0);continue;}expectMediaProgress(r,v);}
     }
   };
   if(mode!=="never")for(let i=0;i<7;i++)await unaffected();
-  if(mode!=="never")expect(await a.evaluate(()=>(window as any).jetbridge.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
+  if(mode!=="never")expect(await a.evaluate(()=>(window as any).finch.mediaHealth().some((p:any)=>p.attempts>0))).toBe(false);
   await a.evaluate(async()=>{(window as any).holdRepair=true;(window as any).staticVideo=false;});
   await progressUntil(15000,unaffected,async()=> !!await a.evaluate(()=>(window as any).repairHeld));
   if(mode==='expiry'){
-    const own=await b.evaluate(async()=> (window as any).jetbridge.mediaInventory());
+    const own=await b.evaluate(async()=> (window as any).finch.mediaInventory());
     await expect(a.locator('#status')).toContainText('authority_expired',{timeout:30000});
     await a.evaluate(()=>{(window as any).releaseRepair();});
-    await expect.poll(async()=> (await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers.length,{timeout:12000}).toBe(0);
+    await expect.poll(async()=> (await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers.length,{timeout:12000}).toBe(0);
     for(let i=0;i<3;i++){
-      const report=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));
+      const report=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));
       for(const p of own.producers){const row=report.media.find((r:any)=>r.producerId===p.id);expect(row.delta.bytesSent).toBeGreaterThan(0);if(p.kind==='video')expect(row.delta.framesEncoded).toBeGreaterThan(0);}
     }
-    expect(await a.evaluate(()=>(window as any).jetbridge.state)).toBe('closed');return;
+    expect(await a.evaluate(()=>(window as any).finch.state)).toBe('closed');return;
   }
-  const start=Date.now();await a.evaluate(async()=>{await (window as any).jetbridge.renew();});
+  const start=Date.now();await a.evaluate(async()=>{await (window as any).finch.renew();});
   await a.evaluate(()=>{(window as any).releaseRepair();});
-  const current=await a.evaluate(async()=> (window as any).jetbridge.mediaInventory());
+  const current=await a.evaluate(async()=> (window as any).finch.mediaInventory());
   await expect.poll(async()=>{const rows=await sample(b);return current.producers.every((p:any)=>rows.some((r:any)=>r.producerId===p.id&&r.bytesReceived>0&&(r.kind!=='video'||r.framesDecoded>0)));},{timeout:10000}).toBe(true);
   // Renewal reconstructs both directions. The renewed peer's receive side can
   // become ready after its new publications are already flowing to the other peer.
-  const remote=await b.evaluate(async()=> (window as any).jetbridge.mediaInventory());
+  const remote=await b.evaluate(async()=> (window as any).finch.mediaInventory());
   await expect.poll(async()=>{const rows=await sample(a);return remote.producers.every((p:any)=>rows.some((r:any)=>r.producerId===p.id&&r.bytesReceived>0&&(r.kind!=='video'||r.framesDecoded>0)));},{timeout:10000}).toBe(true);
   for(let i=0;i<3;i++){
     const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);
     for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(2);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);expectMediaProgress(r,v);}}
   }
   console.log('renewal during held source repair, restored ms',Date.now()-start);
- }catch(error){console.log('FAULT ERROR',String(error));console.log('RECEIVER_INVENTORY_ON_FAILURE',JSON.stringify(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())));console.log(await a.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await context.close();}
+ }catch(error){console.log('FAULT ERROR',String(error));console.log('RECEIVER_INVENTORY_ON_FAILURE',JSON.stringify(await b.evaluate(async()=>(window as any).finch.mediaInventory())));console.log(await a.evaluate(async()=> (window as any).finch.exportDiagnostics()));throw error;}finally{await context.close();}
 });

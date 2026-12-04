@@ -1,7 +1,7 @@
 Speech detector implementation adapted from Suite's
 `suite/meet/sfu-server/src/stt/SpeechDetector.ts`, read from the local reference
 checkout on 2026-11-17. Suite distributes that implementation under GNU AGPL v3,
-the same license as Jetbridge (see the repository `LICENSE`). The model has its
+the same license as Flock (see the repository `LICENSE`). The model has its
 independent MIT license and pinned source manifest in
 `packages/server/assets/silero-vad/`.
 

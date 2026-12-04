@@ -42,9 +42,9 @@ export class ExecutionPool{
  static async create(store:Store,options:PoolOptions){
   const limit=options.roomWorkerParticipantLimit??200;
   if(!Number.isSafeInteger(limit)||limit<1)throw Error('Room Worker participant limit must be a positive safe integer');
-  const busyCpuPercent=Number(process.env.JETBRIDGE_WORKER_BUSY_CPU_PERCENT??70);
+  const busyCpuPercent=Number(process.env.FLOCK_WORKER_BUSY_CPU_PERCENT??70);
   if(!Number.isFinite(busyCpuPercent)||busyCpuPercent<=0||busyCpuPercent>100)
-   throw Error('JETBRIDGE_WORKER_BUSY_CPU_PERCENT must be a number greater than 0 and at most 100');
+   throw Error('FLOCK_WORKER_BUSY_CPU_PERCENT must be a number greater than 0 and at most 100');
   const udpPolicy=udpGrantPolicy(options.receive,options.send);
   const pool=new ExecutionPool(store,{...options,roomWorkerParticipantLimit:limit,busyCpuPercent,udpPolicy});
   const count=options.count??Math.max(1,availableParallelism()-1);

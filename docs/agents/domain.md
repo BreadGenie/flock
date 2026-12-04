@@ -1,6 +1,6 @@
 # Domain Docs
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase. Jetbridge is a single-context repo.
+How the engineering skills should consume this repo's domain documentation when exploring the codebase. Flock is a single-context repo.
 
 ## Before exploring, read these
 
@@ -19,8 +19,8 @@ If any of these files don't exist, **proceed silently**. Don't flag their absenc
 │   ├── 0001-phase-a-slice-1.md
 │   └── 0003-control-app-foundation.md
 ├── docs/specs/              ← committed specifications
-├── apps/jetbridge_control/  ← Frappe control app (Python)
-├── packages/                ← server (gateway), sdk-core
+├── apps/flock_control/  ← Frappe control app (Python)
+├── packages/                ← server (gateway), core (Finch SDK)
 └── examples/
 ```
 

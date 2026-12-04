@@ -6,12 +6,12 @@ import {join,resolve} from 'node:path';
 import {execFileSync} from 'node:child_process';
 
 test('default TURN capacity covers 1,000 participants and overlapping send ICE restarts',()=>{
- const root=mkdtempSync(join(tmpdir(),'jetbridge-turn-capacity-'));
+ const root=mkdtempSync(join(tmpdir(),'flock-turn-capacity-'));
  try{
   const data=join(root,'data');mkdirSync(data);mkdirSync(join(root,'.dev'));
   // Certificate generation is an external boundary; capacity does not depend on its contents.
   for(const name of ['turn-cert.pem','turn-key.pem'])writeFileSync(join(data,name),'fixture');
-  const env={...process.env,JETBRIDGE_DATA_DIR:data};
+  const env={...process.env,FLOCK_DATA_DIR:data};
   delete env.TURN_MIN_PORT;delete env.TURN_MAX_PORT;
   execFileSync(process.execPath,[resolve('scripts/configure-turn.mjs')],{cwd:root,env});
   const config=readFileSync(join(root,'.dev/turnserver.conf'),'utf8');

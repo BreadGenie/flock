@@ -1,6 +1,6 @@
 # Operator site/environment provisioning
 
-This is a local Jetbridge control-bench operation, adjacent to demo bootstrap.
+This is a local Flock control-bench operation, adjacent to demo bootstrap.
 It does not enroll a Suite site or read/write its configuration. Alpha/beta
 bootstrap is unchanged. No provisioning HTTP route or whitelisted Frappe method
 exists; backend credentials cannot create projects. `describe` returns public
@@ -8,14 +8,14 @@ mapping metadata and credential hash, never secret material or file contents.
 
 Use the app's installed bench interpreter from its sites directory, or the local
 wrapper below. The control site is selected with `--control-site` (default
-`control.localhost`); this selects the Jetbridge database, not a Suite site.
+`control.localhost`); this selects the Flock database, not a Suite site.
 
 ```sh
 ./scripts/control-bench.sh provision bootstrap \
   --site-uuid <canonical-v4-site-uuid> --environment production \
   --identity-confirmed --operation-id initial \
   --hostname meet.example --label 'Internal site' \
-  --output-dir /operator/private/jetbridge --output-name backend.json
+  --output-dir /operator/private/flock --output-name backend.json
 ./scripts/control-bench.sh provision describe \
   --site-uuid <canonical-v4-site-uuid> --environment production
 ```
@@ -62,7 +62,7 @@ no overlap window: coordinate server cutover. A concurrent stale compare fails.
   --site-uuid <canonical-v4-site-uuid> --environment production \
   --identity-confirmed --operation-id recovery-1 \
   --expected-credential <observed-current-credential-hash> \
-  --output-dir /operator/private/jetbridge --output-name backend-recovery-1.json
+  --output-dir /operator/private/flock --output-name backend-recovery-1.json
 ./scripts/control-bench.sh provision revoke \
   --site-uuid <canonical-v4-site-uuid> --environment production
 ```

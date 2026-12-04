@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 hostname
-docker inspect --format '{{.Id}} {{.Config.Hostname}}' jetbridge-batch6-stack
-docker exec -i -w /home/t3code/projects/jetbridge jetbridge-batch6-stack bash -s <<'CONTAINER'
+docker inspect --format '{{.Id}} {{.Config.Hostname}}' flock-batch6-stack
+docker exec -i -w /home/t3code/projects/flock flock-batch6-stack bash -s <<'CONTAINER'
 set -euo pipefail
 export PATH=/work/bin:/usr/sbin:/usr/bin:/sbin:/bin
 hostname

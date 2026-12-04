@@ -4,9 +4,9 @@ set -euo pipefail
 hostname
 sysctl net.core.rmem_max net.core.wmem_max net.core.rmem_default net.core.wmem_default
 printf 'REMOTE_NOFILE=%s\n' "$(ulimit -Sn)"
-dirs=$(find /tmp -maxdepth 1 -name 'jetbridge-batch5.*' -print)
+dirs=$(find /tmp -maxdepth 1 -name 'flock-batch5.*' -print)
 printf 'OWNED_DIRECTORIES=%s\n' "$dirs"
-containers=$(docker ps -a --format '{{.ID}} {{.Names}} {{.Labels}}' | grep jetbridge-batch5 || true)
+containers=$(docker ps -a --format '{{.ID}} {{.Names}} {{.Labels}}' | grep flock-batch5 || true)
 printf 'OWNED_CONTAINERS=%s\n' "$containers"
 listeners=$(ss -lntup | grep ':17898 ' || true)
 printf 'OWNED_PROXY_LISTENERS=%s\n' "$listeners"

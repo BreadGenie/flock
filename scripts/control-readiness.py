@@ -9,7 +9,7 @@ import sys
 root = Path(__file__).resolve().parent.parent
 bench = root / '.dev/control-bench'
 stamp = bench / 'ready-source.json'
-files = sorted(p for p in (root / 'apps/jetbridge_control').rglob('*')
+files = sorted(p for p in (root / 'apps/flock_control').rglob('*')
                if p.is_file() and p.suffix in {'.py', '.json', '.txt'} and '__pycache__' not in p.parts)
 digest = hashlib.sha256()
 for path in files:

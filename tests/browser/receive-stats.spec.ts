@@ -34,12 +34,12 @@ test('progress samples wait for a complete native receive SDP epoch',async({brow
   const expectedVideo=(await sampleInbound(b)).find((r:any)=>r.kind==='video');
   // A settled SDP alone does not guarantee a complete native stats report.
   // Omit one real report once, as happens during Firefox speaker negotiation.
-  await b.evaluate(()=>{const w=window as any,read=w.jetbridge.inboundStats.bind(w.jetbridge);let first=true;w.jetbridge.inboundStats=async()=>{const rows=await read();if(first){first=false;return rows.filter((r:any)=>r.kind!=='video');}return rows;};});
+  await b.evaluate(()=>{const w=window as any,read=w.finch.inboundStats.bind(w.finch);let first=true;w.finch.inboundStats=async()=>{const rows=await read();if(first){first=false;return rows.filter((r:any)=>r.kind!=='video');}return rows;};});
   const video=(await sampleInbound(b,[expectedVideo.producerId])).find((r:any)=>r.kind==='video');
   expect(video).toBeTruthy();
   expect(video.consumerId).toBe(expectedVideo.consumerId);
   await b.evaluate(()=>{(window as any).holdAnswer=true;});
-  await a.evaluate(()=>(window as any).jetbridge.unpublish('camera'));
+  await a.evaluate(()=>(window as any).finch.unpublish('camera'));
   await expect.poll(()=>b.evaluate(()=>(window as any).answerHeld),{intervals:[20]}).toBe(true);
   let settled=false;
   const reading=sampleInbound(b).finally(()=>{settled=true;});

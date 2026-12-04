@@ -29,7 +29,7 @@ const evaluate=expression=>new Promise((ready,reject)=>{
 try{
  if(await evaluate('process.pid')!==pid)throw Error('Inspector process mismatch');
  await evaluate('process.env.SCALE_TRACE="1"; true');
- await evaluate('if(!globalThis.__jetbridgeBatchTrace){let previous=performance.now();globalThis.__jetbridgeBatchTrace=setInterval(()=>{const at=performance.now(),gap=at-previous;previous=at;if(gap>200)console.log("SCALE_EVENT_LOOP",JSON.stringify({at:Date.now(),gap,heap:process.memoryUsage().heapUsed,rss:process.memoryUsage().rss}));},50);globalThis.__jetbridgeBatchTrace.unref();}true');
+ await evaluate('if(!globalThis.__flockBatchTrace){let previous=performance.now();globalThis.__flockBatchTrace=setInterval(()=>{const at=performance.now(),gap=at-previous;previous=at;if(gap>200)console.log("SCALE_EVENT_LOOP",JSON.stringify({at:Date.now(),gap,heap:process.memoryUsage().heapUsed,rss:process.memoryUsage().rss}));},50);globalThis.__flockBatchTrace.unref();}true');
  // Close only our inspector, after disconnecting our sole debugger client.
  await evaluate('setTimeout(()=>process.getBuiltinModule("node:inspector").close(),100);true');
  console.log('TRACE_ENABLED',JSON.stringify({pid,at:Date.now(),cwd:resolve('.')}));

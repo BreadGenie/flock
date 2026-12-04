@@ -24,7 +24,7 @@ test('RoomPipes authorizes each publication before creating its pipe stream',asy
   const live=await publish(12345),denied=await publish(23456);
   const origin={shard:shards[0],producer:live,authority:()=>bootMs()+10000};
   const allowed=await pipes.acquire(origin,shards[1],'allowed');
-  await assert.rejects(pipes.acquire({...origin,producer:denied,authority:()=>bootMs()-1},shards[1],'denied'),/jetbridge_deadline_expired/);
+  await assert.rejects(pipes.acquire({...origin,producer:denied,authority:()=>bootMs()-1},shards[1],'denied'),/flock_deadline_expired/);
   assert.equal(pipeConsumers,1,'expired origin created a forwarding pipe Consumer');
   assert.equal(pipeProducers,1,'expired origin created a destination pipe Producer');
   assert.equal(allowed.producer.closed,false);
@@ -102,7 +102,7 @@ for(const [target,bound,receiverDelayOverride,pause] of expiryCases)test(`${paus
   assert.equal(packets,atDeadline,'pipe RTP continued past deadline while Node stopped');
   assert.ok(lastOrigin<=armed.deadline,`last source timestamp ${lastOrigin}, deadline ${armed.deadline}, receive callback ${lastPacket}`);
   if(stopped){child.kill('SIGCONT');stopped=false;}
-  const renewal=await request({op:'renew',target});assert.equal(renewal.ok,false);assert.match(renewal.error,/jetbridge_deadline_expired/);
+  const renewal=await request({op:'renew',target});assert.equal(renewal.ok,false);assert.match(renewal.error,/flock_deadline_expired/);
   await wait(100);assert.equal(packets,atDeadline,'late renewal revived pipe');
   console.log(JSON.stringify({target,bound,packets,deadline:armed.deadline,lastPacket,lastOrigin,lateRenewal:renewal.error,ssrcs:connected.ssrcs,unaffected}));
  }finally{

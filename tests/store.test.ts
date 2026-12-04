@@ -12,7 +12,7 @@ test('control API requires fleet protocol; bootstrap backend files are private',
     const file = `${fixture.directory}/backend-${project.id}.json`;
     assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),project);
     assert.equal(statSync(file).mode & 0o777,0o600);
-    const response = await fetch(`${process.env.CONTROL_URL ?? 'http://127.0.0.1:8020'}/internal/v1/health`, {method:'POST',headers:{authorization:`Bearer ${project.secret}`,'x-jetbridge-protocol':'1'}});
+    const response = await fetch(`${process.env.CONTROL_URL ?? 'http://127.0.0.1:8020'}/internal/v1/health`, {method:'POST',headers:{authorization:`Bearer ${project.secret}`,'x-flock-protocol':'1'}});
     assert.equal(response.status,403);
   }
 });

@@ -4,7 +4,7 @@ python3 scripts/scale-quiet.py
 if ss -lntup | rg ':7898|:7899|:50109';then exit 1;fi
 row_data=$(mktemp -d "$PWD/.dev/scale-batch-3/sdk.XXXXXX")
 for name in fleet-secret turn-secret backend-alpha.json;do ln -s "$PWD/.dev/data/$name" "$row_data/$name";done
-export JETBRIDGE_DATA_DIR="$row_data"
+export FLOCK_DATA_DIR="$row_data"
 printf 'ROW_DATA_DIR=%s\n' "$row_data"
 export RTC_LISTEN_IP=172.16.0.2 RTC_ANNOUNCED_IP=103.48.90.246 PROBE_BIND=0.0.0.0
 node_modules/.bin/tsx tests/load/native-host.ts > "$row_data/host.log" 2>&1 &

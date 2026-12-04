@@ -1,5 +1,5 @@
 // Admission-only storm through the installed packed SDK, with fresh authority per attempt.
-import {Call} from '../../examples/two-person/node_modules/@jetbridge/sdk-core/dist/index.js';
+import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
 import {start} from '../../packages/server/src/index.js';
 import {readFileSync} from 'node:fs';
 const n=Number(process.env.N??40);

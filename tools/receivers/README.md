@@ -60,7 +60,7 @@ loss against the workload. It must not treat exit zero as a capacity qualificati
 5 before starting. Run it through the existing pressure-aware supervisor. The
 remote runner records host pressure/process counters, NIC and UDP counters and
 aborts its owned client at CPU PSI over 50 or memory PSI over 0.1. It creates one
-owned `/tmp/jetbridge-batch2.*` directory, runs the locally built binary, removes it
+owned `/tmp/flock-batch2.*` directory, runs the locally built binary, removes it
 in its exit trap and prints sysctl/container/image/tmp inventories. It makes no
 remote sysctl changes, host package installs or service changes. The optional
 remote publisher uses an owned image/container, removed by the exit trap.

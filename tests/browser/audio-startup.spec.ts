@@ -21,14 +21,14 @@ test('microphones that fit the selection slots receive media before a level repo
   }
   const first=await join('first',.1);await first.locator('#mic').click();
   const receiver=await join('receiver',0);
-  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).jetbridge.inboundStats())).filter((s:any)=>s.bytesReceived>0).length).toBe(1);
+  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.inboundStats())).filter((s:any)=>s.bytesReceived>0).length).toBe(1);
   // A below-threshold source produces real RTP but no qualifying level report.
   // Once room observation has begun this must still be ready without waiting
   // for speech: both microphones fit in the three selection slots.
   const quiet=await join('quiet',.00001);await quiet.locator('#mic').click();
-  await expect.poll(()=>quiet.evaluate(async()=>(await (window as any).jetbridge.mediaInventory()).producers.length)).toBe(1);
-  const id=await quiet.evaluate(async()=>(await (window as any).jetbridge.mediaInventory()).producers[0].id);
-  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).jetbridge.inboundStats())).some((s:any)=>s.producerId===id&&s.bytesReceived>0),{timeout:5000}).toBe(true);
+  await expect.poll(()=>quiet.evaluate(async()=>(await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
+  const id=await quiet.evaluate(async()=>(await (window as any).finch.mediaInventory()).producers[0].id);
+  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.inboundStats())).some((s:any)=>s.producerId===id&&s.bytesReceived>0),{timeout:5000}).toBe(true);
  }finally{await context.close();await app.close();}
 });
 
@@ -52,10 +52,10 @@ test('three other open microphones fit when the receiver also publishes its own 
   const receiver=await join('receiver',.1);await receiver.locator('#mic').click();
   const others=[];
   for(let i=0;i<3;i++){const page=await join('quiet-'+i,.00001);await page.locator('#mic').click();others.push(page);}
-  await expect.poll(()=>others[2].evaluate(async()=>(await (window as any).jetbridge.mediaInventory()).producers.length)).toBe(1);
-  const id=await others[2].evaluate(async()=>(await (window as any).jetbridge.mediaInventory()).producers[0].id);
-  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).jetbridge.inboundStats())).some((s:any)=>s.producerId===id&&s.bytesReceived>0),{timeout:5000}).toBe(true);
-  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).jetbridge.inboundStats())).filter((s:any)=>s.bytesReceived>0).length).toBe(3);
-  console.log('OWN_MIC_SLOT_PROOF',JSON.stringify(await receiver.evaluate(async()=>(window as any).jetbridge.inboundStats())));
+  await expect.poll(()=>others[2].evaluate(async()=>(await (window as any).finch.mediaInventory()).producers.length)).toBe(1);
+  const id=await others[2].evaluate(async()=>(await (window as any).finch.mediaInventory()).producers[0].id);
+  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.inboundStats())).some((s:any)=>s.producerId===id&&s.bytesReceived>0),{timeout:5000}).toBe(true);
+  await expect.poll(async()=>(await receiver.evaluate(async()=>(window as any).finch.inboundStats())).filter((s:any)=>s.bytesReceived>0).length).toBe(3);
+  console.log('OWN_MIC_SLOT_PROOF',JSON.stringify(await receiver.evaluate(async()=>(window as any).finch.inboundStats())));
  }finally{await context.close();await app.close();}
 });

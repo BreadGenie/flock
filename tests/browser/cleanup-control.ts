@@ -8,7 +8,7 @@ import {WebSocket} from 'ws';
 // Real gateways and WSGI transactions behind one bounded-latency control lane.
 // This fixture owns both gateways and restores the runner environment on exit.
 export async function cleanupControl(){
- const original=process.env.CONTROL_URL,originalData=process.env.JETBRIDGE_DATA_DIR,originalTurn=process.env.TURN_SECRET_FILE,originalUrls=process.env.TURN_URLS;
+ const original=process.env.CONTROL_URL,originalData=process.env.FLOCK_DATA_DIR,originalTurn=process.env.TURN_SECRET_FILE,originalUrls=process.env.TURN_URLS;
  const upstream=original??'http://127.0.0.1:8020';
  const directory=mkdtempSync(resolve('.dev/cleanup-control-'));
  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
@@ -19,7 +19,7 @@ export async function cleanupControl(){
   const release=req.url?.endsWith('/release-connection');if(release)submitted++;
   lane=lane.then(async()=>{
    if(release)await new Promise(r=>setTimeout(r,75));
-   const response=await fetch(upstream+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});
+   const response=await fetch(upstream+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});
    res.writeHead(response.status);res.end(await response.text());if(release)completed++;
   }).catch(error=>{res.writeHead(502);res.end(JSON.stringify({code:'owned_control_failure',message:String(error)}));});
  });
@@ -34,7 +34,7 @@ export async function cleanupControl(){
    try{await new Promise<void>((ready,reject)=>{proxy.close(error=>error&&error.code!=='ERR_SERVER_NOT_RUNNING'?reject(error):ready());proxy.closeIdleConnections();});}
    finally{
    if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;
-   if(originalData===undefined)delete process.env.JETBRIDGE_DATA_DIR;else process.env.JETBRIDGE_DATA_DIR=originalData;
+   if(originalData===undefined)delete process.env.FLOCK_DATA_DIR;else process.env.FLOCK_DATA_DIR=originalData;
    if(originalTurn===undefined)delete process.env.TURN_SECRET_FILE;else process.env.TURN_SECRET_FILE=originalTurn;
    if(originalUrls===undefined)delete process.env.TURN_URLS;else process.env.TURN_URLS=originalUrls;
    }
@@ -46,7 +46,7 @@ export async function cleanupControl(){
  };
  try{
   await new Promise<void>(ready=>proxy.listen(0,'127.0.0.1',ready));
-  process.env.CONTROL_URL=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;process.env.JETBRIDGE_DATA_DIR=directory;
+  process.env.CONTROL_URL=`http://127.0.0.1:${(proxy.address() as {port:number}).port}`;process.env.FLOCK_DATA_DIR=directory;
   process.env.TURN_SECRET_FILE=resolve('.dev/data/turn-secret');process.env.TURN_URLS='turn:127.0.0.1:3478?transport=udp';
   const {start}=await import('../../packages/server/dist/index.js');
   source=await start({port:7826,rtcPort:18241,testParticipantLimit:64});

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
-	"jetbridge/receivers/internal/samplebuilder"
+	"flock/receivers/internal/samplebuilder"
 	"runtime"
 	"testing"
 )

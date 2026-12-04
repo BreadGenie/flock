@@ -23,7 +23,7 @@ const browser=await selected.launch({headless:true});
 let standInFailed=false;
 async function control(action:string,body:Record<string,unknown>={}){
  const response=await fetch('http://127.0.0.1:18084/internal/v1/transcription-'+action,{
-  method:'POST',headers:{authorization:'Bearer '+key,'x-jetbridge-protocol':'1','content-type':'application/json'},
+  method:'POST',headers:{authorization:'Bearer '+key,'x-flock-protocol':'1','content-type':'application/json'},
   body:JSON.stringify({...body,pool:'transcription',worker:workerId}),signal:AbortSignal.timeout(5000),
  });
  if(!response.ok)throw Error('Stand-in control rejected '+action);

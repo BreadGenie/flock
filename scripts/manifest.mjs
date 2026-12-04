@@ -76,7 +76,7 @@ const manifest = {
     branch: "develop",
     revision: "5b6565674df798e1f509d9a14c79ad30fc94f3fe",
     sourceModified: false,
-    site: "central.jetbridge.localhost",
+    site: "central.flock.localhost",
     databasePort: 3320,
     webPort: 8021,
     atlasClients: {
@@ -107,19 +107,19 @@ const manifest = {
   protocol: {
     major: 1,
     minor: 0,
-    testedPairs: ["sdk-core 0.1.0 / server 0.1.0"],
+    testedPairs: ["core 0.1.0 / server 0.1.0"],
     requiredCapabilities: ["direct-udp", "audio-opus", "video-vp8", "turn-rest", "forced-relay"],
     predecessor: null,
   },
   frameworkQualification: { react: "19.3.1", vue: "3.5.45", consumers: ["examples/react-meeting", "examples/vue-meeting"], media: "local direct UDP; synthetic audio/video/screen; Chromium only", ssr: "installed tarballs; production guarded effects plus development rendering", predecessor: null, fullMeetParity: false },
-  clientPackages: Object.fromEntries(["sdk-core","react","vue","react-ui","vue-ui"].map(name=>["@jetbridge/"+name,{version:"0.1.0",path:"artifacts/jetbridge-"+name+"-0.1.0.tgz",sha256:sha("artifacts/jetbridge-"+name+"-0.1.0.tgz")} ])),
+  clientPackages: Object.fromEntries(["core","react","vue","react-ui","vue-ui"].map(name=>["@finch/"+name,{version:"0.1.0",path:"artifacts/finch-"+name+"-0.1.0.tgz",sha256:sha("artifacts/finch-"+name+"-0.1.0.tgz")} ])),
   dependencies,
   nativeSources,
   artifacts: {
     ...(coturn ? { coturn } : {}),
     sdk: {
-      path: "artifacts/jetbridge-sdk-core-0.1.0.tgz",
-      sha256: sha("artifacts/jetbridge-sdk-core-0.1.0.tgz"),
+      path: "artifacts/finch-core-0.1.0.tgz",
+      sha256: sha("artifacts/finch-core-0.1.0.tgz"),
     },
     worker: {
       version: mediasoupRelease.version,

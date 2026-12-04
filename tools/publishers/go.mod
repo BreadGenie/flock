@@ -1,4 +1,4 @@
-module jetbridge/publishers
+module flock/publishers
 
 go 1.25.3
 

@@ -2,7 +2,7 @@
 // installed packed SDK, with fresh authority per attempt. The remote gateway
 // is reached through its experiment facade (grant mint + signal proxy); no
 // local gateway is started. The facade only admits the generator address.
-import {Call} from '../../examples/two-person/node_modules/@jetbridge/sdk-core/dist/index.js';
+import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
 const base=process.env.REMOTE_URL??'http://103.48.90.155:7898';
 const n=Number(process.env.N??40);
 if(!Number.isSafeInteger(n)||n<1||n>1000)throw Error('N must be from 1 to 1000');

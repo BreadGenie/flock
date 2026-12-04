@@ -47,22 +47,22 @@ test('encoded-frame loss stops decode while RTP advances; owned keyframe restore
   });
   const room='decode-stall-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
-  const sample=(p:typeof a)=>p.evaluate(async()=>{const w=window as any;return (await w.jetbridge.inboundStats()).map((r:any)=>({...r,receiveEpoch:w.receiveEpoch??0,native:w.nativeProgressReports.get(r.statsId)?.findLast((n:any)=>n.bytesReceived===r.bytesReceived&&n.packetsReceived===r.packetsReceived)}));});
+  const sample=(p:typeof a)=>p.evaluate(async()=>{const w=window as any;return (await w.finch.inboundStats()).map((r:any)=>({...r,receiveEpoch:w.receiveEpoch??0,native:w.nativeProgressReports.get(r.statsId)?.findLast((n:any)=>n.bytesReceived===r.bytesReceived&&n.packetsReceived===r.packetsReceived)}));});
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const video=(await sample(b)).find((s:any)=>s.kind==='video');targetConsumerId=video.consumerId;
   expect(await b.evaluate(()=>(window as any).decoders.length)).toBeGreaterThan(0);
-  await expect.poll(async()=>(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.find((c:any)=>c.id===video.consumerId)?.currentLayers?.spatialLayer??0).toBeGreaterThan(0);
+  await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.find((c:any)=>c.id===video.consumerId)?.currentLayers?.spatialLayer??0).toBeGreaterThan(0);
   await expect.poll(()=>startupReplyAt>0&&startupRequests.size===0&&Date.now()-startupReplyAt>=550,{timeout:5000,intervals:[25]}).toBe(true);
-  const unaffected=async()=>{const x=await sample(a),y=(await sample(b)).filter((s:any)=>s.producerId!==video.producerId);await b.waitForTimeout(1000);for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(p===a?2:1);for(const r of old){const v=next.find((s:any)=>s.producerId===r.producerId);try{expect(v.consumerId).toBe(r.consumerId);expect(v.bytesReceived).toBeGreaterThan(r.bytesReceived);if(r.kind==='video')expect(v.framesDecoded).toBeGreaterThan(r.framesDecoded);}catch(error){console.log('DECODE_UNAFFECTED_FAILURE',JSON.stringify({before:r,after:v,diagnostics:await Promise.all([a,b].map(page=>page.evaluate(async()=>JSON.parse(await (window as any).jetbridge.exportDiagnostics())))),fault:await b.evaluate(()=>(window as any).decodeFaultTrace)}));throw error;}}}};
+  const unaffected=async()=>{const x=await sample(a),y=(await sample(b)).filter((s:any)=>s.producerId!==video.producerId);await b.waitForTimeout(1000);for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(p===a?2:1);for(const r of old){const v=next.find((s:any)=>s.producerId===r.producerId);try{expect(v.consumerId).toBe(r.consumerId);expect(v.bytesReceived).toBeGreaterThan(r.bytesReceived);if(r.kind==='video')expect(v.framesDecoded).toBeGreaterThan(r.framesDecoded);}catch(error){console.log('DECODE_UNAFFECTED_FAILURE',JSON.stringify({before:r,after:v,diagnostics:await Promise.all([a,b].map(page=>page.evaluate(async()=>JSON.parse(await (window as any).finch.exportDiagnostics())))),fault:await b.evaluate(()=>(window as any).decodeFaultTrace)}));throw error;}}}};
   lossArmed=true;await b.evaluate(()=>(window as any).setDecodeFault(true,true));const start=Date.now();
-  await b.evaluate(async id=>(window as any).jetbridge.setReceiverDemand(1,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),video.producerId);
+  await b.evaluate(async id=>(window as any).finch.setReceiverDemand(1,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}]}),video.producerId);
   await unaffected();const frozen=(await sample(b)).find((s:any)=>s.producerId===video.producerId);await unaffected();const stopped=(await sample(b)).find((s:any)=>s.producerId===video.producerId);
   expect(stopped.framesDecoded).toBe(frozen.framesDecoded);expect(stopped.bytesReceived).toBeGreaterThan(frozen.bytesReceived);
   // Keep the real encoded-loss observation independent of faster spatial
   // synchronization requests; release the owned keyframe after both windows.
-  await expect.poll(()=>b.evaluate(id=>(window as any).jetbridge.mediaHealth().find((p:any)=>p.id===id)?.attempts??0,video.consumerId),{timeout:6000}).toBe(1);
-  console.log('KEYFRAME_OVERLAP_PROOF',JSON.stringify({requests:keyframes,health:await b.evaluate(()=>(window as any).jetbridge.mediaHealth())}));
+  await expect.poll(()=>b.evaluate(id=>(window as any).finch.mediaHealth().find((p:any)=>p.id===id)?.attempts??0,video.consumerId),{timeout:6000}).toBe(1);
+  console.log('KEYFRAME_OVERLAP_PROOF',JSON.stringify({requests:keyframes,health:await b.evaluate(()=>(window as any).finch.mediaHealth())}));
   releaseKeyframe();
   await progressUntil(15000,unaffected,async()=> (await sample(b)).find((s:any)=>s.producerId===video.producerId).framesDecoded>stopped.framesDecoded);
   expect(keyframes).toBe(1);console.log('decode stall keyframe recovery ms',Date.now()-start);console.log('DECODE_FAULT_PROOF',JSON.stringify(await b.evaluate(()=>(window as any).decodeFaultTrace)));

@@ -1,14 +1,14 @@
 # Ordinary group rooms
 
 The gateway admits up to 1,000 Participant Connections per room by default.
-`JETBRIDGE_ROOM_PARTICIPANT_LIMIT` accepts integers from 2 to 1,000 and is forwarded
+`FLOCK_ROOM_PARTICIPANT_LIMIT` accepts integers from 2 to 1,000 and is forwarded
 by `scripts/dev.sh start`. Invalid values stop startup before resources open.
 The programmatic `testParticipantLimit` override remains available to fixtures.
 An authenticated overflow join receives `room_full`. The room-capacity error
 includes the configured maximum.
 Admission overload can still return `room_busy`, which callers retry with jitter.
 
-`JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 reservations and live
+`FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 reservations and live
 connections per Worker. A room can use multiple Workers, with demand-owned
 pipes carrying media between them. With the default Worker limit, a deployment
 needs capacity on at least five healthy Workers to admit all 1,000 participants.
@@ -23,7 +23,7 @@ or open a Router on the least-loaded eligible non-busy Worker. If every eligible
 Worker is busy, joins prefer the existing home and use participant counts when
 opening a Router. Existing connections stay on their assigned Workers.
 
-`JETBRIDGE_WORKER_BUSY_CPU_PERCENT` defaults to 70 and accepts numbers greater
+`FLOCK_WORKER_BUSY_CPU_PERCENT` defaults to 70 and accepts numbers greater
 than 0 and at most 100. The gateway samples each Worker's resource usage every
 250 ms and smooths its CPU rate as a percentage of one core. A Worker becomes
 busy above the threshold and recovers below 90% of that threshold (63% of one

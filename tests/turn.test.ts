@@ -8,10 +8,10 @@ import { turnAuthority } from '../packages/server/src/turn.js';
 import { bootMs } from '../packages/server/src/authority/supervisor.js';
 import { type Grant } from '../packages/server/src/auth.js';
 test('TURN REST credentials bind verified grant expiry and identity', ({mock}) => {
-  const dir=mkdtempSync(`${tmpdir()}/jetbridge-turn-`);
+  const dir=mkdtempSync(`${tmpdir()}/flock-turn-`);
   const previous={secret:process.env.TURN_SECRET_FILE,urls:process.env.TURN_URLS,health:process.env.TURN_HEALTH_FILE};
   try {
-    const grant: Grant = {v:1, iss:'jetbridge-local', aud:'jetbridge-participant', project:'alpha', room:'room', subject:'alice', jti:'test-grant', connection:'test-connection', session:'test-session', endpoint:'alice', actions:['join','publish','subscribe'], incarnation:1, exp:Math.floor(Date.now()/1000)+60};
+    const grant: Grant = {v:1, iss:'flock-local', aud:'flock-participant', project:'alpha', room:'room', subject:'alice', jti:'test-grant', connection:'test-connection', session:'test-session', endpoint:'alice', actions:['join','publish','subscribe'], incarnation:1, exp:Math.floor(Date.now()/1000)+60};
     process.env.TURN_SECRET_FILE=`${dir}/secret`;
     process.env.TURN_URLS='turn:example.com:3478?transport=udp,turn:example.com:3478?transport=tcp';
     process.env.TURN_HEALTH_FILE=`${dir}/health`;

@@ -162,7 +162,7 @@ def read_renewal(traces):
                 encoding.get("rid") == last["rid"] and not encoding["active"]
                 for encoding in onset_parameters[-1]["encodings"]
             )
-            cause = ("Jetbridge demand" if requested_lower and top_disabled else
+            cause = ("Flock demand" if requested_lower and top_disabled else
                      "CPU" if reasons["cpu"] > sum(reasons.values()) / 2 else
                      "bandwidth" if reasons["bandwidth"] > sum(reasons.values()) / 2 else "unknown")
             stops.append({

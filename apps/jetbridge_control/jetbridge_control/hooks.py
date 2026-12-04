@@ -1,8 +1,0 @@
-app_name = "jetbridge_control"
-app_title = "Jetbridge Control"
-app_publisher = "Jetbridge"
-app_description = "Standalone realtime control plane"
-app_email = "dev@example.invalid"
-app_license = "MIT"
-after_install = "jetbridge_control.schema.after_migrate"
-after_migrate = "jetbridge_control.schema.after_migrate"

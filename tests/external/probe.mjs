@@ -18,10 +18,10 @@ console.log(`[${subject}] joined ${room}${query}`);
 const end = Date.now() + Number(seconds) * 1000;
 while (Date.now() < end) {
   await page.waitForTimeout(5000);
-  const s = await page.evaluate(() => window.jetbridge.inboundStats());
+  const s = await page.evaluate(() => window.finch.inboundStats());
   console.log(`[${subject}] inbound`, JSON.stringify(s));
 }
-const pairs = await page.evaluate(() => window.jetbridge.selectedCandidates());
+const pairs = await page.evaluate(() => window.finch.selectedCandidates());
 for (const p of pairs)
   console.log(`[${subject}] ${p.direction}: local ${p.local.candidateType} ${p.local.protocol} ${p.local.address}:${p.local.port}${p.local.relayProtocol ? " relay=" + p.local.relayProtocol : ""} -> remote ${p.remote.candidateType} ${p.remote.address}:${p.remote.port}`);
 await page.locator("#leave").click().catch(() => {});

@@ -10,10 +10,10 @@ type Frame={snapshot:Snapshot;videos:ReadonlyMap<string,HTMLVideoElement>};
 type Renderer={version:1;draw:(context:CanvasRenderingContext2D,frame:Frame)=>void};
 declare global {
  interface Window {
-  jetbridgeRenderer?:Renderer;
+  flockRenderer?:Renderer;
   recorderRequest:(method:string,data?:unknown)=>Promise<any>;
   recorderSegment:(segment:string)=>Promise<void>;
-  jetbridgeCapture:{start:()=>Promise<void>;stop:()=>Promise<void>;failure:()=>string|undefined};
+  flockCapture:{start:()=>Promise<void>;stop:()=>Promise<void>;failure:()=>string|undefined};
  }
 }
 
@@ -82,7 +82,7 @@ function frame(){
  if(!snapshot)return;
  const videos=new Map<string,HTMLVideoElement>();
  for(const [id,feed] of feeds)if(feed.video)videos.set(id,feed.video);
- const renderer=window.jetbridgeRenderer;
+ const renderer=window.flockRenderer;
  if(renderer&&renderer.version!==1)throw Error('renderer_version');
  if(renderer)renderer.draw(context,{snapshot,videos});
  else drawDefault(context,{snapshot,videos});
@@ -145,7 +145,7 @@ async function refresh(){
  snapshot=next;
 }
 
-window.jetbridgeCapture={
+window.flockCapture={
  async start(){
   await audio.resume();
   await refresh();

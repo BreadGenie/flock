@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {Call} from '../packages/sdk-core/src/index.js';
+import {Call} from '../packages/core/src/index.js';
 test('problem report is explicit, bounded and excludes arbitrary browser and media strings',async()=>{
  const secret='known-secret-192.0.2.17-SDP-fingerprint-person-chat';
  const previous=Object.getOwnPropertyDescriptor(globalThis,'navigator');

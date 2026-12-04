@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer,WebSocket} from 'ws';
-import {Call} from '../examples/two-person/node_modules/@jetbridge/sdk-core/dist/index.js';
+import {Call} from '../examples/two-person/node_modules/@finch/core/dist/index.js';
 test('SDK retries explicit room_busy with the same proof and reports a typed exhausted join budget',async()=>{
  const original=globalThis.WebSocket;globalThis.WebSocket=WebSocket as any;
  const server=new WebSocketServer({port:7866});let attempts=0;const tokens:string[]=[];

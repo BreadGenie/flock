@@ -7,7 +7,7 @@ import {WebSocket} from 'ws';
 import {start} from '../packages/server/src/index.js';
 // Packed SDK surface: large-room roster arrives as a count summary, not a
 // per-member flood; the client resyncs through the paged snapshot/cursor.
-import {Call} from '../examples/two-person/node_modules/@jetbridge/sdk-core/dist/index.js';
+import {Call} from '../examples/two-person/node_modules/@finch/core/dist/index.js';
 
 type Rec={event:string;bytes:number;data:any};
 async function joinRaw(port:number,secret:string,room:string,subject:string,box:Rec[]){

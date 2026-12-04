@@ -7,7 +7,7 @@ const gateway = `http://127.0.0.1:${process.env.SERVER_PORT ?? 7880}`;
 // Only this trusted, local demo backend reads alpha's credential. Never serve this file or credentials.
 const { secret } = JSON.parse(
   readFileSync(
-    process.env.JETBRIDGE_CREDENTIALS ?? "../../.dev/data/backend-alpha.json",
+    process.env.FLOCK_CREDENTIALS ?? "../../.dev/data/backend-alpha.json",
     "utf8",
   ),
 );

@@ -8,7 +8,7 @@ import {networkInterfaces,tmpdir} from 'node:os';
 import {start} from '../../packages/server/src/index.js';
 import {openStore} from '../../packages/server/src/store.js';
 import {captionStandIn} from '../fixtures/caption-server.js';
-import type {CaptionEvent,CaptionsState} from '../../packages/sdk-core/src/index.js';
+import type {CaptionEvent,CaptionsState} from '../../packages/core/src/index.js';
 
 const wav=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const tick=()=>new Promise(r=>setTimeout(r,100));
@@ -24,8 +24,8 @@ async function fixture(browser:Browser){
  mkdirSync(workerKeys,{recursive:true,mode:0o700});
  writeFileSync(workerKey,randomBytes(32).toString('hex'),{mode:0o600,flag:'wx'});
  const decoder=resolve('.dev/captions/bin/ffmpeg');
- process.env.JETBRIDGE_PROCESSING_POOL=pool;
- process.env.JETBRIDGE_DATA_DIR=directory;
+ process.env.FLOCK_PROCESSING_POOL=pool;
+ process.env.FLOCK_DATA_DIR=directory;
  writeFileSync(key,'local-caption-fixture',{mode:0o600});
  symlinkSync(resolve('.dev/data/fleet-secret'),resolve(directory,'fleet-secret'));
  let worker:ChildProcess|undefined;
@@ -33,7 +33,7 @@ async function fixture(browser:Browser){
   const child=worker=spawn(process.execPath,['packages/live-speech/dist/index.js'],{
    env:{...process.env,STT_URL:standIn.url,STT_API_KEY_FILE:key,
     FFMPEG_PATH:existsSync(decoder)?decoder:process.env.FFMPEG_PATH,
-    JETBRIDGE_PROCESSING_KEY_FILE:workerKey},
+    FLOCK_PROCESSING_KEY_FILE:workerKey},
    stdio:['ignore','pipe','inherit'],
   });
   const stdout=child.stdout!;
@@ -69,13 +69,13 @@ async function fixture(browser:Browser){
  let app:Awaited<ReturnType<typeof start>>|undefined;
  const close=async()=>{
   try{
-   for(const page of pages)await page.evaluate(()=>(window as any).jetbridge.leave()).catch(()=>{});
+   for(const page of pages)await page.evaluate(()=>(window as any).finch.leave()).catch(()=>{});
    await Promise.all(contexts.map(context=>context.close()));
    await app?.close();
    await stopWorker('SIGTERM');
   }finally{
    await standIn.close();
-   for(const field of ['JETBRIDGE_PROCESSING_POOL','JETBRIDGE_DATA_DIR','RTC_LISTEN_IP','RTC_ANNOUNCED_IP']){
+   for(const field of ['FLOCK_PROCESSING_POOL','FLOCK_DATA_DIR','RTC_LISTEN_IP','RTC_ANNOUNCED_IP']){
     if(env[field]===undefined)delete process.env[field];else process.env[field]=env[field];
    }
    rmSync(directory,{recursive:true,force:true});
@@ -111,7 +111,7 @@ async function fixture(browser:Browser){
    const page=await context.newPage();pages.push(page);
    await page.goto('http://127.0.0.1:7881');
    await page.evaluate(async grant=>{
-    const w=window as any;const call=w.jetbridge;
+    const w=window as any;const call=w.finch;
     w.captionEvents=[];
     call.onCaption=(event:CaptionEvent)=>w.captionEvents.push(event);
     await call.connect(grant.signal);await call.join(grant);
@@ -123,11 +123,11 @@ async function fixture(browser:Browser){
  }catch(error){await close();throw error;}
 }
 
-const toggle=(page:Page,enabled:boolean)=>page.evaluate(enabled=>(window as any).jetbridge.toggleCaptions(enabled),enabled);
-const state=(page:Page):Promise<CaptionsState>=>page.evaluate(()=>(window as any).jetbridge.captions);
+const toggle=(page:Page,enabled:boolean)=>page.evaluate(enabled=>(window as any).finch.toggleCaptions(enabled),enabled);
+const state=(page:Page):Promise<CaptionsState>=>page.evaluate(()=>(window as any).finch.captions);
 const events=(page:Page):Promise<CaptionEvent[]>=>page.evaluate(()=>(window as any).captionEvents);
 const packets=(page:Page)=>page.evaluate(async()=>{
- const rows=await (window as any).jetbridge.inboundStats();
+ const rows=await (window as any).finch.inboundStats();
  return rows.filter((row:any)=>row.kind==='audio').reduce((n:number,row:any)=>n+Number(row.packetsReceived??0),0);
 });
 async function publish(page:Page){
@@ -141,7 +141,7 @@ async function publish(page:Page){
   w.playSpeech=()=>{source=context.createBufferSource();source.buffer=clip;source.connect(output);source.start();};
   w.stopSpeech=()=>source?.stop();
   navigator.mediaDevices.getUserMedia=async()=>output.stream;
-  await w.jetbridge.publish('mic');
+  await w.finch.publish('mic');
  },wav);
 }
 const play=(page:Page)=>page.evaluate(()=>(window as any).playSpeech());
@@ -218,7 +218,7 @@ test('capacity and disconnect report status without interrupting media, then pro
   await expect.poll(async()=>(await state(b)).items.some(item=>item.final&&!oldIds.has(item.id)),{timeout:20000}).toBe(true);
   console.log(JSON.stringify({workerKill:{statusMs,readyMs,finalMs:Math.round(performance.now()-killed)}}));
   expect(await events(c)).toEqual([]);
-  await a.evaluate(()=>(window as any).jetbridge.unpublish('mic'));
+  await a.evaluate(()=>(window as any).finch.unpublish('mic'));
   await expect.poll(()=>f.standIn.active()).toBe(1);
  }finally{await f.close();}
 });
@@ -229,14 +229,14 @@ test('caption access is explicit, demotion clears a subscription and encrypted p
   const a=await f.join('Ada','host'),b=await f.join('Bilal','cohost'),c=await f.join('Casey','member',['subscribe']);
   await publish(a);await toggle(b,true);
   expect(await c.evaluate(async()=>{
-   try{await (window as any).jetbridge.toggleCaptions(true);}catch(error){return (error as {code:string}).code;}
+   try{await (window as any).finch.toggleCaptions(true);}catch(error){return (error as {code:string}).code;}
   })).toEqual('action_denied');
-  await a.evaluate(()=>(window as any).jetbridge.setRole('Bilal','member'));
+  await a.evaluate(()=>(window as any).finch.setRole('Bilal','member'));
   await expect.poll(async()=>(await state(b)).enabled).toBe(false);
   await expect.poll(()=>f.standIn.active()).toBe(0);
   await toggle(a,true);await toggle(b,true);
   expect((await state(b)).enabled).toBe(true);
-  await a.evaluate(()=>(window as any).jetbridge.moderateParticipant('Bilal','remove_participant'));
+  await a.evaluate(()=>(window as any).finch.moderateParticipant('Bilal','remove_participant'));
   expect((await state(b)).enabled).toBe(false);
   // Inject legacy claims after admission to exercise the independent caption fence.
   const call=f.store.call.bind(f.store);
@@ -246,7 +246,7 @@ test('caption access is explicit, demotion clears a subscription and encrypted p
   };
   const grant=await f.post('/v1/grants',{room:f.room+'-encrypted',subject:'Encrypted',actions:['use_captions']});
   const encrypted=await c.evaluate(async grant=>{
-   const call=(window as any).jetbridge;
+   const call=(window as any).finch;
    const url=call.signalingUrl;
    await call.leave();await call.connect(url);await call.join(grant);
    try{await call.toggleCaptions(true);}catch(error){return (error as {code:string}).code;}

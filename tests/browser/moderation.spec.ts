@@ -12,13 +12,13 @@ test('packed SDK reports typed moderation and authority expiry reasons',async({b
    const room='sdk-'+randomUUID(); const page=await context.newPage(); await page.goto(demo);
    const grant=await post('/v1/grants',{room,subject:'alice',...(kind==='expiry'?{ttl:3}:{})});
    await page.evaluate(async({grant,server})=>{
-    const call=(window as any).jetbridge;
+    const call=(window as any).finch;
     call.onError=(e:any)=>{(window as any).closure={name:e.name,code:e.code};};
     await call.connect(server.replace('http:','ws:')+'/signal');await call.join(grant);
    },{grant,server});
    if(kind!=='expiry')await post('/v1/moderation',{room,subject:'alice',kind,operation_id:randomUUID()});
    await expect.poll(()=>page.evaluate(()=>(window as any).closure)).toEqual({name:'AuthorizationError',code:reason});
-   await expect.poll(()=>page.evaluate(()=>(window as any).jetbridge.state)).toBe('closed');
+   await expect.poll(()=>page.evaluate(()=>(window as any).finch.state)).toBe('closed');
    await page.close();
   }
  } finally {await context.close();}

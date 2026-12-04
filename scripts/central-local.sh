@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Jetbridge-owned Central only. Never operates the shared FC baseline.
+# Flock-owned Central only. Never operates the shared FC baseline.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 BENCH="$ROOT/.dev/control-bench"
 SRC="$ROOT/.dev/central-src"
-SITE=central.jetbridge.localhost
+SITE=central.flock.localhost
 CENTRAL_SHA=5b6565674df798e1f509d9a14c79ad30fc94f3fe
 export FRAPPE_SITE="$SITE"
 export LD_LIBRARY_PATH="$HOME/.local/opt/system/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -43,7 +43,7 @@ start)
   alive
   ;;
 stop) if alive; then kill "$(cat "$BENCH/central-local.pid")"; fi ;;
-status) if alive; then echo 'Central running on 127.0.0.1:8021 (Host: central.jetbridge.localhost)'; else echo 'Central stopped'; fi ;;
+status) if alive; then echo 'Central running on 127.0.0.1:8021 (Host: central.flock.localhost)'; else echo 'Central stopped'; fi ;;
 seed) "$BENCH/env/bin/python" "$ROOT/scripts/central-local-seed.py" ;;
 reset)
   "$0" stop

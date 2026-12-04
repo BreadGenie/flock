@@ -37,7 +37,7 @@ test('failed gateway startup cannot leave the admission fixture proxy alive',asy
  const blocker=createSocket('udp4');
  await new Promise<void>(r=>blocker.bind(18237,'127.0.0.1',r));
  const environment={...process.env};delete environment.NODE_TEST_CONTEXT;
- const child=spawn(process.execPath,['--import','tsx','--test','tests/room-admission.test.ts'],{env:{...environment,JETBRIDGE_DATA_DIR:directory,TEST_ADMISSION_PORT:'0',TEST_ADMISSION_RTC_PORT:'18237',TEST_ADMISSION_PROXY_PORT:'0'},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,['--import','tsx','--test','tests/room-admission.test.ts'],{env:{...environment,FLOCK_DATA_DIR:directory,TEST_ADMISSION_PORT:'0',TEST_ADMISSION_RTC_PORT:'18237',TEST_ADMISSION_PROXY_PORT:'0'},stdio:['ignore','pipe','pipe']});
  let output='';child.stdout.on('data',s=>output+=s);child.stderr.on('data',s=>output+=s);
  const done=once(child,'exit');let timer:NodeJS.Timeout|undefined;
  const began=performance.now();

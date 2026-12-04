@@ -10,7 +10,7 @@ import {Segments,finalize} from './media.js';
 type Status={live:boolean;collect:boolean;ended_ms:number|null;stop_reason:string|null;remaining_ms:number};
 type Job=Status&{run:string;attempt:string;credential:string;capture:string;url:string;allowance:number;
  min_free:number;started_ms:number;project:string};
-const data=resolve(process.env.JETBRIDGE_DATA_DIR??'.dev/data');
+const data=resolve(process.env.FLOCK_DATA_DIR??'.dev/data');
 const control=new URL(process.env.CONTROL_URL??'http://127.0.0.1:8020');
 if(control.protocol!=='http:'||control.hostname!=='127.0.0.1')throw Error('Recording worker needs loopback control');
 const key=(await readFile(join(data,'processing-workers','recording'),'utf8')).trim();
@@ -31,7 +31,7 @@ process.once('SIGINT',shutdown);
 
 async function call(action:string,payload:Record<string,unknown>={}){
  const response=await fetch(new URL('/internal/v1/recording-'+action,control),{
-  method:'POST',headers:{authorization:'Bearer '+key,'x-jetbridge-protocol':'1','content-type':'application/json'},
+  method:'POST',headers:{authorization:'Bearer '+key,'x-flock-protocol':'1','content-type':'application/json'},
   body:JSON.stringify({...payload,pool:'recording',worker}),signal:AbortSignal.timeout(1800),
  });
  if(!response.ok)throw Error('recording_control_'+response.status);
@@ -42,7 +42,7 @@ function connect(job:Job){
  const url=new URL(job.url);
  if(url.protocol!=='ws:'||url.hostname!=='127.0.0.1'||url.pathname!=='/signal')throw Error('recording_gateway');
  const ws=new WebSocket(url,{
-  headers:{'X-Jetbridge-Recorder-Run':job.run,'X-Jetbridge-Recorder-Attempt':job.attempt,'X-Jetbridge-Recorder-Credential':job.credential},
+  headers:{'X-Flock-Recorder-Run':job.run,'X-Flock-Recorder-Attempt':job.attempt,'X-Flock-Recorder-Credential':job.credential},
   handshakeTimeout:2000,maxPayload:256*1024,
  });
  const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(error:Error)=>void;timer:NodeJS.Timeout}>();
@@ -78,9 +78,9 @@ async function renderer(job:Job,segments:Segments){
  const linked=once(connection.ws,'open');
  void linked.catch(()=>{});
  try{
-  const projectUrls=process.env.JETBRIDGE_RECORDING_RENDERERS_FILE;
+  const projectUrls=process.env.FLOCK_RECORDING_RENDERERS_FILE;
   const custom=projectUrls?JSON.parse(await readFile(projectUrls,'utf8'))[job.project]:undefined;
-  const url=new URL(custom??'http://127.0.0.1/jetbridge-recorder');
+  const url=new URL(custom??'http://127.0.0.1/flock-recorder');
   if(url.username||url.password||!(url.protocol==='https:' || url.protocol==='http:'&&url.hostname==='127.0.0.1'))
    throw Error('renderer_origin');
   await context.route('**/*',route=>{
@@ -98,11 +98,11 @@ async function renderer(job:Job,segments:Segments){
   await page.goto(url.href,{timeout:3500,waitUntil:'load'});
   await Promise.race([linked,delay(3500).then(()=>{throw Error('recording_gateway_timeout');})]);
   await page.addScriptTag({content:bundle});
-  await page.evaluate(()=>window.jetbridgeCapture.start());
+  await page.evaluate(()=>window.flockCapture.start());
   return {
    failure:async()=>connection.ws.readyState!==WebSocket.OPEN?'recorder_disconnected':
-    page.evaluate(()=>window.jetbridgeCapture.failure()).catch(()=> 'renderer_disconnected'),
-   stop:()=>page.evaluate(()=>window.jetbridgeCapture.stop()),
+    page.evaluate(()=>window.flockCapture.failure()).catch(()=> 'renderer_disconnected'),
+   stop:()=>page.evaluate(()=>window.flockCapture.stop()),
    close:async()=>{connection.ws.terminate();await context.close();},
   };
  }catch(error){

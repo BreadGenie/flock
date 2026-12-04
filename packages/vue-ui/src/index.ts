@@ -6,7 +6,7 @@ import {
   type PropType,
   type VNode,
 } from "vue";
-import { useMeeting, useTrack, type Participant } from "@jetbridge/vue";
+import { useMeeting, useTrack, type Participant } from "@finch/vue";
 export interface Strings {
   controls: string;
   mic: string;
@@ -268,8 +268,8 @@ export const Meeting = defineComponent({
   },
 });
 
-export { REACTION_EMOJI } from '@jetbridge/vue';
-export type {Poll,DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from '@jetbridge/vue';
+export { REACTION_EMOJI } from '@finch/vue';
+export type {Poll,DailyState,ChatMessage,RaisedHand,Reaction,ReactionEmoji} from '@finch/vue';
 export const DailyPanel=defineComponent({setup(){
  const {session,snapshot}=useMeeting(),text=ref(''),open=ref(false),question=ref(''),options=ref('');
  const host=()=>['host','cohost'].includes(snapshot.value.admission?.role??'');

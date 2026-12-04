@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 PREFIX="${TURN_INSTALL_PREFIX:-$ROOT/.dev/turn}"
-BUILD=$(mktemp -d /dev/shm/jetbridge-turn-build.XXXXXXXX)
+BUILD=$(mktemp -d /dev/shm/flock-turn-build.XXXXXXXX)
 trap 'rm -rf -- "$BUILD"' EXIT
 export TURN_BUILD_DIR="$BUILD"
 mkdir -p .dev/sources "$PREFIX"

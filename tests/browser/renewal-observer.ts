@@ -26,7 +26,7 @@ type TrackGap = {
 // measure video delivery even while native stats calls are blocked by SDP work.
 export function startRenewalObserver({denied, collectIntervals}: {denied: string[]; collectIntervals: boolean}) {
   const w = window as any;
-  const call = w.jetbridge;
+  const call = w.finch;
   const gaps: Record<string, TrackGap> = {};
   const closed: string[] = [];
   const callbacks = new Map<HTMLVideoElement, number>();

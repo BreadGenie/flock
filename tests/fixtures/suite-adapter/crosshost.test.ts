@@ -17,7 +17,7 @@ test('cross-host Suite call and recovery over real public media paths',async(t)=
  const cross=resolve('.dev/suite-crosshost');mkdirSync(cross,{recursive:true,mode:0o700});
  const ssh=['-F','/dev/null','-i','/home/t3code/.ssh/runway-experiments-20261010','-o','IdentitiesOnly=yes','-o','BatchMode=yes'];
  const remote=readFileSync(cross+'/remote-path','utf8').trim();
- if(!/^\/tmp\/jetbridge-suite-crosshost-[a-f0-9]{12}$/.test(remote))throw Error('Unexpected remote runtime');
+ if(!/^\/tmp\/flock-suite-crosshost-[a-f0-9]{12}$/.test(remote))throw Error('Unexpected remote runtime');
  let turn:any;
  if(relay){
   const {urls,minPort,maxPort,userQuota,totalQuota}=suiteCrosshostTurn;

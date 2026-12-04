@@ -5,7 +5,7 @@ import {request as httpRequest} from 'node:http';
 // Local shared-stage measurement host: multi-worker gateway plus the same
 // backend-authenticated /grant proxy as the webrtc probe host.
 const app=await start({port:7899,rtcPort:50500,workerCount:6,testParticipantLimit:1004,
-  roomWorkerParticipantLimit:Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT??8)});
+  roomWorkerParticipantLimit:Number(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT??8)});
 const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret;
 const server=createServer(async(req,res)=>{
  try{

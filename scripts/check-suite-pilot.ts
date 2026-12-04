@@ -67,7 +67,7 @@ try{
  }
  const evidence=(signal:AbortSignal)=>fetch('http://127.0.0.1:18084/internal/v1/usage-evidence',{
   method:'POST',signal,
-  headers:{authorization:'Bearer '+fleet,'X-Jetbridge-Protocol':'1','Content-Type':'application/json'},
+  headers:{authorization:'Bearer '+fleet,'X-Flock-Protocol':'1','Content-Type':'application/json'},
   body:JSON.stringify(sessions[0]),
  });
  const baseline=relay?await waitForUsageEvidence(evidence,()=>true):undefined;

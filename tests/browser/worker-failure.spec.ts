@@ -27,8 +27,8 @@ for(const workers of [2,4])test(`one of ${workers} Workers dies: recovery stays 
   const samples=async(page:any)=>sampleInbound(page);
   for(const page of [pages[1],...pages.slice(3)])await expect.poll(async()=>(await samples(page)).filter((s:any)=>s.bytesReceived>0).length,{timeout:8000}).toBe(2);
 
-  const lost=(await pages[0].evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers[0].id;
-  const source=(await pages[2].evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers[0].id;
+  const lost=(await pages[0].evaluate(async()=>(window as any).finch.mediaInventory())).producers[0].id;
+  const source=(await pages[2].evaluate(async()=>(window as any).finch.mediaInventory())).producers[0].id;
   const before=(await samples(pages[3])).find((s:any)=>s.producerId===source);
   expect(before.bytesReceived).toBeGreaterThan(0);
   const old=(await health()).workers[0];

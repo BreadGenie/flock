@@ -1,4 +1,4 @@
-module jetbridge/receivers
+module flock/receivers
 
 go 1.25.3
 

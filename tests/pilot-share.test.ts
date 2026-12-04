@@ -40,7 +40,7 @@ test('proxy pins site and origin, secures HTTPS cookies, and bounds login attemp
  const addr=proxy.server.address();assert.ok(addr&&typeof addr!=='string');const origin='http://127.0.0.1:'+addr.port;
  try{
   const response=await fetch(origin+'/login',{headers:{'x-pilot-origin':'https://attacker.invalid','x-forwarded-proto':'http',host:'attacker.invalid'}});
-  assert.equal(seen?.host,'suite-jetbridge-pilot.localhost');assert.equal(seen?.['x-pilot-origin'],'https://pilot-test.trycloudflare.com');assert.equal(seen?.['x-forwarded-proto'],'https');
+  assert.equal(seen?.host,'suite-flock-pilot.localhost');assert.equal(seen?.['x-pilot-origin'],'https://pilot-test.trycloudflare.com');assert.equal(seen?.['x-forwarded-proto'],'https');
   assert.match(response.headers.get('set-cookie')!,/HttpOnly/);assert.match(response.headers.get('set-cookie')!,/Secure/);assert.match(response.headers.get('set-cookie')!,/SameSite=Lax/);assert.doesNotMatch(response.headers.get('set-cookie')!,/Domain=/);
   for(let i=0;i<10;i++)assert.equal((await fetch(origin+'/api/method/login',{method:'POST'})).status,200);
   assert.equal((await fetch(origin+'/api/method/login',{method:'POST'})).status,429);
