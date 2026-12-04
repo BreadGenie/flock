@@ -70,8 +70,17 @@ jobs:
           ./scripts/control-bench.sh test
           python3 -m unittest discover -s workers/transcription
           python3 tests/turn-supervisor.py
+      - name: Test capture decoder with FFmpeg and libopus
+        if: matrix.suite == 'Python'
+        run: |
           python3 scripts/install-caption-decoder.py
-          .dev/control-bench/env/bin/python tests/scripts/capture-decoder.test.py
+          opus="$RUNNER_TEMP/opus"
+          mkdir -p "$opus"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://archive.ubuntu.com/ubuntu/pool/main/o/opus/libopus0_1.4-1build1_amd64.deb -o "$opus/opus.deb"
+          echo "6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf  $opus/opus.deb" | sha256sum --check
+          dpkg-deb -x "$opus/opus.deb" "$opus"
+          LD_LIBRARY_PATH="$opus/usr/lib/x86_64-linux-gnu" python3 tests/scripts/capture-decoder.test.py
       - name: Install media stack and build packed SDK examples
         if: matrix.suite != 'Python'
         env:
