@@ -771,3 +771,57 @@ yallist@^5.0.0:
   version "5.0.0"
   resolved "https://registry.yarnpkg.com/yallist/-/yallist-5.0.0.tgz#00e2de443639ed0d78fd87de0d27469fbcffb533"
   integrity sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==
+
+"@oxlint/darwin-arm64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/darwin-arm64/-/darwin-arm64-1.40.0.tgz#de2cad3447b1f69cb0795bbfdca31d3790f35591"
+  integrity sha512-oHw/djictdkQmHoGNIOs7z+KX/D6KGiA6kp0di/10ZqZXRrQ78wMJvH1qvCcJOUB5Emofx/Jt3VvQvqMUVqmkA==
+
+"@oxlint/darwin-x64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/darwin-x64/-/darwin-x64-1.40.0.tgz#5068ddbb5179fb68e92221da4763902f556a0acf"
+  integrity sha512-ZQJFAt55ljXstyZyaUjunPcy1iXYqCVLdfKsa/ODk6+CZSziItkaGA8ysGIP21gUlJ29+zRpFpXi/KR2BUk/og==
+
+"@oxlint/linux-arm64-gnu@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-arm64-gnu/-/linux-arm64-gnu-1.40.0.tgz#f0de1d8f538640b7d025a4d5a386ce21d5addfca"
+  integrity sha512-56Q5kCv68HZh34obIIdQ5ahnAq4r12yuC+GgebnN5AG1UiXOZPj9oIdYNEBhT/1Yw3bqP6LvTqmwlDtIrTGMKA==
+
+"@oxlint/linux-arm64-musl@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-arm64-musl/-/linux-arm64-musl-1.40.0.tgz#a974900fd41e637d6727e1c02d73723dba7286dd"
+  integrity sha512-nMFYyMK1np/QjrBiBxAQtjinc8zfae7iLeXD1ldArBqRZXENju1HB2zEiBai2dFembf0qBFwLsnxNNjUKisJFA==
+
+"@oxlint/linux-x64-gnu@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-x64-gnu/-/linux-x64-gnu-1.40.0.tgz#ff5bf88ba3f174127236eb1c6415386c68172b80"
+  integrity sha512-R59DnCC6vgLvP/ClZKTM0E+3fXb+eryvCmhuUvLz+PLnjBBr9kxbqN9df60MLX5tLFWqH1eai1rSCFunGw1xgA==
+
+"@oxlint/linux-x64-musl@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/linux-x64-musl/-/linux-x64-musl-1.40.0.tgz#b0413f263184d847d4e9015af0fc1983eb87c44f"
+  integrity sha512-XhFyEAoi6YIWIdgjNzn0Z9XaeY3iye7xoT7/INTSdfyIKyxMDxLbtmH1YQC8OYPpZHMgx/bMdSlrJHKfxPJLFw==
+
+"@oxlint/win32-arm64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/win32-arm64/-/win32-arm64-1.40.0.tgz#3b23ae9d95aff26d02a43bbe8170db9aaeed57c2"
+  integrity sha512-ZYGXO7zYSzVqv64GWaF8PlkYhRmXvUzLXZ6T+n+l9i8X/lPvjtwEh4x+7c5vOWHvE5kIbIGcSfd2JAm1V5MuoA==
+
+"@oxlint/win32-x64@1.40.0":
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/@oxlint/win32-x64/-/win32-x64-1.40.0.tgz#357ef90141b8303376862830cdadbe429a39871e"
+  integrity sha512-Y1jjbl1b7u+Q0mQ2Fn9b7PCZtqvEDXtQ4KmVCBcbJVs/Cm76wALAGK3E7tLlOki+1f7TSB0+yJMrZHx14aX/kg==
+
+oxlint@1.40.0:
+  version "1.40.0"
+  resolved "https://registry.yarnpkg.com/oxlint/-/oxlint-1.40.0.tgz#85175c83100c80b780b942f5431f5698697cc929"
+  integrity sha512-f4xo1z/RpJWuCQVKlXq0SSSXhRYxs+GLY9w2oOMsiYlyN0YUsMpNHA+756GbnJwepG6etvYasf8yDZUTN9ZtPw==
+  optionalDependencies:
+    "@oxlint/darwin-arm64" "1.40.0"
+    "@oxlint/darwin-x64" "1.40.0"
+    "@oxlint/linux-arm64-gnu" "1.40.0"
+    "@oxlint/linux-arm64-musl" "1.40.0"
+    "@oxlint/linux-x64-gnu" "1.40.0"
+    "@oxlint/linux-x64-musl" "1.40.0"
+    "@oxlint/win32-arm64" "1.40.0"
+    "@oxlint/win32-x64" "1.40.0"

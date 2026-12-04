@@ -1,4 +1,4 @@
-name: Unit tests
+name: Pull request CI
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   unit-tests:
-    name: Build and unit tests
+    name: Lint, build and unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -26,5 +26,11 @@ jobs:
         run: |
           corepack enable
           yarn install --frozen-lockfile --non-interactive
+      - name: Install Python linter
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lint-env"
+          "$RUNNER_TEMP/lint-env/bin/python" -m pip install ruff==0.14.10
+          echo "$RUNNER_TEMP/lint-env/bin" >> "$GITHUB_PATH"
+      - run: yarn lint
       - run: yarn build
       - run: yarn test:unit
