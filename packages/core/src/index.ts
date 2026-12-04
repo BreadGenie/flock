@@ -985,9 +985,12 @@ export class Call {
       await this.trackRosterSize(joined);
       check();this.buffered=[];this.change('joined');return;
     }
-    await this.transports.prepare(joined,this.actions,ice,generation);
-    check();this.localConnection=joined.connection;
-    await this.trackRosterSize(joined);
+    this.localConnection=joined.connection;
+    await Promise.all([
+      this.transports.prepare(joined,this.actions,ice,generation),
+      this.trackRosterSize(joined),
+    ]);
+    check();
     if(this.demandConfigured&&joined.receiverDemandRevision!==this.demandRevision)await this.setReceiverDemand(this.nextDemandRevision+1,{visible:this.visibleDemand,pins:this.pinnedDemand});
     check();this.change("joined");
     const startup=[...(joined.producers??[]),...this.buffered];this.buffered=[];

@@ -29,3 +29,32 @@ test('SDK repairs a dropped roster departure without retaining a ghost connectio
   expect(pages.flat().map((p:any)=>p.subject).sort()).toEqual(['a','b']);
  }finally{await context.close();}
 });
+
+test('joining can request the roster before the first media transport reply', async ({page}) => {
+  let rosterRequested = false;
+  await page.routeWebSocket('**/signal', socket => {
+    const server = socket.connectToServer();
+    const allocations = new Set<number>();
+    const roster = Promise.withResolvers<void>();
+    socket.onMessage(raw => {
+      const request = JSON.parse(String(raw));
+      if (request.method === 'rosterSnapshot') {
+        rosterRequested = true;
+        roster.resolve();
+      }
+      if (request.method === 'createTransport') allocations.add(request.id);
+      server.send(raw);
+    });
+    server.onMessage(async raw => {
+      const reply = JSON.parse(String(raw));
+      if (allocations.delete(reply.id)) await roster.promise;
+      socket.send(raw);
+    });
+  });
+  await page.goto('http://127.0.0.1:7881');
+  await page.locator('#room').fill('roster-join-' + Date.now());
+  await page.locator('#join').click();
+  await expect(page.locator('#status')).toHaveText('joined');
+  expect(rosterRequested).toBe(true);
+  await page.locator('#leave').click();
+});
