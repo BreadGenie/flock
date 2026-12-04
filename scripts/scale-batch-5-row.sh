@@ -11,7 +11,7 @@ ss -lntup | rg ':7898|:7899|:50109|:50110|:50111|:50112' && exit 1
 # Each row owns a fresh execution/spool; retain it locally for pending usage evidence.
 row_data=$(mktemp -d "$PWD/.dev/scale-batch-5/run.XXXXXX")
 for name in fleet-secret turn-secret backend-alpha.json;do ln -s "$PWD/.dev/data/$name" "$row_data/$name";done
-export JETBRIDGE_DATA_DIR="$row_data"
+export FLOCK_DATA_DIR="$row_data"
 printf 'ROW_DATA_DIR=%s\n' "$row_data"
 : > .dev/scale-batch-5/host.log
 : > .dev/scale-batch-5/publisher.log

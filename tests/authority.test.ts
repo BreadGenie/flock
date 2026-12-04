@@ -57,7 +57,7 @@ test('gateway restart mid-call refuses replacement before margin and rejoins aft
  const launch=async()=>{
   child=spawn(process.execPath,['packages/server/dist/index.js','--fixture-ports'],{env:{...process.env,SERVER_PORT:String(port),RTC_PORT:'50097'},stdio:['ignore','pipe','pipe']});
   child.stderr.pipe(process.stderr);
-  await new Promise<void>((resolve,reject)=>{let output='';child.stdout.on('data',(s:Buffer)=>{output+=s;const ready=output.match(/Jetbridge signaling ready on (\{[^\n]+\}); UDP/);if(ready){port=JSON.parse(ready[1]).port;base=`http://127.0.0.1:${port}`;resolve();}});child.once('exit',()=>reject(new Error('gateway exited')));});
+  await new Promise<void>((resolve,reject)=>{let output='';child.stdout.on('data',(s:Buffer)=>{output+=s;const ready=output.match(/Flock signaling ready on (\{[^\n]+\}); UDP/);if(ready){port=JSON.parse(ready[1]).port;base=`http://127.0.0.1:${port}`;resolve();}});child.once('exit',()=>reject(new Error('gateway exited')));});
  };
  const room='restart-'+randomUUID();
  const join=async()=>{

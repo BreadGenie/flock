@@ -39,12 +39,12 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
   test.setTimeout(100000);
   const browsers: import('@playwright/test').Browser[]=[];
   const traceDirectory = !externalGateway && !process.env.SEAMLESS_PACKET_OUTPUT && process.env.SEAMLESS_PACKET_TRACE !== '0'
-    ? mkdtempSync(join(tmpdir(), 'jetbridge-renewal-trace-')) : undefined;
+    ? mkdtempSync(join(tmpdir(), 'flock-renewal-trace-')) : undefined;
   const tracePath = !externalGateway && process.env.SEAMLESS_PACKET_TRACE !== '0'
     ? process.env.SEAMLESS_PACKET_OUTPUT ?? (traceDirectory && join(traceDirectory, 'packets.csv.gz')) : undefined;
   let app: Awaited<ReturnType<typeof import('../../packages/server/dist/index.js').start>> | undefined;
   let gateway = externalGateway;
-  const config = ['NODE_ENV', 'JETBRIDGE_STALL_TRACE', 'TURN_SECRET_FILE', 'TURN_URLS'] as const;
+  const config = ['NODE_ENV', 'FLOCK_STALL_TRACE', 'TURN_SECRET_FILE', 'TURN_URLS'] as const;
   const previous = config.map(name => process.env[name]);
   const activeGrants: (number | undefined)[] = [];
   const renewalStarts: number[][] = [[], [], []];
@@ -56,7 +56,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
   const layerFault = fault === 'layer-inside' || fault === 'layer-outside';
   function stopEnhancement(page: Page, layer: number) {
     return page.evaluate(async layer => {
-      const sender = (window as any).jetbridge.publications.get('camera').rtpSender as RTCRtpSender;
+      const sender = (window as any).finch.publications.get('camera').rtpSender as RTCRtpSender;
       const parameters = sender.getParameters();
       if (!parameters.encodings[layer]?.active || !parameters.encodings.slice(0, layer).some(e => e.active))
         throw new Error('Layer-stop control requires an active enhancement and a live lower encoding');
@@ -64,7 +64,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       await sender.setParameters(parameters);
     }, layer);
   }
-  const secret=JSON.parse(readFileSync(process.env.JETBRIDGE_CREDENTIALS ?? '.dev/data/backend-alpha.json','utf8')).secret;
+  const secret=JSON.parse(readFileSync(process.env.FLOCK_CREDENTIALS ?? '.dev/data/backend-alpha.json','utf8')).secret;
   const room='seamless-'+Date.now();let monitoring=false,reductionAcknowledged:number|undefined;
   const phases: {peer:number;phase:string;at:number;id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null}[]=[];
   const phase=(peer:number,name:string,details?:{id?:number;transport?:string;consumer?:string;producer?:string;spatial?:number|null})=>
@@ -102,13 +102,13 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
   try {
     if (!gateway) {
       process.env.NODE_ENV = 'test';
-      if (tracePath) process.env.JETBRIDGE_STALL_TRACE = tracePath;
-      else delete process.env.JETBRIDGE_STALL_TRACE;
+      if (tracePath) process.env.FLOCK_STALL_TRACE = tracePath;
+      else delete process.env.FLOCK_STALL_TRACE;
       process.env.TURN_SECRET_FILE ??= resolve('.dev/data/turn-secret');
       process.env.TURN_URLS ??= 'turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp,turns:127.0.0.1:5349?transport=tcp';
       const {start} = await import('../../packages/server/dist/index.js');
       app = await start({port: 0, rtcPort: Number(process.env.SEAMLESS_TEST_RTC_PORT ?? 50971),
-        workerCount: Number(process.env.JETBRIDGE_WORKERS ?? 7), testFaults: Boolean(fault)});
+        workerCount: Number(process.env.FLOCK_WORKERS ?? 7), testFaults: Boolean(fault)});
       const address = app.server.address();
       if (!address || typeof address === 'string') throw new Error('Renewal gateway did not listen on TCP');
       gateway = 'http://127.0.0.1:' + address.port;
@@ -214,18 +214,18 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
     for (const [i, page] of pages.entries()) {
       await page.locator('#room').fill(room);await page.locator('#subject').fill('p'+i);await page.locator('#join').click();
       await expect(page.locator('#status')).toHaveText('joined');
-      await page.evaluate(async()=>{const c=(window as any).jetbridge;await c.publishMic();await c.publishCamera();if((document.querySelector('#subject') as HTMLInputElement).value==='p0')await c.publishScreen();});
+      await page.evaluate(async()=>{const c=(window as any).finch;await c.publishMic();await c.publishCamera();if((document.querySelector('#subject') as HTMLInputElement).value==='p0')await c.publishScreen();});
     }
-    for(const p of pages)await expect.poll(()=>p.evaluate(async()=>(await (window as any).jetbridge.inboundStats()).filter((s:any)=>s.kind==='video'?s.framesDecoded>0:s.totalAudioEnergy>0).length)).toBe(p===pages[0]?4:5);
+    for(const p of pages)await expect.poll(()=>p.evaluate(async()=>(await (window as any).finch.inboundStats()).filter((s:any)=>s.kind==='video'?s.framesDecoded>0:s.totalAudioEnergy>0).length)).toBe(p===pages[0]?4:5);
     if (layerFault) {
-      const producerId = await pages[0].evaluate(() => (window as any).jetbridge.publications.get('camera').id);
+      const producerId = await pages[0].evaluate(() => (window as any).finch.publications.get('camera').id);
       await expect.poll(async () => {
-        const inventory = await pages[1].evaluate(() => (window as any).jetbridge.mediaInventory());
+        const inventory = await pages[1].evaluate(() => (window as any).finch.mediaInventory());
         injectionLayer = inventory.consumers.find((row: any) => row.producerId === producerId)?.currentLayers?.spatialLayer;
         return injectionLayer ?? -1;
       }, {timeout: 12000, message: 'Layer-stop control starts on an active enhancement encoding'}).toBeGreaterThan(0);
     }
-    const before=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.mediaInventory())));
+    const before=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finch.mediaInventory())));
     for (const inventory of before) {
       for (const consumer of inventory.consumers) {
         if (!layerChanges.has(consumer.id) && consumer.currentLayers)
@@ -287,7 +287,7 @@ for (const mode of modes) test(titles[mode], async ({browser}) => {
       expect(injected, 'The requested continuity negative control ran').toBeDefined();
       await injected;
     }
-    const after=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.mediaInventory())));
+    const after=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finch.mediaInventory())));
     const proof=await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finishRenewalObservation())));
     const encodings: Record<string, EncodingSample[]> = tracePath
       ? Object.assign({}, ...await Promise.all(pages.map(p => p.evaluate(() => (window as any).finishSenderEncodings()))))

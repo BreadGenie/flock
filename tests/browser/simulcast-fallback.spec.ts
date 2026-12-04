@@ -29,13 +29,13 @@ test('a stalled high camera layer falls back while lower RTP stays live', async 
       await page.locator('#join').click();
       await expect(page.locator('#status')).toHaveText('joined');
     }
-    await sender.evaluate(() => (window as any).jetbridge.publishCamera());
+    await sender.evaluate(() => (window as any).finch.publishCamera());
     const producer = await sender.evaluate(async () => {
-      const inventory = await (window as any).jetbridge.mediaInventory();
+      const inventory = await (window as any).finch.mediaInventory();
       return inventory.producers.find((row: any) => row.kind === 'video').id as string;
     });
     const nativeLayer = () => receiver.evaluate(async id => {
-      const inventory = await (window as any).jetbridge.mediaInventory();
+      const inventory = await (window as any).finch.mediaInventory();
       return inventory.consumers.find((row: any) => row.producerId === id);
     }, producer);
     await expect.poll(async () => (await nativeLayer())?.currentLayers?.spatialLayer ?? -1,

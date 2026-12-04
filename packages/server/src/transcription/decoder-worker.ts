@@ -1,4 +1,4 @@
-import {AudioTap} from '@jetbridge/live-speech/audio-tap';
+import {AudioTap} from '@flock/live-speech/audio-tap';
 
 const [payloadType,ffmpeg]=process.argv.slice(2);
 const abort=new AbortController();

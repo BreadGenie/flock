@@ -22,7 +22,7 @@ test("packed React and Vue clients exchange RTP, toggle media and show moderatio
       await page.getByRole("button", { name: "Camera", exact: true }).click();
     }
     const stats = (page: (typeof pages)[0]) =>
-      page.evaluate(async () => (window as any).jetbridge.inboundStats());
+      page.evaluate(async () => (window as any).finch.inboundStats());
     for (const page of pages) {
       await expect
         .poll(async () => {

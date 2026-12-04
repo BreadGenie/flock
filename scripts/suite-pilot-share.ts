@@ -7,7 +7,7 @@ import WebSocket from 'ws';
 import {startProxy} from './pilot-share-proxy.js';
 import {shareSession} from './pilot-share-session.js';
 const base=resolve('.dev/suite-pilot'),file=base+'/share-state.json';
-export const tunnelArgs=['tunnel','--url','http://127.0.0.1:18085','--http-host-header','suite-jetbridge-pilot.localhost','--no-autoupdate'];
+export const tunnelArgs=['tunnel','--url','http://127.0.0.1:18085','--http-host-header','suite-flock-pilot.localhost','--no-autoupdate'];
 const args=process.argv.slice(2),dry=args.includes('--dry-run');
 const hoursIndex=args.indexOf('--hours'),hours=hoursIndex<0?4:Number(args[hoursIndex+1]);
 if(!Number.isFinite(hours)||hours<=0||hours>24)throw Error('--hours must be between 0 and 24');

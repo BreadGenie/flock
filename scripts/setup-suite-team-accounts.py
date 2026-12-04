@@ -9,14 +9,14 @@ from frappe.utils.password import update_password
 os.umask(0o077)
 base = pathlib.Path(__file__).resolve().parents[1] / '.dev/suite-pilot'
 file = base / 'private/team-accounts.json'
-accounts = json.loads(file.read_text()) if file.exists() else {f'jetbridge-team-{i:02}@example.invalid': secrets.token_urlsafe(24) for i in range(1, 11)}
+accounts = json.loads(file.read_text()) if file.exists() else {f'flock-team-{i:02}@example.invalid': secrets.token_urlsafe(24) for i in range(1, 11)}
 # Save credentials before creating users, so an interrupted run is recoverable.
 file.write_text(json.dumps(accounts, indent=2) + '\n')
 file.chmod(0o600)
-frappe.init(site='suite-jetbridge-pilot.localhost', sites_path='.')
+frappe.init(site='suite-flock-pilot.localhost', sites_path='.')
 frappe.connect()
 frappe.set_user('Administrator')
-config_path = pathlib.Path('suite-jetbridge-pilot.localhost/site_config.json')
+config_path = pathlib.Path('suite-flock-pilot.localhost/site_config.json')
 config = json.loads(config_path.read_text())
 config['meet_internal_sdk']['users'] = list(dict.fromkeys(config['meet_internal_sdk']['users'] + list(accounts)))
 assert len(config['meet_internal_sdk']['users']) <= 25

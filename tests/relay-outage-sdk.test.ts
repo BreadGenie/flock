@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {WebSocketServer} from 'ws';
-import {Call} from '../packages/sdk-core/src/index.js';
+import {Call} from '../packages/core/src/index.js';
 
 test('a relay-only join fails before setting up media during a relay outage', async () => {
   const server = new WebSocketServer({host:'127.0.0.1', port:0});

@@ -4,10 +4,10 @@ import net from 'node:net';
 import dgram from 'node:dgram';
 import {relayPortRange} from './turn-config.mjs';
 const env=process.env;
-const publicMode=env.JETBRIDGE_PROFILE==='public';
+const publicMode=env.FLOCK_PROFILE==='public';
 const turn=env.CHECK_TURN==='1';
 const turnIP=env.TURN_LISTEN_IP ?? (publicMode?'172.16.0.2':'127.0.0.1');
-const ports=workerPortPlan(Number(env.RTC_PORT),Number(env.JETBRIDGE_WORKERS??Math.max(1,availableParallelism()-1)));
+const ports=workerPortPlan(Number(env.RTC_PORT),Number(env.FLOCK_WORKERS??Math.max(1,availableParallelism()-1)));
 const bindings=[['tcp',env.SERVER_PORT,'127.0.0.1'],['tcp',env.DEMO_PORT,'127.0.0.1'],...ports.map(port=>['udp',port,env.RTC_LISTEN_IP??'127.0.0.1'])];
 if(turn){
  bindings.push(['tcp',env.TURN_PORT,turnIP],['udp',env.TURN_PORT,turnIP],['tcp',env.TURN_TLS_PORT,turnIP],['tcp',env.TURN_CLI_PORT??5766,'127.0.0.1']);

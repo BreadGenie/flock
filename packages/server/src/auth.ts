@@ -8,8 +8,8 @@ export class AuthError extends Error {
 }
 export interface Grant {
   v: 1;
-  iss: "jetbridge-local";
-  aud: "jetbridge-participant";
+  iss: "flock-local";
+  aud: "flock-participant";
   project: string;
   room: string;
   subject: string;

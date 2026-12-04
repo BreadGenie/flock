@@ -11,7 +11,7 @@ const heartbeatMs = 100;
 const heartbeatTimeoutMs = 1000;
 const closeMarginMs = 75;
 const stopMarginMs = 20;
-const expired = () => new Error('jetbridge_deadline_expired');
+const expired = () => new Error('flock_deadline_expired');
 
 type Resource = types.Transport | types.Producer | types.Consumer;
 type Reply = {resolve: () => void; reject: (error: Error) => void};
@@ -33,7 +33,7 @@ export class AuthoritySupervisor {
   private constructor(private onFailure?: () => void) {
     this.heartbeatThread = new Worker(resolve(repoRoot, 'scripts/mediasoup-gateway-heartbeat.cjs'), {
       workerData: {
-        python: process.env.JETBRIDGE_WATCHDOG_PYTHON ?? 'python3',
+        python: process.env.FLOCK_WATCHDOG_PYTHON ?? 'python3',
         script: resolve(repoRoot, 'scripts/mediasoup-deadline-watchdog.py'),
         cadence: heartbeatMs,
         timeout: heartbeatTimeoutMs,

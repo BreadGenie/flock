@@ -17,7 +17,7 @@ const MAX_PACKETS = 500_000;
 const MAX_SAMPLES = 2_000;
 
 export function openStallTrace(env = process.env) {
-  const path = env.JETBRIDGE_STALL_TRACE;
+  const path = env.FLOCK_STALL_TRACE;
   if (!path || (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test')) return;
 
   const packetRows: string[] = [];

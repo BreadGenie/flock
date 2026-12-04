@@ -85,7 +85,7 @@ def stage(target):
                 index['metadata']['total_size'] //= 2
                 data = json.dumps(index).encode()
             (target / name).write_bytes(data)
-    (target / 'jetbridge-revision').write_text(REVISION + '\n')
+    (target / 'flock-revision').write_text(REVISION + '\n')
     print('Staged model bytes:', size, flush=True)
 
 

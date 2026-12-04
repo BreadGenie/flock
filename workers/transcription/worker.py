@@ -1,4 +1,4 @@
-"""Run a leased batch job through the internal Jetbridge control interface."""
+"""Run a leased batch job through the internal Flock control interface."""
 
 import json
 import os
@@ -33,7 +33,7 @@ class Control:
         if source is not None:
             path += '/' + source
         req = Request(self.url + path, json.dumps(dict(payload, pool='transcription', worker=self.worker), ensure_ascii=False).encode(),
-                      headers={'authorization': 'Bearer ' + self.secret, 'x-jetbridge-protocol': '1',
+                      headers={'authorization': 'Bearer ' + self.secret, 'x-flock-protocol': '1',
                                'content-type': 'application/json'}, method='POST')
         try:
             with self.opener.open(req, timeout=9) as response:
@@ -95,10 +95,10 @@ def process(control, recognizer, claim):
 
 
 def main():
-    control = Control(os.environ['JETBRIDGE_TRANSCRIPTION_CONTROL'],
-                      Path(os.environ['JETBRIDGE_TRANSCRIPTION_KEY_FILE']).read_text().strip())
+    control = Control(os.environ['FLOCK_TRANSCRIPTION_CONTROL'],
+                      Path(os.environ['FLOCK_TRANSCRIPTION_KEY_FILE']).read_text().strip())
     try:
-        recognizer = TrelisRecognizer(os.environ['JETBRIDGE_TRANSCRIPTION_MODEL_CACHE'], allocator_gib=5)
+        recognizer = TrelisRecognizer(os.environ['FLOCK_TRANSCRIPTION_MODEL_CACHE'], allocator_gib=5)
     except Exception:
         print('Transcription model initialization failed', file=sys.stderr, flush=True)
         return 1

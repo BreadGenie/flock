@@ -13,7 +13,7 @@ test('queued join returns typed overload before socket timeout and leaves its pr
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const c of req)body+=c;
   if(req.url?.endsWith('/admit')&&firstConsume){firstConsume=false;entered();await new Promise(r=>setTimeout(r,2000))}
-  const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});res.statusCode=response.status;if(response.headers.get('server-timing'))res.setHeader('server-timing',response.headers.get('server-timing')!);res.end(await response.text());
+  const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});res.statusCode=response.status;if(response.headers.get('server-timing'))res.setHeader('server-timing',response.headers.get('server-timing')!);res.end(await response.text());
  });
  let app:Awaited<ReturnType<typeof start>>|undefined;const sockets:WebSocket[]=[];let timer:NodeJS.Timeout|undefined;
  t.after(async()=>{clearTimeout(timer);release();for(const ws of sockets)ws.terminate();try{await app?.close();}finally{try{await closeHttp(proxy);}finally{if(original===undefined)delete process.env.CONTROL_URL;else process.env.CONTROL_URL=original;}}});

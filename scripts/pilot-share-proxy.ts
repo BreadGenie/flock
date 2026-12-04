@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type {Socket} from 'node:net';
-const site='suite-jetbridge-pilot.localhost';
+const site='suite-flock-pilot.localhost';
 const methods=new Set(['join','fresh_grant','leave','participants','moderate','approve','end','next_call']);
 export function startProxy(room:string,port=18085,upstreamPorts={suite:18082,call:18083}){
  let origin=`http://127.0.0.1:${port}`;

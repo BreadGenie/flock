@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Exact objects from this batch's initially empty Docker inventory; no prune.
 set -euo pipefail
-work=/tmp/jetbridge-batch6.v7L90f
+work=/tmp/flock-batch6.v7L90f
 hostname
 date -u +%FT%TZ
 [[ "$(readlink -f -- "$work")" == "$work" && -f "$work/throughput" && -d "$work/repo" ]]
-for name in jetbridge-batch6-stack jetbridge-batch6-throughput;do docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{json .Mounts}}' "$name";done
+for name in flock-batch6-stack flock-batch6-throughput;do docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{json .Mounts}}' "$name";done
 docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{.State.Status}}' e3665ee1e7d4
-docker stop --time 30 jetbridge-batch6-stack jetbridge-batch6-throughput
-docker rm jetbridge-batch6-stack jetbridge-batch6-throughput e3665ee1e7d4
-docker image rm jetbridge-batch6-runtime:latest ubuntu:26.04
+docker stop --time 30 flock-batch6-stack flock-batch6-throughput
+docker rm flock-batch6-stack flock-batch6-throughput e3665ee1e7d4
+docker image rm flock-batch6-runtime:latest ubuntu:26.04
 rm -rf -- "$work"
 printf 'OWNED_DIRECTORY_REMOVED=%s\n' "$work"
 [[ ! -e "$work" ]]

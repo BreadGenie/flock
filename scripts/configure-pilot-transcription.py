@@ -30,7 +30,7 @@ from suite.meet import internal_sdk
 frappe.db.set_default('suspend_email_queue', 1)
 if not frappe.db.exists('Email Account', {'enable_outgoing': 1, 'default_outgoing': 1}):
     frappe.set_user('Administrator')
-    frappe.get_doc(dict(doctype='Email Account', email_account_name='Jetbridge pilot queue',
+    frappe.get_doc(dict(doctype='Email Account', email_account_name='Flock pilot queue',
                         email_id='meet-transcription@example.invalid', enable_outgoing=1,
                         default_outgoing=1, smtp_server='example.invalid', smtp_port=25,
                         no_smtp_authentication=1)).insert(ignore_permissions=True)

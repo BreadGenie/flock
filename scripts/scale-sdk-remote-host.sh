@@ -4,12 +4,12 @@ hostname
 printf 'SOURCE_SHA=%s N=%s ROOM=%s\n' "$SOURCE_SHA" "$N" "$ROOM"
 image=mcr.microsoft.com/playwright@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
 container=;owned_image=0;original_nofile=$(ulimit -Sn)
-work=$(mktemp -d /tmp/jetbridge-batch3-sdk.XXXXXX)
+work=$(mktemp -d /tmp/flock-batch3-sdk.XXXXXX)
 cleanup(){
  status=$?;trap - EXIT HUP INT TERM
  if [[ -n $container ]];then docker logs "$container" || true;docker container stop --time 3 "$container" >/dev/null || true;docker container rm "$container" || true;fi
  if [[ $owned_image == 1 ]];then docker image rm "$image" || true;fi
- python3 -c 'import pathlib,shutil,sys;p=pathlib.Path(sys.argv[1]);assert p.parent==pathlib.Path("/tmp") and p.name.startswith("jetbridge-batch3-sdk.") and not p.is_symlink();shutil.rmtree(p)' "$work"
+ python3 -c 'import pathlib,shutil,sys;p=pathlib.Path(sys.argv[1]);assert p.parent==pathlib.Path("/tmp") and p.name.startswith("flock-batch3-sdk.") and not p.is_symlink();shutil.rmtree(p)' "$work"
  ulimit -Sn "$original_nofile"
  printf 'NOFILE_AFTER=%s\n' "$(ulimit -Sn)"
  sysctl net.core.rmem_max net.core.wmem_max

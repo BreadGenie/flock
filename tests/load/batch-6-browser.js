@@ -1,4 +1,4 @@
-import {Call} from '../../examples/two-person/node_modules/@jetbridge/sdk-core/dist/index.js';
+import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
 import {Device} from 'mediasoup-client';
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 window.startProbe=async({room,publisher=false,publisherSubject='publisher',microphone=true,camera=true,screen=false,microphoneGain=1})=>{
@@ -30,7 +30,7 @@ window.startProbe=async({room,publisher=false,publisherSubject='publisher',micro
    if(microphone)endpoint.sources.push(await transport.produce({track:destination.stream.getAudioTracks()[0]}));
    if(camera)endpoint.sources.push(await transport.produce({track:video,encodings:[{rid:'q',scaleResolutionDownBy:4,maxBitrate:120000},{rid:'h',scaleResolutionDownBy:2,maxBitrate:500000},{rid:'f',scaleResolutionDownBy:1,maxBitrate:1800000}]}));
    if(!camera){clearInterval(endpoint.timer);video?.stop();}
-   if(screen){const display=document.createElement('canvas');display.width=1920;display.height=1080;const drawing=display.getContext('2d');let n=0;endpoint.screenTimer=setInterval(()=>{drawing.fillStyle='white';drawing.fillRect(0,0,1920,1080);drawing.fillStyle='black';drawing.font='24px sans-serif';for(let row=0;row<35;row++)drawing.fillText('Jetbridge workload '+n+' row '+row+' publication '+subject,20,row*30+30);n++;},1000/15);endpoint.sources.push(await transport.produce({track:display.captureStream(15).getVideoTracks()[0],encodings:[{maxBitrate:4000000}],appData:{source:'screen'}}));} 
+   if(screen){const display=document.createElement('canvas');display.width=1920;display.height=1080;const drawing=display.getContext('2d');let n=0;endpoint.screenTimer=setInterval(()=>{drawing.fillStyle='white';drawing.fillRect(0,0,1920,1080);drawing.fillStyle='black';drawing.font='24px sans-serif';for(let row=0;row<35;row++)drawing.fillText('Flock workload '+n+' row '+row+' publication '+subject,20,row*30+30);n++;},1000/15);endpoint.sources.push(await transport.produce({track:display.captureStream(15).getVideoTracks()[0],encodings:[{maxBitrate:4000000}],appData:{source:'screen'}}));} 
    for(const p of endpoint.sources){const d=caps.get(p.id);if(d&&p.kind==='video')await applyCap(p,d);}
    endpoint.renewal=setInterval(async()=>{
     if(ws.readyState!==WebSocket.OPEN){clearInterval(endpoint.renewal);return;}
@@ -95,7 +95,7 @@ window.startSpot=async({room,subject})=>{
  async record(){
   if(![...elements.values()].some(el=>el.tagName==='VIDEO'&&el.videoWidth>0))throw Error('Recorder has no decoded selected video');
   mixer=new AudioContext();destination=mixer.createMediaStreamDestination();for(const el of elements.values())for(const t of el.srcObject.getAudioTracks())mix(t);await mixer.resume();
-  recordingCanvas=document.createElement('canvas');recordingCanvas.width=1280;recordingCanvas.height=720;const draw=()=>{const ctx=recordingCanvas.getContext('2d');ctx.fillStyle='#111';ctx.fillRect(0,0,1280,720);const videos=[...elements].filter(([,el])=>el.tagName==='VIDEO').slice(0,4);videos.forEach(([id,el],i)=>{if(el.videoWidth)ctx.drawImage(el,(i%2)*640,Math.floor(i/2)*360,640,360)});ctx.fillStyle='white';ctx.font='16px sans-serif';ctx.fillText('Jetbridge Shared Stage '+Date.now(),12,24);layoutFrames++};draw();recordingTimer=setInterval(draw,1000/15);
+  recordingCanvas=document.createElement('canvas');recordingCanvas.width=1280;recordingCanvas.height=720;const draw=()=>{const ctx=recordingCanvas.getContext('2d');ctx.fillStyle='#111';ctx.fillRect(0,0,1280,720);const videos=[...elements].filter(([,el])=>el.tagName==='VIDEO').slice(0,4);videos.forEach(([id,el],i)=>{if(el.videoWidth)ctx.drawImage(el,(i%2)*640,Math.floor(i/2)*360,640,360)});ctx.fillStyle='white';ctx.font='16px sans-serif';ctx.fillText('Flock Shared Stage '+Date.now(),12,24);layoutFrames++};draw();recordingTimer=setInterval(draw,1000/15);
   const stream=recordingCanvas.captureStream(15);stream.addTrack(destination.stream.getAudioTracks()[0]);recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8,opus',videoBitsPerSecond:1800000});chunks=[];recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recordingStarted=Date.now();recorder.start(1000);return {startedAt:recordingStarted,width:1280,height:720,fps:15};
  },
  async stopRecording(){if(!recorder)return null;await new Promise(r=>{recorder.onstop=r;recorder.stop()});clearInterval(recordingTimer);await mixer.close();const blob=new Blob(chunks,{type:recorder.mimeType});const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)});return {startedAt:recordingStarted,stoppedAt:Date.now(),layoutFrames,mime:recorder.mimeType,bytes:blob.size,data};},

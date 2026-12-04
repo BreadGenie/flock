@@ -3,7 +3,7 @@ set -euo pipefail
 ./scripts/dev.sh status
 ./scripts/central-local.sh status
 curl -fsS http://127.0.0.1:7880/health
-curl -fsS -H 'Host: central.jetbridge.localhost' http://127.0.0.1:8021/api/method/ping
+curl -fsS -H 'Host: central.flock.localhost' http://127.0.0.1:8021/api/method/ping
 if ss -lntup | rg ':(7892|7893|7898|7899|50109)\b';then exit 1;fi
 printf '\nNO_OWNED_PROBE_LISTENERS\n'
 test ! -e .dev/firefox-fault-pulse.sock
@@ -20,5 +20,5 @@ docker ps -a --no-trunc
 docker images -q | wc -l
 ls /tmp
 if ss -lntp | grep 17898;then exit 1;fi
-if pgrep -af "^/tmp/jetbridge-batch2[.].*/receivers";then exit 1;fi
+if pgrep -af "^/tmp/flock-batch2[.].*/receivers";then exit 1;fi
 printf "NO_OWNED_REMOTE_PROCESSES_OR_LISTENERS\n"'

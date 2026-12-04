@@ -1,5 +1,5 @@
 {
-  "name": "jetbridge-two-person",
+  "name": "flock-two-person",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,7 +8,7 @@
     "start": "node backend.mjs"
   },
   "dependencies": {
-    "@jetbridge/sdk-core": "file:../../artifacts/jetbridge-sdk-core-0.1.0.tgz"
+    "@finch/core": "file:../../artifacts/finch-core-0.1.0.tgz"
   },
   "devDependencies": {
     "typescript": "5.9.3",

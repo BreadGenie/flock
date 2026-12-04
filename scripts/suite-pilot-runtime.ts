@@ -8,7 +8,7 @@ import {configureOwnedTurn,suitePilotTurn} from './turn-config.mjs';
 import {start} from '../packages/server/src/index.js';
 const root=process.cwd(),base=resolve('.dev/suite-pilot');
 const children:ReturnType<typeof spawn>[]=[];
-process.env.JETBRIDGE_DATA_DIR=base+'/data';
+process.env.FLOCK_DATA_DIR=base+'/data';
 process.env.CONTROL_URL='http://127.0.0.1:18084';
 process.env.RTC_LISTEN_IP='172.16.0.2';process.env.RTC_ANNOUNCED_IP='103.48.90.246';
 process.env.TURN_SECRET_FILE=base+'/data/turn-secret';
@@ -34,12 +34,12 @@ async function close(){
 process.on('SIGTERM',()=>void close().then(()=>process.exit(0)));
 process.on('SIGINT',()=>void close().then(()=>process.exit(0)));
 try{
- const control=spawn(gunicorn,['--chdir',root+'/.dev/control-bench/sites','--workers','2','--bind','127.0.0.1:18084','jetbridge_control.api:application'],{env:process.env,stdio:'inherit'});
+ const control=spawn(gunicorn,['--chdir',root+'/.dev/control-bench/sites','--workers','2','--bind','127.0.0.1:18084','flock_control.api:application'],{env:process.env,stdio:'inherit'});
  children.push(control);
  const fleet=readFileSync(base+'/data/fleet-secret','utf8').trim();let ready=false;
  for(let i=0;i<50;i++){
   if(control.exitCode!==null)throw Error('Pilot control exited');
-  try{const r=await fetch(process.env.CONTROL_URL+'/internal/v1/health',{method:'POST',headers:{authorization:'Bearer '+fleet,'x-jetbridge-protocol':'1'},signal:AbortSignal.timeout(1000)});if(r.ok){ready=true;break;}}catch{}
+  try{const r=await fetch(process.env.CONTROL_URL+'/internal/v1/health',{method:'POST',headers:{authorization:'Bearer '+fleet,'x-flock-protocol':'1'},signal:AbortSignal.timeout(1000)});if(r.ok){ready=true;break;}}catch{}
   await new Promise(r=>setTimeout(r,100));
  }
  if(!ready)throw Error('Pilot control unavailable');

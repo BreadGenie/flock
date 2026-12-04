@@ -70,10 +70,10 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
    await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();
   }
   await a.locator('#camera').click();
-  await expect.poll(async()=>(await a.evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers.some((p:any)=>p.kind==='video')).toBe(true);
-  affectedId=(await a.evaluate(async()=>(window as any).jetbridge.mediaInventory())).producers.find((p:any)=>p.kind==='video').id;
-  await b.evaluate(async id=>(window as any).jetbridge.setReceiverDemand(1,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}],pins:[]}),affectedId);
-  await expect.poll(async()=>(await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.find((c:any)=>c.producerId===affectedId)?.currentLayers?.spatialLayer).toBe(0);
+  await expect.poll(async()=>(await a.evaluate(async()=>(window as any).finch.mediaInventory())).producers.some((p:any)=>p.kind==='video')).toBe(true);
+  affectedId=(await a.evaluate(async()=>(window as any).finch.mediaInventory())).producers.find((p:any)=>p.kind==='video').id;
+  await b.evaluate(async id=>(window as any).finch.setReceiverDemand(1,{visible:[{producerId:id,spatialLayer:0,temporalLayer:2}],pins:[]}),affectedId);
+  await expect.poll(async()=>(await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.find((c:any)=>c.producerId===affectedId)?.currentLayers?.spatialLayer).toBe(0);
   await expect.poll(async()=>(await sampleInbound(b)).find((r:any)=>r.producerId===affectedId)?.framesDecoded??0).toBeGreaterThan(0);
   await expect.poll(()=>startupReplyAt>0&&startupRequests.size===0&&Date.now()-startupReplyAt>=550,{timeout:5000,intervals:[25]}).toBe(true);
   const ready=(await sampleInbound(b)).find((r:any)=>r.producerId===affectedId);
@@ -86,7 +86,7 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
    (window as any).layerTargetTrackId=track.id;(window as any).layerProducerId=id;return track.id;
   },affectedId);
   armed=true;
-  await b.evaluate(async id=>(window as any).jetbridge.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),affectedId);
+  await b.evaluate(async id=>(window as any).finch.setPins([{producerId:id,spatialLayer:2,temporalLayer:2}]),affectedId);
   await expect.poll(()=>blockedAt,{timeout:8000}).toBeGreaterThan(0);
   await expect.poll(()=>releasedAt,{timeout:8000}).toBeGreaterThan(0);
   const chronology=await b.evaluate(()=>(window as any).layerTimeline.find((e:any)=>e.event==='control'&&e.drop)?.history??[]);
@@ -114,7 +114,7 @@ for(let iteration=0;iteration<iterations;iteration++)test('spatial upshift refre
   const after=await sampleInbound(b),reverseAfter=await sampleInbound(a);
   for(const old of before)expectMediaProgress(old,after.find((r:any)=>r.producerId===old.producerId));
   for(const old of reverse)expectMediaProgress(old,reverseAfter.find((r:any)=>r.producerId===old.producerId));
-  expect((await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())).consumers.find((c:any)=>c.producerId===affectedId).id).toBe(video.consumerId);
+  expect((await b.evaluate(async()=>(window as any).finch.mediaInventory())).consumers.find((c:any)=>c.producerId===affectedId).id).toBe(video.consumerId);
   console.log('LAYER_CONTINUITY_PROOF',JSON.stringify({blockedAt,keyframeAt,releasedAt,targetTrackId,delayMs:keyframeAt-blockedAt,largestClockErrorMs,reference,referenceMs:reference.at-releasedAt,decodedMs:observed.observation.wall-keyframeAt,frozen,observed,layers,timeline:await b.evaluate(()=>(window as any).layerTimeline)}));
- }catch(error){console.log('LAYER_CONTINUITY_TRACE',JSON.stringify({armed,blockedAt,keyframeAt,releasedAt,targetTrackId,layers,frozen,observed,latest:await sampleInbound(b),timeline:await b.evaluate(()=>(window as any).layerTimeline),inventory:await b.evaluate(async()=>(window as any).jetbridge.mediaInventory())}));throw error;}finally{await context.close();}
+ }catch(error){console.log('LAYER_CONTINUITY_TRACE',JSON.stringify({armed,blockedAt,keyframeAt,releasedAt,targetTrackId,layers,frozen,observed,latest:await sampleInbound(b),timeline:await b.evaluate(()=>(window as any).layerTimeline),inventory:await b.evaluate(async()=>(window as any).finch.mediaInventory())}));throw error;}finally{await context.close();}
 });

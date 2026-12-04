@@ -15,10 +15,10 @@ const launcher = Number(process.env.TURN_TEST_LAUNCHER_PID);
 assert.ok(Number.isSafeInteger(launcher) && launcher > 1);
 const controlData = process.env.TURN_TEST_CONTROL_DATA ?? '.dev/data';
 const {secret, id:project} = JSON.parse(readFileSync(controlData+'/backend-alpha.json','utf8'));
-copyFileSync(controlData+'/fleet-secret', process.env.JETBRIDGE_DATA_DIR+'/fleet-secret');
+copyFileSync(controlData+'/fleet-secret', process.env.FLOCK_DATA_DIR+'/fleet-secret');
 
 const bundle = await build({
-  stdin:{contents:`export {Call} from './packages/sdk-core/src/index.ts';`, resolveDir:process.cwd()},
+  stdin:{contents:`export {Call} from './packages/core/src/index.ts';`, resolveDir:process.cwd()},
   bundle:true, format:'esm', write:false, define:{'process.env.NODE_ENV':'"production"'},
 });
 const browser = await (browserName === 'firefox' ? firefox.launch({

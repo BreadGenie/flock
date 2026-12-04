@@ -31,7 +31,7 @@ test('endpoint Consumer origin bounds are terminal independently of its live rec
   await pipeStreamDeadlines(endpoint,neighbour.id,bootMs()+5000,bootMs()+5000,bootMs()+5000);
   await pipeStreamDeadlines(endpoint,consumer.id,bootMs()+200,bootMs()+5000,bootMs()+5000);
   await new Promise(r=>setTimeout(r,300));
-  await assert.rejects(pipeStreamDeadlines(endpoint,consumer.id,bootMs()+5000,bootMs()+5000,bootMs()+5000),/jetbridge_deadline_expired/);
+  await assert.rejects(pipeStreamDeadlines(endpoint,consumer.id,bootMs()+5000,bootMs()+5000,bootMs()+5000),/flock_deadline_expired/);
   assert.equal(consumer.closed,true,"The gateway closes the individual expired Consumer");
   assert.equal(neighbour.closed,false,"The live Consumer on the same transport remains available");
   assert.equal(endpoint.closed,false, "The live receiving transport remains available");

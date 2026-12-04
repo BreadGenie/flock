@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-unit=jetbridge-suite-local-pilot
+unit=flock-suite-local-pilot
 case "${1:-status}" in
   start)
     [[ -f .dev/suite-pilot/state.json ]] || { echo 'Run .dev/control-bench/env/bin/python scripts/setup-suite-pilot.py first'; exit 1; }
@@ -16,14 +16,14 @@ for ip,port,kind in [('127.0.0.1',18082,socket.SOCK_STREAM),('127.0.0.1',18083,s
 PY
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \
       --property=KillMode=mixed --property=TimeoutStopSec=20s \
-      env "PATH=$PATH" "JETBRIDGE_PROCESSING_POOL=pilot" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-runtime.ts"
+      env "PATH=$PATH" "FLOCK_PROCESSING_POOL=pilot" "$PWD/node_modules/.bin/tsx" "$PWD/scripts/suite-pilot-runtime.ts"
     ;;
   share|unshare|share-status)
     action=$1; shift
     mkdir -p .dev/suite-pilot/private
     exec 9>.dev/suite-pilot/private/share.lock
     flock -x 9
-    share_unit=jetbridge-suite-pilot-share
+    share_unit=flock-suite-pilot-share
     if [[ "$action" == unshare ]]; then
       systemctl --user stop "$share_unit" 2>/dev/null || true
       rm -f .dev/suite-pilot/share-state.json

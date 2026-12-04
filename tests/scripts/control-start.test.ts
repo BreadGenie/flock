@@ -4,7 +4,7 @@ import {execFileSync,spawnSync} from 'node:child_process';
 import {writeFileSync,unlinkSync} from 'node:fs';
 
 test('dev control readiness refuses unapplied app changes and start reconciles them', {timeout:120000},()=>{
- const probe='apps/jetbridge_control/jetbridge_control/group_readiness_probe.py';
+ const probe='apps/flock_control/flock_control/group_readiness_probe.py';
  execFileSync('./scripts/control-bench.sh',['start']);
  assert.equal(spawnSync('./scripts/control-bench.sh',['check']).status,0);
  try {

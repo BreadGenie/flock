@@ -1,5 +1,5 @@
 // Native SDK storm. Presence admission is labelled separately from decoded media.
-import {Call} from '../../examples/two-person/node_modules/@jetbridge/sdk-core/dist/index.js';
+import {Call} from '../../examples/two-person/node_modules/@finch/core/dist/index.js';
 import {WebSocket as NodeSocket} from 'ws';
 const base=process.env.STORM_BASE??'http://103.48.90.155:7898',room=process.env.ROOM!,n=Number(process.env.N??1000),mode=process.env.STORM_MODE??'preissued';
 const sends:number[]=[];

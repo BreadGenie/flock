@@ -21,7 +21,7 @@ class TrelisRecognizer:
         torch.set_num_threads(1)
         torch.cuda.set_per_process_memory_fraction(allocator_gib * 1024**3 / total)
         staged = Path(cache)
-        marker = staged / "jetbridge-revision"
+        marker = staged / "flock-revision"
         if marker.is_file():
             if marker.read_text().strip() != REVISION:
                 raise WorkError("unsupported_model_configuration")

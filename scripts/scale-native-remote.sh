@@ -8,7 +8,7 @@ owned_image=0
 image=mcr.microsoft.com/playwright@sha256:6446946a1d9fd62d9ae501312a2d76a43ee688542b21622056a372959b65d63d
 original_nofile=$(ulimit -Sn)
 printf 'NOFILE_BEFORE=%s HARD=%s\n' "$original_nofile" "$(ulimit -Hn)"
-work=$(mktemp -d /tmp/jetbridge-batch2.XXXXXX)
+work=$(mktemp -d /tmp/flock-batch2.XXXXXX)
 cleanup(){ status=$?;trap - EXIT;[[ -z ${client:-} ]] || kill "$client" 2>/dev/null || true;[[ -z ${monitor:-} ]] || wait "$monitor" || true;wait || true;if [[ -f "$work/receivers.jsonl" ]];then cat "$work/receivers.jsonl";fi;if [[ -f "$work/receivers.stderr" ]];then cat "$work/receivers.stderr";fi;if [[ -n "$container" ]];then docker logs "$container" || true;docker rm -f "$container" || true;fi;if [[ $owned_image == 1 ]];then docker image rm "$image" || true;fi;rm -rf "$work";ulimit -Sn "$original_nofile";printf 'NOFILE_AFTER=%s\n' "$(ulimit -Sn)";sysctl net.core.rmem_max net.core.wmem_max;docker ps -a --no-trunc;docker images -q | wc -l;ls /tmp;printf 'REMOTE_EXIT=%s\n' "$status";exit "$status"; }
 trap cleanup EXIT
 printf 'OWNED_WORK=%s\n' "$work"

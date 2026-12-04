@@ -23,18 +23,18 @@ test('shared cross-Worker pipes follow receiver demand and preserve unrelated ex
   for(const page of pages.slice(2))await expect.poll(async()=>(await samples(page)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length,{timeout:8000}).toBe(4);
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:8,references:12});
   console.log('ROOM_SPILL_PROOF',JSON.stringify({limit:2,workers:(await health()).workers.map((w:any)=>w.participants),pipes:(await health()).pipes}));
-  for(const page of pages.slice(2))await page.evaluate(async()=>(window as any).jetbridge.setReceiverDemand(1,{visible:[]}));
+  for(const page of pages.slice(2))await page.evaluate(async()=>(window as any).finch.setReceiverDemand(1,{visible:[]}));
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:4,references:6});
   await expect.poll(async()=>(await samples(pages[3])).filter((s:any)=>s.kind==='audio'&&s.bytesReceived>0).length).toBe(2);
   const exact=(await samples(pages[3])).filter((s:any)=>s.kind==='audio');expect(exact).toHaveLength(2);
   const verify=async()=>{const next=await samples(pages[3]);for(const before of exact){const after=next.find((s:any)=>s.producerId===before.producerId);expectMediaProgress(before,after);Object.assign(before,after);}};
-  await pages[2].evaluate(async()=>(window as any).jetbridge.leave());
+  await pages[2].evaluate(async()=>(window as any).finch.leave());
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:4,references:4});
   for(let i=0;i<3;i++){await pages[3].waitForTimeout(250);await verify();}
-  await pages[4].evaluate(async()=>(window as any).jetbridge.leave());
+  await pages[4].evaluate(async()=>(window as any).finch.leave());
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:2,references:2});
   for(let i=0;i<3;i++){await pages[3].waitForTimeout(250);await verify();}
-  await pages[3].evaluate(async()=>(window as any).jetbridge.leave());
+  await pages[3].evaluate(async()=>(window as any).finch.leave());
   await expect.poll(async()=>(await health()).pipes).toMatchObject({representations:0,references:0,pairs:0});
   console.log('SHARDED_PIPE_PROOF',JSON.stringify({exact:exact.map((s:any)=>({producerId:s.producerId,consumerId:s.consumerId,bytes:s.bytesReceived})),final:(await health()).pipes,workers:(await health()).workers.map((w:any)=>w.participants)}));
  }finally{await context.close();await app.close();}

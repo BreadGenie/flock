@@ -4,7 +4,7 @@
  <script setup lang="ts">
 -import { computed, ref } from 'vue'
 +import { computed, ref, watch, onUnmounted } from 'vue'
- import { useTrack } from '@jetbridge/vue'
+ import { useTrack } from '@finch/vue'
  const props = defineProps<{ track: MediaStreamTrack; muted?: boolean }>()
 +const emit = defineEmits<{speaking: [value: boolean]}>()
 +let cleanup = () => {}
@@ -32,7 +32,7 @@
  <script setup lang="ts">
 -import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 +import { getSessionUser } from '@/boot/session'
-+import { REACTION_EMOJI, type LobbyState, type DataPolicy, type DataEntry } from '@jetbridge/sdk-core'
++import { REACTION_EMOJI, type LobbyState, type DataPolicy, type DataEntry } from '@finch/core'
 +import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
  import { useRoute } from 'vue-router'
 -import { Button, FormControl, useCall } from 'frappe-ui'
@@ -458,8 +458,8 @@
 +    secret_file = frappe.conf.get('meet_internal_sdk', {}).get('transcription_webhook_key_file')
 +    if not secret_file or len(body) > 16384:
 +        adapter.deny('invalid_webhook')
-+    timestamp = frappe.get_request_header('X-Jetbridge-Timestamp') or ''
-+    signature = frappe.get_request_header('X-Jetbridge-Signature') or ''
++    timestamp = frappe.get_request_header('X-Flock-Timestamp') or ''
++    signature = frappe.get_request_header('X-Flock-Signature') or ''
 +    if not re.fullmatch(r'[0-9]{1,12}', timestamp) or abs(time.time() - int(timestamp)) > 120:
 +        adapter.deny('invalid_webhook')
 +    secret = Path(secret_file).read_bytes().strip()
@@ -681,7 +681,7 @@
  
 -ACTIONS = ['publish_audio', 'publish_video', 'publish_screen', 'subscribe']
 +ACTIONS = ['publish_audio', 'publish_video', 'publish_screen', 'subscribe', 'read_data', 'send_data', 'use_captions']
- RELEASE = 'jetbridge-dc37960-protocol1'
+ RELEASE = 'flock-dc37960-protocol1'
  _creating = ContextVar('internal_sdk_create', default=False)
  
 @@ -41,7 +43,7 @@
@@ -738,7 +738,7 @@
 +                               headers={'Authorization': 'Bearer ' + self.secret},
 +                               stream=True, timeout=8, allow_redirects=False) as response:
 +                if (response.status_code != 200 or response.headers.get('Content-Type') != 'video/mp4'
-+                        or response.headers.get('X-Jetbridge-Recording-State') != outcome):
++                        or response.headers.get('X-Flock-Recording-State') != outcome):
 +                    deny('recording_unavailable')
 +                expected = int(response.headers.get('Content-Length', 0))
 +                if not 0 < expected <= 512 * 1024**2:

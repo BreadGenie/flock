@@ -35,7 +35,7 @@ def forward(stream):
         with output_lock:
             if line.startswith('OWNED_WORK='):
                 work=line.strip().split('=',1)[1]
-                if re.fullmatch(r'/tmp/jetbridge-batch5\.[A-Za-z0-9]+',work):owned_remote_rows.add(work)
+                if re.fullmatch(r'/tmp/flock-batch5\.[A-Za-z0-9]+',work):owned_remote_rows.add(work)
             if re.match(r'^PUBLISHER_READY .* publishers 1\s*$',line):remote_ready.set()
             sys.stdout.write(line)
             sys.stdout.flush()

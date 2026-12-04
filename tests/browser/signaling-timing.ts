@@ -32,4 +32,4 @@ export async function observeSignalingTiming(context:BrowserContext){
   };
  });
 }
-export function signalingTiming(page:Page){return page.evaluate(async()=>({timeline:(window as any).signalingTiming,native:[...(window as any).nativeFirstSeen.values()],samples:await (window as any).jetbridge.inboundStats()}));}
+export function signalingTiming(page:Page){return page.evaluate(async()=>({timeline:(window as any).signalingTiming,native:[...(window as any).nativeFirstSeen.values()],samples:await (window as any).finch.inboundStats()}));}

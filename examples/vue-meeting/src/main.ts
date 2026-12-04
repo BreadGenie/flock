@@ -1,12 +1,12 @@
-import { AuthorizationError } from "@jetbridge/sdk-core";
+import { AuthorizationError } from "@finch/core";
 import { createApp, h, ref } from "vue";
 import {
   createMeetingPlugin,
   MeetingSession,
   useMeeting,
-} from "@jetbridge/vue";
-import { Meeting } from "@jetbridge/vue-ui";
-import "@jetbridge/vue-ui/style.css";
+} from "@finch/vue";
+import { Meeting } from "@finch/vue-ui";
+import "@finch/vue-ui/style.css";
 let activationIdentity: Readonly<{room:string;subject:string}>;
 async function freshGrant() {
   const result = await fetch("/join-token", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
@@ -38,7 +38,7 @@ const app = createApp({
     }
     return () =>
       h("main", [
-        h("h1", "Jetbridge Vue"),
+        h("h1", "Flock Vue"),
         h("label", [
           "Room",
           h("input", {
@@ -77,4 +77,4 @@ window.addEventListener(
   "pagehide",
   () => void session.leave().catch(session.reportError),
 );
-Object.assign(window, { jetbridge: session });
+Object.assign(window, { finch: session });

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {CaptionStatus,SpeechHints,WorkerEvent} from '@jetbridge/processing-protocol';
+import type {CaptionStatus,SpeechHints,WorkerEvent} from '@flock/processing-protocol';
 import {AudioTap} from './audio-tap.js';
 import {CaptionProcessor} from './processor.js';
 import {SpeechGate} from './speech-gate.js';

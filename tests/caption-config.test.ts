@@ -9,12 +9,12 @@ test('caption configuration is optional and requires paired URL/key-file configu
  assert.throws(()=>captionConfig({STT_URL:'http://inline:credential@localhost',STT_API_KEY_FILE:'/does-not-exist'}),/Invalid STT_URL/);
 });
 test('caption configuration loads a key only from its file and strips URL paths',()=>{
- const dir=mkdtempSync(join(tmpdir(),'jetbridge-caption-config-'));
+ const dir=mkdtempSync(join(tmpdir(),'flock-caption-config-'));
  try{const path=join(dir,'key');writeFileSync(path,'stand-in\n',{mode:0o600});assert.deepEqual(captionConfig({STT_URL:'ws://127.0.0.1:1234/v1/realtime',STT_API_KEY_FILE:path}),{url:'ws://127.0.0.1:1234',key:'stand-in',language:'auto'});}finally{rmSync(dir,{recursive:true});}
 });
 
 test('caption configuration accepts an explicit language shared with Meet',()=>{
- const dir=mkdtempSync(join(tmpdir(),'jetbridge-caption-config-'));
+ const dir=mkdtempSync(join(tmpdir(),'flock-caption-config-'));
  try{
   const path=join(dir,'key');
   writeFileSync(path,'stand-in',{mode:0o600});

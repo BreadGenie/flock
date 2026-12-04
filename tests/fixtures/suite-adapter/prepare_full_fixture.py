@@ -46,10 +46,10 @@ def main():
         target = dest / name
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(file,target)
-    packs = dest / '.dev/jetbridge-sdk'
+    packs = dest / '.dev/finch-sdk'
     packs.mkdir(parents=True)
-    for name in ('jetbridge-sdk-core-0.1.0.tgz','jetbridge-vue-0.1.0.tgz'):
-        shutil.copyfile(base/'verified/.dev/jetbridge-sdk'/name,packs/name)
+    for name in ('finch-core-0.1.0.tgz','finch-vue-0.1.0.tgz'):
+        shutil.copyfile(base/'verified/.dev/finch-sdk'/name,packs/name)
     subprocess.run(['yarn','install','--frozen-lockfile','--ignore-scripts','--non-interactive'],cwd=dest,check=True)
     subprocess.run(['yarn','build'],cwd=dest,check=True)
 

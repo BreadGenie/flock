@@ -18,7 +18,7 @@ import {waitForTurnReplayCapacity} from './turn-replay-capacity';
 
 // Isolated --repeat-each replays use a new worker per case. The beforeAll hook
 // has its own setup clock; the original test and media budgets stay unchanged.
-if(process.env.JETBRIDGE_TURN_REPLAY_CAPACITY==='1')test.beforeAll(async()=>{
+if(process.env.FLOCK_TURN_REPLAY_CAPACITY==='1')test.beforeAll(async()=>{
   test.setTimeout(360000);
   await waitForTurnReplayCapacity();
 });
@@ -88,7 +88,7 @@ export async function sampleInbound(page:import('@playwright/test').Page, requir
     do {
       const epoch=w.receiveEpoch??0;
       const pending=()=>[...(w.receiveNegotiations??[])].some((pc:any)=>pc.signalingState!=='closed');
-      const rows=await w.jetbridge.inboundStats();
+      const rows=await w.finch.inboundStats();
       if(!pending() && epoch===(w.receiveEpoch??0)){
         // Firefox can publish the answer before the first audio RTP report.
         const warming=Date.now()-w.receiveAnsweredAt<1500 && !rows.some((r:any)=>r.kind==='audio'&&r.bytesReceived>0);

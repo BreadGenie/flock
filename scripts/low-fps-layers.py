@@ -43,7 +43,7 @@ def select_worker(tree, package, env):
         if "commit" in pin:
             pin["commit"] = commit
             manifest.write_text(f"{commit} {digest}\n")
-            env = dict(env, JETBRIDGE_MEDIASOUP_LOCAL_BUILD="1")
+            env = dict(env, FLOCK_MEDIASOUP_LOCAL_BUILD="1")
         else:
             pin["worker"]["sha256"] = digest
         pin_path.write_text(json.dumps(pin))
@@ -71,7 +71,7 @@ def firefox_audio(tmp, env, stack):
         str(lib / "../bin/pulseaudio"), "--daemonize=no", "--exit-idle-time=-1",
         "--use-pid-file=no", f"--dl-search-path={pulse_modules}", "-n",
         f"--load=module-native-protocol-unix socket={sock} auth-anonymous=1",
-        "--load=module-null-sink sink_name=jetbridge_low_fps",
+        "--load=module-null-sink sink_name=flock_low_fps",
     ], ab.ROOT, env, log))
     for _ in range(100):
         if sock.is_socket():
@@ -159,17 +159,17 @@ def main():
     disk_check()
     sha = ab.git("rev-parse", "HEAD")
     with ExitStack() as stack:
-        tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="jetbridge-low-fps-browser-", dir="/dev/shm")))
+        tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="flock-low-fps-browser-", dir="/dev/shm")))
         env = dict(os.environ, TMPDIR=str(tmp), FAULT_BROWSER=args.browser,
                    PLAYWRIGHT_HOST_PLATFORM_OVERRIDE="ubuntu24.04-x64")
         for name in list(env):
-            if name.startswith("SEAMLESS_") or name == "JETBRIDGE_MEDIASOUP_LOCAL_BUILD":
+            if name.startswith("SEAMLESS_") or name == "FLOCK_MEDIASOUP_LOCAL_BUILD":
                 env.pop(name)
         if args.browser == "firefox":
             firefox_audio(tmp, env, stack)
         # Keep scratch state on tmpfs and retain it if the existing metering
         # guard needs custody after an unsuccessful run.
-        scratch = Path(tempfile.mkdtemp(prefix="jetbridge-low-fps-gateway-", dir="/dev/shm"))
+        scratch = Path(tempfile.mkdtemp(prefix="flock-low-fps-gateway-", dir="/dev/shm"))
         stack.callback(ab.remove_scratch_dir, scratch)
         tree = scratch / "checkout"
         disk_check()

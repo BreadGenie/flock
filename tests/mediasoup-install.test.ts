@@ -9,7 +9,7 @@ import { test } from 'node:test';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 test('fetch-mediasoup refuses altered bindings with the pinned npm version', () => {
-  const fixture = mkdtempSync(join(tmpdir(), 'jetbridge-mediasoup-install-'));
+  const fixture = mkdtempSync(join(tmpdir(), 'flock-mediasoup-install-'));
   try {
     const installed = join(fixture, 'node_modules/mediasoup');
     cpSync(join(root, 'node_modules/mediasoup'), installed, { recursive: true, dereference: true });

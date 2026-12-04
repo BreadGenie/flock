@@ -1,5 +1,5 @@
 {
-  "name": "jetbridge",
+  "name": "flock",
   "private": true,
   "version": "0.1.0",
   "license": "AGPL-3.0-or-later",
@@ -8,8 +8,8 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "tsc -p packages/processing-protocol && tsc -p packages/live-speech && tsc -p packages/server && tsc -p packages/sdk-core && tsc -p packages/react && tsc -p packages/vue && tsc -p packages/react-ui && tsc -p packages/vue-ui && tsc -p workers/recording && node scripts/copy-ui-css.mjs",
-    "pack:sdk": "npm pack ./packages/sdk-core --pack-destination artifacts",
+    "build": "tsc -p packages/processing-protocol && tsc -p packages/live-speech && tsc -p packages/server && tsc -p packages/core && tsc -p packages/react && tsc -p packages/vue && tsc -p packages/react-ui && tsc -p packages/vue-ui && tsc -p workers/recording && node scripts/copy-ui-css.mjs",
+    "pack:sdk": "npm pack ./packages/core --pack-destination artifacts",
     "setup": "yarn build && yarn pack:sdk && node scripts/setup-example.mjs",
     "test": "tsx --test --test-reporter=tap tests/*.test.ts",
     "test:browser": "./scripts/check-stack.sh && playwright test",

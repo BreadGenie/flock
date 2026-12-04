@@ -15,7 +15,7 @@ test('gateway close waits for its owned connection-release acknowledgement',{tim
  const proxy=createServer(async(req,res)=>{
   let body='';for await(const chunk of req)body+=chunk;
   if(req.url?.endsWith('/release-connection')){entered();await hold;}
-  const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});
+  const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});
   res.statusCode=response.status;res.end(await response.text());
  });
  let app:Awaited<ReturnType<typeof start>>|undefined,ws:WebSocket|undefined,closing:Promise<void>|undefined;

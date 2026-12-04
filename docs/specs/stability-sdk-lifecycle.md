@@ -65,7 +65,7 @@ all grant issuance. Local qualification leaves production fencing open.
 `mediaHealth()` reports exact Producer/Consumer IDs, typed `MediaHealthState`,
 attempt counts and `expectedActivity` (`active` or `unknown`). This is separate
 from signaling state. Core owns the sampler and repair ladder; framework bindings
-continue to expose core errors. `onError` receives `JetbridgeError` with code
+continue to expose core errors. `onError` receives `FinchError` with code
 `media_recovery_exhausted` when a path gives up. Applications should show that
 terminal error; the engine does not restart an exhausted ladder indefinitely. Joined state alone is not health.
 

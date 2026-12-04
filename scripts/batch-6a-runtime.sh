@@ -8,7 +8,7 @@ cat /proc/loadavg /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io
 ./scripts/dev.sh status
 ./scripts/central-local.sh status
 curl --fail --silent --show-error --write-out '\n' http://127.0.0.1:7880/health
-curl --fail --silent --show-error --write-out '\n' -H 'Host: central.jetbridge.localhost' http://127.0.0.1:8021/api/method/ping
+curl --fail --silent --show-error --write-out '\n' -H 'Host: central.flock.localhost' http://127.0.0.1:8021/api/method/ping
 ps -eo pid,ppid,stat,etime,comm,args | awk '$5=="mediasoup-worke" || ($5=="node" && $0 ~ /tsx --test|playwright test/) || ($5=="pulseaudio" && $0 ~ /firefox-fault/)'
 python3 - <<'PY'
 import subprocess,json,re

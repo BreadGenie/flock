@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 BENCH="$ROOT/.dev/control-bench"
-export JETBRIDGE_DATA_DIR="${JETBRIDGE_DATA_DIR:-$ROOT/.dev/data}"
+export FLOCK_DATA_DIR="${FLOCK_DATA_DIR:-$ROOT/.dev/data}"
 export CONTROL_DB_PORT="${CONTROL_DB_PORT:-3320}" CONTROL_REDIS_PORT="${CONTROL_REDIS_PORT:-13320}" CONTROL_PORT="${CONTROL_PORT:-8020}"
 MDB="${CONTROL_MARIADB_HOME:-/home/t3code/projects/exp/fc-bench/vendor/mariadb-11.8.6-linux-systemd-x86_64}"
 export PATH="$MDB/bin:$BENCH/env/bin:$PATH"
@@ -20,22 +20,22 @@ alive() {
   [[ "$cwd" == "$BENCH" || "$cwd" == "$BENCH/"* ]]
 }
 # Central shares this DB/Redis. Keep control outside the media stack's cgroup.
-control_unit="jetbridge-control-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
-if [[ "${1:-status}" == start && "${JETBRIDGE_CONTROL_SERVICE:-0}" != 1 ]]; then
+control_unit="flock-control-$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
+if [[ "${1:-status}" == start && "${FLOCK_CONTROL_SERVICE:-0}" != 1 ]]; then
   owned=1
   for name in mariadb redis control; do
     if ! alive "$name" || ! grep -Fq "$control_unit" "/proc/$(cat "$BENCH/$name.pid" 2>/dev/null)/cgroup" 2>/dev/null; then owned=0; fi
   done
   if systemctl --user is-active --quiet "$control_unit" && [[ "$owned" == 1 ]]; then
-    env JETBRIDGE_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" refresh
+    env FLOCK_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" refresh
     exit 0
   fi
   if alive mariadb || alive redis || alive control || systemctl --user is-active --quiet "$control_unit"; then
     echo 'Recovering owned control daemons in their independent service'
-    env JETBRIDGE_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" stop
+    env FLOCK_CONTROL_SERVICE=1 "$ROOT/scripts/control-bench.sh" stop
   fi
-  control_env=(JETBRIDGE_CONTROL_SERVICE=1)
-  for name in PATH LD_LIBRARY_PATH JETBRIDGE_DATA_DIR CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS CONTROL_DB_BUFFER_POOL_SIZE CONTROL_DB_BUFFER_POOL_MAX; do
+  control_env=(FLOCK_CONTROL_SERVICE=1)
+  for name in PATH LD_LIBRARY_PATH FLOCK_DATA_DIR CONTROL_PORT CONTROL_DB_PORT CONTROL_REDIS_PORT CONTROL_MARIADB_HOME CONTROL_REDIS_LIBS CONTROL_DB_BUFFER_POOL_SIZE CONTROL_DB_BUFFER_POOL_MAX; do
     [[ ! -v "$name" ]] || control_env+=("$name=${!name}")
   done
   exec systemd-run --user --quiet --collect --unit="$control_unit" --property=Type=oneshot --property=RemainAfterExit=yes --property=KillMode=control-group --property=TimeoutStopSec=15s env "${control_env[@]}" "$ROOT/scripts/control-bench.sh" start
@@ -85,9 +85,9 @@ init)
   fi
   [[ "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" == 1bb71e74436a8837b861082cd1b0a6e2901b496d ]]
   [[ -x "$BENCH/env/bin/python" ]] || uv venv --python 3.14 "$BENCH/env"
-  uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/jetbridge_control" -r "$ROOT/scripts/control-requirements.lock"
-  ln -sfn "$ROOT/apps/jetbridge_control" "$BENCH/apps/jetbridge_control"
-  printf 'frappe\njetbridge_control\n' > "$BENCH/sites/apps.txt"
+  uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/flock_control" -r "$ROOT/scripts/control-requirements.lock"
+  ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"
+  printf 'frappe\nflock_control\n' > "$BENCH/sites/apps.txt"
   "$BENCH/env/bin/python" - <<'PY'
 import json, os
 from pathlib import Path
@@ -101,17 +101,17 @@ PY
   fi
   export MYSQL_PWD="$(cat "$BENCH/root-password")"
   if [[ ! -f "$BENCH/sites/control.localhost/.installed" ]]; then
-    cli new-site control.localhost --db-host 127.0.0.1 --db-port "$CONTROL_DB_PORT" --db-root-username root --db-root-password "$MYSQL_PWD" --admin-password "$(openssl rand -hex 32)" --install-app jetbridge_control
+    cli new-site control.localhost --db-host 127.0.0.1 --db-port "$CONTROL_DB_PORT" --db-root-username root --db-root-password "$MYSQL_PWD" --admin-password "$(openssl rand -hex 32)" --install-app flock_control
   fi
   touch "$BENCH/sites/control.localhost/.installed"
-  cli --site control.localhost execute jetbridge_control.bootstrap.run
+  cli --site control.localhost execute flock_control.bootstrap.run
   ;;
 start)
   [[ -f "$BENCH/sites/control.localhost/.installed" ]] || "$0" init
   services
   cli --site control.localhost migrate
   if ! alive control; then
-    (cd "$BENCH"; exec setsid nohup env JETBRIDGE_DATA_DIR="$JETBRIDGE_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers 2 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" jetbridge_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
+    (cd "$BENCH"; exec setsid nohup env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$BENCH/env/bin/gunicorn" --chdir "$BENCH/sites" --workers 2 --bind "127.0.0.1:$CONTROL_PORT" --pid "$BENCH/control.pid" flock_control.api:application) >"$BENCH/logs/control.log" 2>&1 < /dev/null &
   fi
   for i in {1..50}; do alive control && break; sleep .1; done
   alive control || { echo 'Control failed; see control-bench/logs/control.log'; exit 1; }
@@ -134,9 +134,9 @@ refresh) refresh ;;
 check) python3 "$ROOT/scripts/control-readiness.py" check ;;
 status) for name in mariadb redis control; do if alive "$name"; then echo "$name running"; else echo "$name stopped"; fi; done ;;
 migrate) services; cli --site control.localhost migrate ;;
-provision) shift; (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m jetbridge_control.provisioning "$@") ;;
-cleanup-node) shift; "$BENCH/env/bin/python" -m jetbridge_control.node_fixture_cleanup "$@" ;;
-cleanup-bench) shift; mkdir -p "$ROOT/.dev"; flock "$ROOT/.dev/throughput-bench.lock" "$BENCH/env/bin/python" -m jetbridge_control.benchmark_cleanup "$@" ;;
-test) services; (cd "$BENCH/sites"; env JETBRIDGE_DATA_DIR="$JETBRIDGE_DATA_DIR" "$BENCH/env/bin/python" -m pytest "$ROOT/apps/jetbridge_control/jetbridge_control/tests" -v) ;;
+provision) shift; (cd "$BENCH/sites"; "$BENCH/env/bin/python" -m flock_control.provisioning "$@") ;;
+cleanup-node) shift; "$BENCH/env/bin/python" -m flock_control.node_fixture_cleanup "$@" ;;
+cleanup-bench) shift; mkdir -p "$ROOT/.dev"; flock "$ROOT/.dev/throughput-bench.lock" "$BENCH/env/bin/python" -m flock_control.benchmark_cleanup "$@" ;;
+test) services; (cd "$BENCH/sites"; env FLOCK_DATA_DIR="$FLOCK_DATA_DIR" "$BENCH/env/bin/python" -m pytest "$ROOT/apps/flock_control/flock_control/tests" -v) ;;
 *) echo 'Usage: control-bench.sh init|start|stop|status|migrate|test|provision|cleanup-bench|cleanup-node'; exit 2 ;;
 esac

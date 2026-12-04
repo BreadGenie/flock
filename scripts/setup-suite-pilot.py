@@ -16,7 +16,7 @@ from pilot_assets import ensure_framework_assets
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BASE = ROOT / '.dev/suite-pilot'
-SITE = 'suite-jetbridge-pilot.localhost'
+SITE = 'suite-flock-pilot.localhost'
 
 def main():
     os.umask(0o077)
@@ -69,7 +69,7 @@ def main():
                 '--output-dir', str(private), '--output-name', 'backend.json'],
                 cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
     project = json.loads((private / 'backend.json').read_text())['id']
-    users = ['jetbridge-host@example.invalid', 'jetbridge-member@example.invalid']
+    users = ['flock-host@example.invalid', 'flock-member@example.invalid']
     accounts = {user: secrets.token_urlsafe(24) for user in users}
     # Initialize the copied app on this NEW site only, in a separate process.
     payload = dict(site_uuid=identity, users=users, accounts=accounts, project=project)
@@ -87,7 +87,7 @@ for i,user in enumerate(data['users']):
 config=dict(enabled=True,site_uuid=data['site_uuid'],environment='local-pilot',users=data['users'],backend='local-pilot',project=data['project'],api_url='http://127.0.0.1:18083',signaling_url='ws://127.0.0.1:18083/signal',credential_file=str(base/'private/backend.json'))
 file=pathlib.Path(site)/'site_config.json';existing=json.loads(file.read_text());existing['meet_internal_sdk']=config;existing['host_name']='http://127.0.0.1:18082';file.write_text(json.dumps(existing));frappe.conf.meet_internal_sdk=config
 from suite.meet.internal_sdk import create_room
-room=create_room('Jetbridge local pilot');frappe.set_user(data['users'][0]);doc=frappe.get_doc('Meet Room',room);doc.add_user_to_table('members',data['users'][1],save=True)
+room=create_room('Flock local pilot');frappe.set_user(data['users'][0]);doc=frappe.get_doc('Meet Room',room);doc.add_user_to_table('members',data['users'][1],save=True)
 frappe.db.set_single_value('Suite Settings','is_onboarded',1);frappe.db.commit();frappe.destroy()
 (base/'pending-state.json').write_text(json.dumps(dict(site=site,room=room,url='http://127.0.0.1:18082/meet/internal-sdk/'+room)))
 '''

@@ -36,22 +36,22 @@ for(let iteration=0;iteration<Number(process.env.RECOVERY_LOOP??1);iteration++)f
   // No publication can block initial join preparation. The owned held consume
   // is a later subscription, independent of the peer's three-second join timer.
   for(const page of pages){await page.locator('#mic').click();await page.locator('#camera').click();}
-  const progressing=async()=>{for(const p of pages){const sample=()=>p.evaluate(async()=> (window as any).jetbridge.inboundStats());await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);}};
+  const progressing=async()=>{for(const p of pages){const sample=()=>p.evaluate(async()=> (window as any).finch.inboundStats());await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);const before=await sample();await expect.poll(async()=>{const after=await sample();return before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(v.kind!=="video"||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=="number"||v.totalAudioEnergy>s.totalAudioEnergy)));}).toBe(true);}};
   if(browser.browserType().name()==='chromium'){
    await pages[0].evaluate(()=>{const original=navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);(window as any).screenCaptures=0;navigator.mediaDevices.getDisplayMedia=async options=>{(window as any).screenCaptures++;return original(options);};});
    await pages[0].locator('#screen').click();
   }
-  if(control)await expect.poll(async()=>(await pages[0].evaluate(async()=>(window as any).jetbridge.inboundStats())).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
+  if(control)await expect.poll(async()=>(await pages[0].evaluate(async()=>(window as any).finch.inboundStats())).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(()=>held).toBe(true);disconnectAt=Date.now();if(control)void control.begin();disconnect();
   await expect(pages[0].locator('#status')).toHaveText('joined');joinedObservedAt=Date.now();release();await progressing();
   expect(grants).toBeGreaterThanOrEqual(3);
   if(browser.browserType().name()==='chromium')expect(await pages[0].evaluate(()=>(window as any).screenCaptures)).toBe(1);
   for(const [i,p] of pages.entries()){
    await expect(p.locator('#status')).toHaveText('joined');
-   const mine=await p.evaluate(async()=> (window as any).jetbridge.mediaInventory());
-   const peer=await pages[1-i].evaluate(async()=> (window as any).jetbridge.mediaInventory());
+   const mine=await p.evaluate(async()=> (window as any).finch.mediaInventory());
+   const peer=await pages[1-i].evaluate(async()=> (window as any).finch.mediaInventory());
    expect(mine.consumers.map((c:any)=>c.producerId).sort()).toEqual(peer.producers.map((p:any)=>p.id).sort());
-   const stats=await p.evaluate(async()=> (window as any).jetbridge.inboundStats());
+   const stats=await p.evaluate(async()=> (window as any).finch.inboundStats());
    expect(stats.map((s:any)=>s.producerId).sort()).toEqual(peer.producers.map((p:any)=>p.id).sort());
   }
   const observations=await joinNetworkObservations(pages[0]);

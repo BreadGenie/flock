@@ -108,13 +108,13 @@ test('steady camera layer timing', async ({browser}) => {
     }
 
     const [publisher, ...receivers] = pages;
-    await publisher.evaluate(() => (window as any).jetbridge.publishCamera());
+    await publisher.evaluate(() => (window as any).finch.publishCamera());
     const producer = await publisher.evaluate(async () => {
-      const inventory = await (window as any).jetbridge.mediaInventory();
+      const inventory = await (window as any).finch.mediaInventory();
       return inventory.producers.find((entry: {kind: string}) => entry.kind === 'video').id as string;
     });
     const inventory = (page: Page) => page.evaluate(async id => {
-      const inventory = await (window as any).jetbridge.mediaInventory();
+      const inventory = await (window as any).finch.mediaInventory();
       return inventory.consumers.find((entry: {producerId: string}) => entry.producerId === id);
     }, producer);
     const initial = [];
@@ -164,8 +164,8 @@ test('steady camera layer timing', async ({browser}) => {
         const streams = [...stats.values()].filter(row => row.type === 'outbound-rtp' &&
           (row.kind ?? row.mediaType) === 'video' && !/rtx$/i.test(stats.get(row.codecId)?.mimeType ?? ''));
         samples.push({
-          at: performance.timeOrigin + performance.now(), painted: canvas?.painted, demand: (window as any).jetbridge.senderDemand.get(
-            [...(window as any).jetbridge.publications.values()].find((p: any) => p.rtpSender === sender)?.id),
+          at: performance.timeOrigin + performance.now(), painted: canvas?.painted, demand: (window as any).finch.senderDemand.get(
+            [...(window as any).finch.publications.values()].find((p: any) => p.rtpSender === sender)?.id),
           parameters: encodings.map(e => ({rid: e.rid, active: e.active, scale: e.scaleResolutionDownBy})),
           streams: streams.map(r => ({rid: r.rid, ssrc: r.ssrc, at: r.timestamp, width: r.frameWidth,
             framesSent: r.framesSent, framesEncoded: r.framesEncoded, packets: r.packetsSent,

@@ -1,8 +1,8 @@
-# Jetbridge
+# Flock
 
-Realtime media platform service for FCV2 (Atlas, Central): an SFU plus TURN with project-scoped access and SDKs. Suite Meet will eventually be built on these primitives.
+Realtime media platform service for FCV2 (Atlas, Central): the Flock SFU plus Tern (TURN) with project-scoped access and the Finch client SDKs. Suite Meet will eventually be built on these primitives.
 
-## TURN and public development call
+## Tern (TURN) and public development call
 
 Build pinned native dependencies without sudo (logs/builds stay in `.dev/`):
 
@@ -15,7 +15,7 @@ cat .dev/public-url
 
 Open the printed HTTPS URL from two browsers, use the same room and different subjects, Join, Camera and Mic. Direct media targets **103.48.90.246 UDP 50000 + home Worker index** (50000–50002 with the default three Workers on this four-core host). Append `?ice=relay&turn=udp` or `?ice=relay&turn=tcp` to force TURN. TLS uses `turn=tls` but the generated self-signed certificate is not suitable for ordinary browser trust. The tunnel carries demo/signaling only; media still needs reachable inbound ports. This is a public synthetic demo with open alpha admission: anyone knowing its URL can request a demo grant. Use synthetic media and stop it when finished.
 
-`./scripts/dev.sh start` keeps the loopback media profile and starts stock TURN and its expiry supervisor if built. SDK clients can use `new Call({iceTransportPolicy:'relay', turnTransport:'udp'})`; iceServers arrive only in authenticated join responses. Diagnostics: `await window.jetbridge.selectedCandidates()` and `await window.jetbridge.inboundStats()`.
+`./scripts/dev.sh start` keeps the loopback media profile and starts stock TURN and its expiry supervisor if built. SDK clients can use `new Call({iceTransportPolicy:'relay', turnTransport:'udp'})`; iceServers arrive only in authenticated join responses. Diagnostics: `await window.finch.selectedCandidates()` and `await window.finch.inboundStats()`.
 Media lifecycle, opt-in recovery and renewal: [SDK lifecycle](docs/specs/stability-sdk-lifecycle.md).
 
 
@@ -56,21 +56,21 @@ Configuration is inherited by `scripts/dev.sh`:
 | `SERVER_PORT`                   | 7880 (loopback HTTP/WebSocket)                |
 | `DEMO_PORT`                     | 7881 (loopback demo backend/static page)      |
 | `RTC_PORT`                      | 50000 (Worker 0; other Workers use base + index) |
-| `JETBRIDGE_WORKERS`             | available CPU cores minus one, minimum one |
+| `FLOCK_WORKERS`             | available CPU cores minus one, minimum one |
 | `RTC_MIN_PORT` / `RTC_MAX_PORT` | 51000 / 51999 (internal loopback pipe sockets) |
 | `RTC_LISTEN_IP`                 | 127.0.0.1                                     |
 | `RTC_ANNOUNCED_IP`              | 127.0.0.1                                     |
-| `JETBRIDGE_DATA_DIR`            | repository `.dev/data`                        |
-| `JETBRIDGE_CREDENTIALS`         | data directory `backend-alpha.json`           |
+| `FLOCK_DATA_DIR`            | repository `.dev/data`                        |
+| `FLOCK_CREDENTIALS`         | data directory `backend-alpha.json`           |
 
-Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its assigned base-plus-index port; make every configured endpoint port reachable. Production endpoint ports reserve the default TURN relay range 20000–32000, the previous relay range 50200–50478, and the isolated fixture block 50090–50199. Internal demand-owned pipes bind loopback sockets in the auxiliary range. New rooms choose the eligible Worker with the fewest active video Consumers, including pipe Consumers. Existing rooms keep their Router until its Worker is busy. `JETBRIDGE_WORKER_BUSY_CPU_PERCENT` defaults to 70% of one core. New joins then prefer another eligible non-busy Worker already hosting the room before opening a Router elsewhere. If every eligible Worker is busy, placement falls back to room affinity and participant counts. `JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 and caps reservations plus live Participant Connections per Worker. Production rooms default to 1,000 participants. `JETBRIDGE_ROOM_PARTICIPANT_LIMIT` accepts integers from 2 to 1,000, and the next join receives `room_full`. A full room needs at least five Workers at the default per-Worker limit. See [group-call configuration](docs/specs/group-calls-configuration.md) and [same-host execution](docs/adr/0010-same-host-execution-shards.md). Qualify HTTPS/WSS, NAT and firewall settings before relying on a remote call.
+Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its assigned base-plus-index port; make every configured endpoint port reachable. Production endpoint ports reserve the default TURN relay range 20000–32000, the previous relay range 50200–50478, and the isolated fixture block 50090–50199. Internal demand-owned pipes bind loopback sockets in the auxiliary range. New rooms choose the eligible Worker with the fewest active video Consumers, including pipe Consumers. Existing rooms keep their Router until its Worker is busy. `FLOCK_WORKER_BUSY_CPU_PERCENT` defaults to 70% of one core. New joins then prefer another eligible non-busy Worker already hosting the room before opening a Router elsewhere. If every eligible Worker is busy, placement falls back to room affinity and participant counts. `FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 and caps reservations plus live Participant Connections per Worker. Production rooms default to 1,000 participants. `FLOCK_ROOM_PARTICIPANT_LIMIT` accepts integers from 2 to 1,000, and the next join receives `room_full`. A full room needs at least five Workers at the default per-Worker limit. See [group-call configuration](docs/specs/group-calls-configuration.md) and [same-host execution](docs/adr/0010-same-host-execution-shards.md). Qualify HTTPS/WSS, NAT and firewall settings before relying on a remote call.
 
-The SDK workspace is compiled and **npm packed** to `artifacts/jetbridge-sdk-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/jetbridge-sdk-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
+The SDK workspace is compiled and **npm packed** to `artifacts/finch-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/finch-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
 
 The Linux x64 install verifies the locked upstream mediasoup 3.32.1 npm
 bindings and the official kernel-6 Linux x64 Worker. For an offline install,
 cache the release archive in `.dev/mediasoup-release/3.32.1` or set
-`JETBRIDGE_MEDIASOUP_RELEASE_DIR` to its containing directory. The gateway
+`FLOCK_MEDIASOUP_RELEASE_DIR` to its containing directory. The gateway
 supervisor uses Linux pidfds and requires Python 3.13 or later.
 See [ADR 0027](docs/adr/0027-mediasoup-fork.md) for the release policy.
 To reinstall the exact Worker and bindings from the repository root:
@@ -100,8 +100,8 @@ Use `.dev/control-bench/env/bin/python scripts/setup-suite-pilot.py` to provisio
 
 ```bash
 yarn build
-cp -a packages/sdk-core/dist/. .dev/suite-pilot/source/node_modules/@jetbridge/sdk-core/dist/
-cp -a packages/vue/dist/. .dev/suite-pilot/source/node_modules/@jetbridge/vue/dist/
+cp -a packages/core/dist/. .dev/suite-pilot/source/node_modules/@finch/core/dist/
+cp -a packages/vue/dist/. .dev/suite-pilot/source/node_modules/@finch/vue/dist/
 npm --prefix .dev/suite-pilot/source/frontend run build
 python3 scripts/check-suite-pilot-assets.py
 ```

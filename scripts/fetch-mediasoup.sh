@@ -25,7 +25,7 @@ flock 9
 stage=$(mktemp -d .dev/mediasoup-install.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 
-cache=${JETBRIDGE_MEDIASOUP_RELEASE_DIR:-.dev/mediasoup-release/$version}
+cache=${FLOCK_MEDIASOUP_RELEASE_DIR:-.dev/mediasoup-release/$version}
 if [[ -f "$cache/$asset" ]]; then
   archive="$cache/$asset"
 else
@@ -36,7 +36,7 @@ fi
 
 tar -xOf "$archive" mediasoup-worker > "$stage/mediasoup-worker"
 printf '%s  %s\n' "$digest" "$stage/mediasoup-worker" | sha256sum --check --strict
-if [[ "$archive" == "$stage/$asset" && -z "${JETBRIDGE_MEDIASOUP_RELEASE_DIR:-}" ]]; then
+if [[ "$archive" == "$stage/$asset" && -z "${FLOCK_MEDIASOUP_RELEASE_DIR:-}" ]]; then
   mkdir -p "$cache"
   mv "$archive" "$cache/$asset"
 fi

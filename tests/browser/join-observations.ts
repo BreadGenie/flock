@@ -53,7 +53,7 @@ export async function joinObservations(page:Page){
  const browser=await page.evaluate(async()=>{const observed={
   at:Date.now(),status:document.querySelector('#status')?.textContent,
   gaps:(window as any).joinSchedulerGaps,closes:(window as any).joinCloseEvents,capture:(window as any).joinCaptureEvents,states:(window as any).joinStates,
- };try{return {...observed,diagnostics:JSON.parse(await (window as any).jetbridge.exportDiagnostics())};}
+ };try{return {...observed,diagnostics:JSON.parse(await (window as any).finch.exportDiagnostics())};}
  catch(error){return {...observed,diagnosticsError:String(error)};}}).catch(error=>({error:String(error)}));
  return {network:frames.get(page),browser};
 }

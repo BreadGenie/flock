@@ -3,7 +3,7 @@ import {createServer,request} from 'node:http';
 import {readFileSync,mkdirSync,symlinkSync,existsSync} from 'node:fs';
 const directory=process.cwd()+'/.dev/scale-batch-6/local-capture-host';mkdirSync(directory,{recursive:true});
 for(const name of ['fleet-secret','turn-secret','backend-alpha.json'])if(!existsSync(directory+'/'+name))symlinkSync(process.cwd()+'/.dev/data/'+name,directory+'/'+name);
-process.env.JETBRIDGE_DATA_DIR=directory;process.env.RTC_LISTEN_IP='127.0.0.1';process.env.RTC_ANNOUNCED_IP='127.0.0.1';
+process.env.FLOCK_DATA_DIR=directory;process.env.RTC_LISTEN_IP='127.0.0.1';process.env.RTC_ANNOUNCED_IP='127.0.0.1';
 const app=await start({port:7899,rtcPort:50190,testParticipantLimit:4});
 const secret=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')).secret,room='capture-loopback-'+Date.now();
 const server=createServer(async(req,res)=>{if(req.socket.remoteAddress!=='127.0.0.1'){res.writeHead(403).end();return}try{if(req.url==='/grant'){let body='';for await(const c of req)body+=c;const r=await fetch('http://127.0.0.1:7899/v1/grants',{method:'POST',headers:{authorization:`Bearer ${secret}`},body});res.statusCode=r.status;res.end(await r.text())}else if(req.url==='/room')res.end(room);else if(req.url==='/probe.js'){res.setHeader('Content-Type','text/javascript');res.end(readFileSync('.dev/scale-batch-6/probe.js'))}else res.end('<script type="module" src="/probe.js"></script>')}catch(e){res.writeHead(500).end(String(e))}});

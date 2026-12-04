@@ -4,7 +4,7 @@ import (
  "testing"
  "github.com/pion/rtp"
  "github.com/pion/rtp/codecs"
- "jetbridge/receivers/internal/samplebuilder"
+ "flock/receivers/internal/samplebuilder"
 )
 
 func TestLowRatePacketHoleReleasesLaterFrames(t *testing.T) {

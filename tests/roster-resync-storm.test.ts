@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocketServer, WebSocket} from 'ws';
-import {Call} from '@jetbridge/sdk-core';
+import {Call} from '@finch/core';
 
 // A client joining mid-storm faces a cursor gap behind the recent window.
 // It must track the count promptly with a bounded number of snapshot page

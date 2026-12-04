@@ -1,4 +1,4 @@
-import type {SpeechHints} from '@jetbridge/processing-protocol';
+import type {SpeechHints} from '@flock/processing-protocol';
 
 export function captionHints(title:string,names:Iterable<string>):SpeechHints{
  const clean=new Map<string,string>();

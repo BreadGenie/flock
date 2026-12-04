@@ -15,8 +15,8 @@ const receiver=createServer(async(req,res)=>{
  const chunks=[];
  for await(const chunk of req)chunks.push(chunk);
  const body=Buffer.concat(chunks);
- const expected=createHmac('sha256',key).update(String(req.headers['x-jetbridge-timestamp'])+'.').update(body).digest();
- const actual=Buffer.from(String(req.headers['x-jetbridge-signature']),'hex');
+ const expected=createHmac('sha256',key).update(String(req.headers['x-flock-timestamp'])+'.').update(body).digest();
+ const actual=Buffer.from(String(req.headers['x-flock-signature']),'hex');
  if(actual.length!==expected.length||!timingSafeEqual(expected,actual)){res.writeHead(403).end();return;}
  events.push(JSON.parse(body.toString()));
  res.writeHead(200).end();
@@ -30,7 +30,7 @@ const pages:Page[]=[];
 const room='recording-'+randomUUID();
 const clip=readFileSync('tests/fixtures/captions/english.wav').toString('base64');
 const bundle=execFileSync('node_modules/.bin/esbuild',['--bundle','--format=iife'],{
- input:"import {Call} from './packages/sdk-core/src/index.ts'; window.recordingCheck=new Call();",
+ input:"import {Call} from './packages/core/src/index.ts'; window.recordingCheck=new Call();",
  encoding:'utf8',
 });
 async function post(path:string,value:unknown){
@@ -137,7 +137,7 @@ try{
  await late.evaluate(()=>(window as any).recordingCheck.publish('screen'));
  if(restart){
   await delay(3500);
-  execFileSync('systemctl',['--user','kill','--signal=SIGKILL','--kill-whom=all','jetbridge-recording-dev.service']);
+  execFileSync('systemctl',['--user','kill','--signal=SIGKILL','--kill-whom=all','flock-recording-dev.service']);
   await delay(6500);
  }else await delay(Math.max(0,30_000-(performance.now()-start)));
  await host.evaluate(()=>(window as any).recordingCheck.toggleCapture(false));

@@ -2,14 +2,14 @@
 # Exact objects from this batch's initially empty Docker inventory; no prune.
 # Batch 9 never created a throughput container and made no sysctl writes.
 set -euo pipefail
-work=/tmp/jetbridge-batch9.lzSnG5
+work=/tmp/flock-batch9.lzSnG5
 hostname
 date -u +%FT%TZ
 [[ "$(readlink -f -- "$work")" == "$work" && -d "$work/repo" ]]
-docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{json .Mounts}}' jetbridge-batch9-stack
-docker stop --time 30 jetbridge-batch9-stack
-docker rm jetbridge-batch9-stack
-docker image rm jetbridge-batch9-runtime:latest
+docker inspect --format '{{.Id}} {{.Name}} {{.Config.Image}} {{json .Mounts}}' flock-batch9-stack
+docker stop --time 30 flock-batch9-stack
+docker rm flock-batch9-stack
+docker image rm flock-batch9-runtime:latest
 # ubuntu:26.04 stays: a foreign exited container (fbb906694e91, not this
 # batch) references the same digest; force-removing shared inventory would
 # disturb another experiment. It was absent from the before-state inventory.

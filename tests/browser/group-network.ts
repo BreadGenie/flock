@@ -39,7 +39,7 @@ export async function observeGroupTiming(context:import('@playwright/test').Brow
 export async function speakerEnergy(page:Page,producerId:string):Promise<number>{
  return page.evaluate(async id=>{
   const w=window as any,element=document.getElementById(id) as HTMLMediaElement|null;
-  const track=w.jetbridge.getSnapshot?.().remoteTracks.find((t:any)=>t.id===id)?.track??(element?.srcObject as MediaStream|null)?.getAudioTracks()[0];
+  const track=w.finch.getSnapshot?.().remoteTracks.find((t:any)=>t.id===id)?.track??(element?.srcObject as MediaStream|null)?.getAudioTracks()[0];
   if(!track?.enabled)return 0;
   const receiver=w.groupPeers.flatMap((pc:RTCPeerConnection)=>pc.getReceivers()).find((r:RTCRtpReceiver)=>r.track===track);
   if(!receiver)return 0;
@@ -52,7 +52,7 @@ export async function cameraPixels(page:Page,expected:number){
  const deadline=Date.now()+10000;
  for(;;){
   const rows=await page.evaluate(async()=>{
-   const sdk=(window as any).jetbridge;
+   const sdk=(window as any).finch;
    const remote=sdk.getSnapshot?sdk.getSnapshot().remoteTracks.filter((t:any)=>t.track.kind==='video'):[...document.querySelectorAll('#remote video')].filter(v=>v.id&&(v.srcObject as MediaStream|null)?.getVideoTracks().length).map(v=>({id:v.id,track:(v.srcObject as MediaStream).getVideoTracks()[0]}));
    return Promise.all(remote.map(async(t:any)=>{
     const element=[...document.querySelectorAll('video')].find(v=>(v.srcObject as MediaStream|null)?.getVideoTracks()[0]===t.track);
@@ -72,7 +72,7 @@ export async function cameraPixels(page:Page,expected:number){
 export async function armSpeakerWaveform(page:Page,producerId:string){
  await page.evaluate(async id=>{
   const w=window as any;w.groupSpeakerCancel?.();
-  const existing=w.jetbridge.getSnapshot().remoteTracks.find((t:any)=>t.track.kind==='audio')?.track;
+  const existing=w.finch.getSnapshot().remoteTracks.find((t:any)=>t.track.kind==='audio')?.track;
   let context=new AudioContext({sampleRate:48000});
   if(existing){try{context.createMediaStreamSource(new MediaStream([existing])).disconnect();}catch{await context.close();context=new AudioContext({sampleRate:44100});context.createMediaStreamSource(new MediaStream([existing])).disconnect();}}
   await context.resume();
@@ -81,11 +81,11 @@ export async function armSpeakerWaveform(page:Page,producerId:string){
    const clear=()=>{source?.disconnect();processor?.disconnect();source=undefined;processor=undefined;};
    const done=(at:number|null)=>{if(finished)return;finished=true;clearTimeout(timer);clear();unsubscribe();void context.close();resolve(at);};
    const timer=setTimeout(()=>done(null),3000);w.groupSpeakerCancel=()=>done(null);
-   const attach=()=>{const track=w.jetbridge.getSnapshot().remoteTracks.find((t:any)=>t.id===id)?.track;if(track===current)return;current=track;clear();if(!track)return;
+   const attach=()=>{const track=w.finch.getSnapshot().remoteTracks.find((t:any)=>t.id===id)?.track;if(track===current)return;current=track;clear();if(!track)return;
     source=context.createMediaStreamSource(new MediaStream([track]));processor=context.createScriptProcessor(512,1,1);source.connect(processor);processor.connect(context.destination);
     processor.onaudioprocess=event=>{event.outputBuffer.getChannelData(0).fill(0);const samples=event.inputBuffer.getChannelData(0),rms=Math.sqrt(samples.reduce((n:number,v:number)=>n+v*v,0)/samples.length);if(rms>.3)done(Date.now());};
    };
-   const safeAttach=()=>{try{attach();}catch(error){w.groupWaveError=String(error);done(null);}};unsubscribe=w.jetbridge.subscribe(safeAttach);safeAttach();
+   const safeAttach=()=>{try{attach();}catch(error){w.groupWaveError=String(error);done(null);}};unsubscribe=w.finch.subscribe(safeAttach);safeAttach();
   });
  },producerId);
 }

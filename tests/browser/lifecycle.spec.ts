@@ -8,7 +8,7 @@ async function join(page: Page, room: string, subject: string) {
   await expect(page.locator('#status')).toHaveText('joined');
 }
 async function flowing(page: Page) {
-  const sample=()=>page.evaluate(async()=> (window as any).jetbridge.inboundStats());
+  const sample=()=>page.evaluate(async()=> (window as any).finch.inboundStats());
   await expect.poll(async()=> (await sample()).filter((s:any)=>s.bytesReceived>0 && (s.kind!=="video" || s.framesDecoded>0)).length).toBe(2);
   const before=await sample();
   await expect.poll(async()=> {
@@ -44,7 +44,7 @@ test('replacement during subscription cannot resurrect closed media; both direct
     await b.locator('#mic').click(); await b.locator('#camera').click();
     await flowing(a); await flowing(b);
     await expect(b.locator('#status')).toHaveText('joined');
-    await expect.poll(()=>b.evaluate(async()=> (await (window as any).jetbridge.inboundStats()).length)).toBe(2);
+    await expect.poll(()=>b.evaluate(async()=> (await (window as any).finch.inboundStats()).length)).toBe(2);
   } finally {await context.close();}
 });
 
@@ -72,6 +72,6 @@ test('join waits for the previous leave reply before starting a new call',async(
     await expect(page.locator('#join')).toBeEnabled();
     await page.locator('#join').click();
     await expect(page.locator('#status')).toHaveText('joined');
-    await page.evaluate(()=>(window as any).jetbridge.mediaInventory());
+    await page.evaluate(()=>(window as any).finch.mediaInventory());
   }finally{release();await context.close();}
 });

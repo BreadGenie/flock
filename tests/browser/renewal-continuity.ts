@@ -24,7 +24,7 @@ export function observeSenderEncodings({screen}: {screen: boolean}) {
   let timer: number;
   const sources = new Map<string, number>();
   const read = async (source: 'camera' | 'screen') => {
-    const producer = w.jetbridge.publications.get(source) as
+    const producer = w.finch.publications.get(source) as
       {id: string; rtpSender?: RTCRtpSender} | undefined;
     const sender = producer?.rtpSender;
     if (!producer || !sender) return;
@@ -177,7 +177,7 @@ export function observeScreenIce() {
   };
   const poll = async () => {
     const peers = w.peers as RTCPeerConnection[];
-    const call = w.jetbridge;
+    const call = w.finch;
     const screen = call.publications.get('screen');
     const pending: Promise<void>[] = [];
     if (screen?.rtpSender) {

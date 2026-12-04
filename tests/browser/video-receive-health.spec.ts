@@ -34,33 +34,33 @@ test(scenario==='slow-receiver-stats'?'native receive stats work stays inside th
   const sample=sampleInbound;
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
-  const originalRecv=(await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).transports.find((t:any)=>t.direction==='recv').id;
+  const originalRecv=(await b.evaluate(async()=> (window as any).finch.mediaInventory())).transports.find((t:any)=>t.direction==='recv').id;
   const rows=await sample(b),affected=rows.find((s:any)=>s.kind==='video'),healthyAudio=rows.find((s:any)=>s.kind==='audio');
   const unaffected=async()=>{
     const x=await sample(a),y=(await sample(b)).filter((s:any)=>s.producerId!==affected.producerId);await b.waitForTimeout(1000);
-    for(const [page,old] of [[a,x],[b,y]] as const){const next=await sample(page);if(page===b&&permanent&&(await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).transports.every((t:any)=>t.id!==originalRecv))continue;expect(old).toHaveLength(page===a?2:1);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);if(v.consumerId!==r.consumerId){expect(permanent).toBeTruthy();expect(page).toBe(b);expect(v.bytesReceived).toBeGreaterThan(0);expect(v.packetsReceived).toBeGreaterThan(0);}else expectMediaProgress(r,v);}}
+    for(const [page,old] of [[a,x],[b,y]] as const){const next=await sample(page);if(page===b&&permanent&&(await b.evaluate(async()=> (window as any).finch.mediaInventory())).transports.every((t:any)=>t.id!==originalRecv))continue;expect(old).toHaveLength(page===a?2:1);for(const r of old){const v=next.find((v:any)=>v.producerId===r.producerId);if(v.consumerId!==r.consumerId){expect(permanent).toBeTruthy();expect(page).toBe(b);expect(v.bytesReceived).toBeGreaterThan(0);expect(v.packetsReceived).toBeGreaterThan(0);}else expectMediaProgress(r,v);}}
   };
   if(slowStats)await b.evaluate(()=>{(window as any).senderStatsDelay=true;});
   pause(affected.consumerId);const start=Date.now();
   await unaffected();const frozen=(await sample(b)).find((s:any)=>s.producerId===affected.producerId);await unaffected();expect((await sample(b)).find((s:any)=>s.producerId===affected.producerId).bytesReceived).toBe(frozen.bytesReceived);
   if(permanent===true){
     await progressUntil(45000,unaffected,async()=> (await b.locator('#status').textContent())?.includes('media_recovery_exhausted')??false);
-    const report=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));
+    const report=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));
     const actions=report.recovery.map((e:any)=>e.action);
     expect(actions).toEqual(['request_keyframe','recreate_consumer','replace_recv_transport','exhausted']);
     const elapsed=Date.now()-start;console.log('permanent receive give-up/observed ms',report.recovery.find((e:any)=>e.action==='exhausted').at-start,elapsed);
     await expect.poll(async()=> (await sample(b)).some((r:any)=>r.producerId===healthyAudio.producerId&&r.bytesReceived>0),{timeout:10000}).toBe(true);
     for(let i=0;i<4;i++){const before=(await sample(b)).find((r:any)=>r.producerId===healthyAudio.producerId);await unaffected();expectMediaProgress(before,(await sample(b)).find((r:any)=>r.producerId===healthyAudio.producerId));}
-    const stable=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));
+    const stable=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));
     expect(stable.recovery.map((e:any)=>e.action)).toEqual(actions);
     expect((await sample(b)).find((s:any)=>s.producerId===affected.producerId)?.framesDecoded??0).toBe(0);
     return;
   }
   await progressUntil(30000,unaffected,async()=> (await sample(b)).some((s:any)=>s.producerId===affected.producerId&&s.consumerId!==affected.consumerId&&s.bytesReceived>0&&s.framesDecoded>0));
-  const repairMs=Date.now()-start;const report=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));console.log('RECEIVE_PHASE_PROOF',JSON.stringify({scenario,start,repairMs,recovery:report.recovery,phases:report.recoveryPhases}));if(permanent==='transport')expect(repairMs).toBeLessThan(9000);const attempt=report.recovery.find((e:any)=>e.id===affected.consumerId&&e.action==='recreate_consumer');expect(attempt).toBeTruthy();const keyframe=report.recovery.find((e:any)=>e.id===affected.consumerId&&e.action==='request_keyframe');expect(keyframe.at).toBeLessThan(attempt.at);if(permanent==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_recv_transport')).toBe(true);console.log('receive keyframe/recreate/first media ms',keyframe.at-start,attempt.at-start,repairMs);
+  const repairMs=Date.now()-start;const report=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));console.log('RECEIVE_PHASE_PROOF',JSON.stringify({scenario,start,repairMs,recovery:report.recovery,phases:report.recoveryPhases}));if(permanent==='transport')expect(repairMs).toBeLessThan(9000);const attempt=report.recovery.find((e:any)=>e.id===affected.consumerId&&e.action==='recreate_consumer');expect(attempt).toBeTruthy();const keyframe=report.recovery.find((e:any)=>e.id===affected.consumerId&&e.action==='request_keyframe');expect(keyframe.at).toBeLessThan(attempt.at);if(permanent==='transport')expect(report.recovery.some((e:any)=>e.action==='replace_recv_transport')).toBe(true);console.log('receive keyframe/recreate/first media ms',keyframe.at-start,attempt.at-start,repairMs);
   await expect.poll(async()=> (await sample(b)).some((r:any)=>r.producerId===healthyAudio.producerId&&r.bytesReceived>0)).toBe(true);
   for(let i=0;i<3;i++){const before=await sample(b),reverse=await sample(a);await b.waitForTimeout(1000);const after=await sample(b),reverseAfter=await sample(a);expect(before).toHaveLength(2);expect(after).toHaveLength(2);expect(before.every((s:any)=>after.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived&&(s.kind!=='video'||v.framesDecoded>s.framesDecoded)&&(typeof s.totalAudioEnergy!=='number'||v.totalAudioEnergy>s.totalAudioEnergy)))).toBe(true);expect(reverse.every((s:any)=>reverseAfter.some((v:any)=>v.producerId===s.producerId&&v.bytesReceived>s.bytesReceived))).toBe(true);if(!permanent)expect(after.find((s:any)=>s.producerId===healthyAudio.producerId).consumerId).toBe(healthyAudio.consumerId);}
-  expect((await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers).toHaveLength(2);
- }catch(error){console.log(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));throw error;}finally{await context.close();await app.close();}
+  expect((await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers).toHaveLength(2);
+ }catch(error){console.log(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));throw error;}finally{await context.close();await app.close();}
 });
 }

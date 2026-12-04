@@ -31,7 +31,7 @@ class AdapterTest(unittest.TestCase):
         self.mutex=threading.RLock(); self.held=threading.local()
         self.room=Room(); self.room.members=['alice','bob'];self.room.banned=[]
         self.c=dict(site_uuid='12345678-1234-4234-8234-123456789abc',environment='test',users=['alice','bob'],project='p',backend='b',enabled=True)
-        self.route=dict(version='v1',state='creating',project='p',backend='b',api_url='http://localhost:7999/pilot',signaling_url='ws://localhost:7999/pilot/signal',room='r',site_uuid=self.c['site_uuid'],environment='test',protocol=1,policy='plaintext-restricted-v1',release='jetbridge-dc37960-protocol1',ensure='ensure1',end='end1',session=None,endpoints={},used=[],pending=[])
+        self.route=dict(version='v1',state='creating',project='p',backend='b',api_url='http://localhost:7999/pilot',signaling_url='ws://localhost:7999/pilot/signal',room='r',site_uuid=self.c['site_uuid'],environment='test',protocol=1,policy='plaintext-restricted-v1',release='flock-dc37960-protocol1',ensure='ensure1',end='end1',session=None,endpoints={},used=[],pending=[])
         self.room.internal_sdk_route=json.dumps(self.route)
         outer=self
         class DB:

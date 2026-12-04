@@ -27,7 +27,7 @@ for proc in Path('/proc').iterdir():
    ancestors.append(current)
    current=int((Path('/proc')/str(current)/'stat').read_text().rsplit(') ',1)[1].split()[1])
   workers.append(dict(pid=pid,ancestors=ancestors))
-  assert root in ancestors,('Unexpected Jetbridge Worker outside dev stack',pid,ancestors)
+  assert root in ancestors,('Unexpected Flock Worker outside dev stack',pid,ancestors)
  except (FileNotFoundError,ProcessLookupError):pass
 print('DEV_STACK_WORKER_ANCESTRY',workers)
 assert workers
@@ -37,11 +37,11 @@ ssh -F /dev/null -i ~/.ssh/runway-experiments-20261010 -o IdentitiesOnly=yes roo
 hostname
 python3 - <<'"'"'PY'"'"'
 from pathlib import Path
-owned=[str(p) for prefix in ("jetbridge-batch2.","jetbridge-batch3-sdk.") for p in Path("/tmp").glob(prefix+"*")]
+owned=[str(p) for prefix in ("flock-batch2.","flock-batch3-sdk.") for p in Path("/tmp").glob(prefix+"*")]
 print("OWNED_TMP_REMAINING",owned)
 assert not owned
 PY
-if docker ps -a --format "{{.Names}}" | grep -E "^jetbridge-batch(2|3)"; then exit 1; fi
-if pgrep -af "^(/tmp/jetbridge-batch(2|3)[.].*/receivers|node /work/sdk-storm-client.cjs)"; then exit 1; fi
+if docker ps -a --format "{{.Names}}" | grep -E "^flock-batch(2|3)"; then exit 1; fi
+if pgrep -af "^(/tmp/flock-batch(2|3)[.].*/receivers|node /work/sdk-storm-client.cjs)"; then exit 1; fi
 printf "NO_BATCH3_REMOTE_CONTAINERS_OR_CLIENTS\n"'
 ssh -F /dev/null -i ~/.ssh/runway-experiments-20261010 -o IdentitiesOnly=yes root@103.48.90.155 python3 - < scripts/scale-port-check.py

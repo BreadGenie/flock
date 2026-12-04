@@ -20,7 +20,7 @@ test('bulk connection cleanup leaves an independent admission inside its three-s
   const release=req.url?.endsWith('/release-connection');if(release){submitted++;entered();}
   lane=lane.then(async()=>{
    if(release)await new Promise(r=>setTimeout(r,75));
-   const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});
+   const response=await fetch(fixture.url+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});
    res.writeHead(response.status);res.end(await response.text());if(release)completed++;
   });
  });

@@ -8,7 +8,7 @@ case "$profile" in
   pilot) data="$PWD/.dev/suite-pilot/data"; control=http://127.0.0.1:18084 ;;
   *) echo 'Use dev or pilot' >&2; exit 2 ;;
 esac
-unit="jetbridge-live-speech-$profile"
+unit="flock-live-speech-$profile"
 case "${1:-status}" in
   provision)
     [[ -d "$data" ]]
@@ -22,8 +22,8 @@ case "${1:-status}" in
     : "${STT_URL:?Set the caption server origin}" "${STT_API_KEY_FILE:?Set the caption key file path}"
     systemd-run --user --quiet --collect --unit="$unit" --working-directory="$PWD" \
       --property=Restart=on-failure --property=RestartSec=1s --property=KillMode=control-group \
-      env "PATH=$PATH" "JETBRIDGE_PROCESSING_POOL=$profile" "CONTROL_URL=$control" \
-      "JETBRIDGE_PROCESSING_KEY_FILE=$data/processing-workers/$profile" "STT_URL=$STT_URL" \
+      env "PATH=$PATH" "FLOCK_PROCESSING_POOL=$profile" "CONTROL_URL=$control" \
+      "FLOCK_PROCESSING_KEY_FILE=$data/processing-workers/$profile" "STT_URL=$STT_URL" \
       "STT_API_KEY_FILE=$STT_API_KEY_FILE" "FFMPEG_PATH=${FFMPEG_PATH:-$PWD/.dev/captions/bin/ffmpeg}" \
       "$(command -v node)" "$PWD/packages/live-speech/dist/index.js"
     ;;

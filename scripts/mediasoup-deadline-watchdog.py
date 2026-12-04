@@ -79,10 +79,10 @@ def accept(message):
             deadline = message['deadline']
             if deadline is not None and (deadline <= sent or heartbeat is None
                                          or heartbeat + heartbeat_ms <= sent):
-                raise ValueError('jetbridge_deadline_expired')
+                raise ValueError('flock_deadline_expired')
             workers[pid] = (fd, deadline)
     except (KeyError, FileNotFoundError, ProcessLookupError, ValueError):
-        reply({'id': message['id'], 'error': 'jetbridge_deadline_expired'})
+        reply({'id': message['id'], 'error': 'flock_deadline_expired'})
     else:
         reply({'id': message['id']})
 

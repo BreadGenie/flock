@@ -12,7 +12,7 @@ test('room precreation is idempotent and lifecycle webhook delivery is signed an
  let releaseReceiver!:()=>void,started!:()=>void;
  const blocked=new Promise<void>(r=>releaseReceiver=r),attempted=new Promise<void>(r=>started=r);
  const secrets=[secret];
- const receiver=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const timestamp=String(req.headers['x-jetbridge-timestamp']);if(!Number.isFinite(Number(timestamp)) || Math.abs(Date.now()/1000-Number(timestamp))>=300 || !secrets.some(key=>{const expected=createHmac('sha256',key).update(timestamp+'.'+body).digest('hex'),actual=String(req.headers['x-jetbridge-signature']);return actual.length===expected.length && timingSafeEqual(Buffer.from(actual),Buffer.from(expected));})){res.writeHead(401);res.end();return;}if(fail){started();await blocked;res.writeHead(503);res.end();return;}keys.push(String(req.headers['x-jetbridge-key-id']));events.push(JSON.parse(body));res.end('ok');});
+ const receiver=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const timestamp=String(req.headers['x-flock-timestamp']);if(!Number.isFinite(Number(timestamp)) || Math.abs(Date.now()/1000-Number(timestamp))>=300 || !secrets.some(key=>{const expected=createHmac('sha256',key).update(timestamp+'.'+body).digest('hex'),actual=String(req.headers['x-flock-signature']);return actual.length===expected.length && timingSafeEqual(Buffer.from(actual),Buffer.from(expected));})){res.writeHead(401);res.end();return;}if(fail){started();await blocked;res.writeHead(503);res.end();return;}keys.push(String(req.headers['x-flock-key-id']));events.push(JSON.parse(body));res.end('ok');});
  await new Promise<void>(r=>receiver.listen(0,'127.0.0.1',r));
  const post=async(path:string,b:any)=>{const r=await fetch(base+path,{method:'POST',headers:{authorization:`Bearer ${fixture.alpha.secret}`},body:JSON.stringify(b)});return {...await r.json(),httpStatus:r.status};};
  const sockets:WebSocket[]=[];
@@ -41,7 +41,7 @@ test('room precreation is idempotent and lifecycle webhook delivery is signed an
   const rotated=randomUUID()+randomUUID();secrets.push(rotated);
   const configured=await post('/v1/webhooks',{url:`http://127.0.0.1:${(receiver.address() as any).port}`,secret:rotated});assert.equal(configured.httpStatus,200);
   const stale=String(Math.floor(Date.now()/1000)-600),body='{}';
-  assert.equal((await fetch(`http://127.0.0.1:${(receiver.address() as any).port}`,{method:'POST',body,headers:{'x-jetbridge-timestamp':stale,'x-jetbridge-signature':createHmac('sha256',rotated).update(stale+'.'+body).digest('hex')}})).status,401);
+  assert.equal((await fetch(`http://127.0.0.1:${(receiver.address() as any).port}`,{method:'POST',body,headers:{'x-flock-timestamp':stale,'x-flock-signature':createHmac('sha256',rotated).update(stale+'.'+body).digest('hex')}})).status,401);
   fail=false;
   for(let i=0;i<40 && !events.length;i++)await new Promise(r=>setTimeout(r,250));
   for(let i=0;i<80 && !events.some(e=>e.type==='room_ended');i++)await new Promise(r=>setTimeout(r,250));

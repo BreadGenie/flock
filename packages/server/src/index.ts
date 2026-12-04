@@ -66,29 +66,29 @@ export async function start(
   options: { port?: number; rtcPort?: number; testFaults?: boolean; testParticipantLimit?: number; testRtcTcp?:boolean; workerCount?:number; roomWorkerParticipantLimit?:number; testNativeLeaseMs?:number; maxVisibleCameras?:number; testAdmissionConcurrency?:number; sharedStageThreshold?:number; rosterCoalesceMs?:number } = {},
 ) {
   const productionParticipantLimit = 1000;
-  const participantLimit = options.testParticipantLimit ?? Number(process.env.JETBRIDGE_ROOM_PARTICIPANT_LIMIT ?? productionParticipantLimit);
+  const participantLimit = options.testParticipantLimit ?? Number(process.env.FLOCK_ROOM_PARTICIPANT_LIMIT ?? productionParticipantLimit);
   const maximumParticipantLimit = options.testParticipantLimit === undefined ? productionParticipantLimit : 1004;
   if (!Number.isSafeInteger(participantLimit) || participantLimit < 2 || participantLimit > maximumParticipantLimit)
     throw new Error(`participantLimit must be an integer from 2 to ${maximumParticipantLimit}`);
   // Bounded per-room admission concurrency (test override or deployment env).
   // 1 reproduces the legacy serialized lane; the default overlaps independent
   // joins while the reservation cap still bounds the backlog.
-  const admissionConcurrency = options.testAdmissionConcurrency ?? Number(process.env.JETBRIDGE_ADMISSION_CONCURRENCY ?? 8);
+  const admissionConcurrency = options.testAdmissionConcurrency ?? Number(process.env.FLOCK_ADMISSION_CONCURRENCY ?? 8);
   if (!Number.isSafeInteger(admissionConcurrency) || admissionConcurrency < 1 || admissionConcurrency > 32)
     throw new Error("admissionConcurrency must be an integer from 1 to 32");
   // Visible-camera budget per receiver; pins and recorder scoped demand sit on top.
-  const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.JETBRIDGE_MAX_VISIBLE_CAMERAS ?? 16);
+  const maxVisibleCameras = options.maxVisibleCameras ?? Number(process.env.FLOCK_MAX_VISIBLE_CAMERAS ?? 16);
   if (!Number.isSafeInteger(maxVisibleCameras) || maxVisibleCameras < 1 || maxVisibleCameras > 49)
     throw new Error("maxVisibleCameras must be an integer from 1 to 49");
   // Only rooms above this participant count use the shared stage; smaller
   // rooms keep independent per-receiver selection.
-  const sharedStageThreshold = options.sharedStageThreshold ?? Number(process.env.JETBRIDGE_SHARED_STAGE_THRESHOLD ?? 25);
+  const sharedStageThreshold = options.sharedStageThreshold ?? Number(process.env.FLOCK_SHARED_STAGE_THRESHOLD ?? 25);
   if (!Number.isSafeInteger(sharedStageThreshold) || sharedStageThreshold < 2 || sharedStageThreshold > 1004)
     throw new Error("sharedStageThreshold must be an integer from 2 to 1004");
   // Large-room roster fan-out coalesces per-member deltas into one periodic
   // count summary per window instead of one message per change per member.
   // Small rooms keep immediate per-member deltas; 0 restores legacy fan-out.
-  const rosterCoalesceMs = options.rosterCoalesceMs ?? Number(process.env.JETBRIDGE_ROSTER_COALESCE_MS ?? 200);
+  const rosterCoalesceMs = options.rosterCoalesceMs ?? Number(process.env.FLOCK_ROSTER_COALESCE_MS ?? 200);
   if (!Number.isSafeInteger(rosterCoalesceMs) || rosterCoalesceMs < 0 || rosterCoalesceMs > 1000)
     throw new Error("rosterCoalesceMs must be an integer from 0 to 1000");
   if(options.testNativeLeaseMs!==undefined&&(!options.testFaults||!Number.isSafeInteger(options.testNativeLeaseMs)||options.testNativeLeaseMs<1000||options.testNativeLeaseMs>60000))throw Error('Native lease test horizon requires testFaults and 1000–60000 ms');
@@ -100,10 +100,10 @@ export async function start(
 
   const turn = turnAuthority();
   const store = openStore();
-  const processing=process.env.JETBRIDGE_PROCESSING_POOL?await ProcessingGateway.start(store,{
-    pool:process.env.JETBRIDGE_PROCESSING_POOL,
-    port:process.env.JETBRIDGE_PROCESSING_PORT?Number(process.env.JETBRIDGE_PROCESSING_PORT):undefined,
-    publicUrl:process.env.JETBRIDGE_PROCESSING_URL,
+  const processing=process.env.FLOCK_PROCESSING_POOL?await ProcessingGateway.start(store,{
+    pool:process.env.FLOCK_PROCESSING_POOL,
+    port:process.env.FLOCK_PROCESSING_PORT?Number(process.env.FLOCK_PROCESSING_PORT):undefined,
+    publicUrl:process.env.FLOCK_PROCESSING_URL,
   }):undefined;
   const stopWebhooks=deliverWebhooks(store);
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
@@ -130,7 +130,7 @@ export async function start(
     ownCleanup(connectionReleases);
   };
   let pool:ExecutionPool;
-  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT===undefined?undefined:Number(process.env.JETBRIDGE_ROOM_WORKER_PARTICIPANT_LIMIT)),count:options.workerCount??Number(process.env.JETBRIDGE_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
+  try{pool=await ExecutionPool.create(store,{base:rtcPort,roomWorkerParticipantLimit:options.roomWorkerParticipantLimit??(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT===undefined?undefined:Number(process.env.FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT)),count:options.workerCount??Number(process.env.FLOCK_WORKERS??(options.rtcPort!==undefined?1:Math.max(1,(await import('node:os')).availableParallelism()-1))),fixture:options.rtcPort!==undefined,tcp:options.testRtcTcp,receive:recvBufferSize,send:sendBufferSize,nativeLeaseMs:options.testNativeLeaseMs,onAuthorityFailure:()=>{
     console.error('Media authority supervisor unavailable');
     for(const room of [...rooms.values()])for(const peer of [...room.peers])expire(peer,room,'replacement_unavailable');
   },onFailure:async shards=>{
@@ -343,7 +343,7 @@ export async function start(
       if(transport.closed||!room.peers.has(p))return;
       try{await deadlines(transport,p.authority,shard.lease);}catch(error){
         if(transport.closed||!room.peers.has(p))return;
-        if(String(error).includes('jetbridge_deadline_expired')){expire(p,room,'lease_expired');return;}
+        if(String(error).includes('flock_deadline_expired')){expire(p,room,'lease_expired');return;}
         throw error;
       }
     });
@@ -360,7 +360,7 @@ export async function start(
         if(c.closed||t.transport.closed||!room.peers.has(origin)||!room.peers.has(receiver))return;
         try{await streamDeadlines(t.transport,c.id,origin.authority,origin.shard.lease,receiver.shard.lease);}catch(error){
           if(c.closed||t.transport.closed||!room.peers.has(origin)||!room.peers.has(receiver))return;
-          if(String(error).includes('jetbridge_deadline_expired')){
+          if(String(error).includes('flock_deadline_expired')){
             c.close();send(receiver.ws,{event:'receiverEvicted',data:{producerId:c.producerId}});
             if(selected(room,receiver,c.producerId,c.kind))send(receiver.ws,{event:'receiverPolicy',data:{producerId:c.producerId,connection:origin.grant.connection,selected:true}});
             return;
@@ -498,14 +498,14 @@ export async function start(
           {backend_authorization:req.headers.authorization,request});
         res.setHeader('Cache-Control','no-store');
         if(action==='artifact'){
-          const path=resolve(process.env.JETBRIDGE_DATA_DIR??resolve(repoRoot,'.dev/data'),'recordings',request.capture,result.attempt+'.mp4');
+          const path=resolve(process.env.FLOCK_DATA_DIR??resolve(repoRoot,'.dev/data'),'recordings',request.capture,result.attempt+'.mp4');
           const stream=createReadStream(path);
           await new Promise<void>((resolve,reject)=>{stream.once('open',()=>resolve());stream.once('error',reject);});
           res.setHeader('Content-Type','video/mp4');
           res.setHeader('Content-Disposition','attachment; filename="Recording.mp4"');
           res.setHeader('Content-Length',result.bytes);
-          res.setHeader('X-Jetbridge-Recording-State',result.state);
-          res.setHeader('X-Jetbridge-Recording-Duration-Ms',result.duration_ms);
+          res.setHeader('X-Flock-Recording-State',result.state);
+          res.setHeader('X-Flock-Recording-Duration-Ms',result.duration_ms);
           await pipeline(stream,res).catch(()=>{});
         }else res.end(JSON.stringify(result));
         return;
@@ -726,10 +726,10 @@ export async function start(
   };
   const reservations = new Map<string,number>();
   wss.on("connection", (ws,req) => {
-    const recorder=req.headers['x-jetbridge-recorder-run'];
+    const recorder=req.headers['x-flock-recorder-run'];
     if(recorder!==undefined){
-      const fields={run:recorder,attempt:req.headers['x-jetbridge-recorder-attempt'],
-        credential:req.headers['x-jetbridge-recorder-credential'],gateway:captureGateway};
+      const fields={run:recorder,attempt:req.headers['x-flock-recorder-attempt'],
+        credential:req.headers['x-flock-recorder-credential'],gateway:captureGateway};
       acceptRecorder(ws,action=>store.call('recording-'+action,fields),grant=>{
         const room=rooms.get(roomKey(grant.project,grant.room));
         if(!room||room.session!==grant.session||!room.transcription.acceptsRecorder(grant.capture))return;
@@ -1463,7 +1463,7 @@ export async function start(
     throw error;
   }
   console.log(
-    `Jetbridge signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
+    `Flock signaling ready on ${JSON.stringify(server.address())}; UDP ${options.rtcPort ?? process.env.RTC_PORT ?? 50000}`,
   );
   return {
     server,
@@ -1496,7 +1496,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
 ) {
-  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.JETBRIDGE_WORKERS??1)}:{});
+  const app = await start(process.argv.includes('--fixture-ports')?{rtcPort:Number(process.env.RTC_PORT),workerCount:Number(process.env.FLOCK_WORKERS??1)}:{});
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => void app.close().then(() => process.exit(0)));
 }

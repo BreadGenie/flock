@@ -4,12 +4,12 @@ import os
 from pathlib import Path
 from uuid import uuid4
 import frappe
-from jetbridge_control.metering.central import Central, PREFIX
+from flock_control.metering.central import Central, PREFIX
 
 ROOT=Path(__file__).resolve().parents[1]
 os.chdir(ROOT/'.dev/control-bench/sites')
 config=json.loads((ROOT/'.dev/data/central-local.json').read_text())
-assert config['url']=='http://central.jetbridge.localhost:8021'
+assert config['url']=='http://central.flock.localhost:8021'
 adapter=Central.http(config['url'],config['token'])
 results={}
 for unit in ('GB','Minutes'):
@@ -23,10 +23,10 @@ for unit in ('GB','Minutes'):
         ('sequence_limit',['1','1'],[2147483647,2147483648]),
     ]:
         cluster='numeric-'+uuid4().hex
-        enrolled=adapter.enroll('jetbridge-incremental-'+unit.lower(),cluster)
+        enrolled=adapter.enroll('flock-incremental-'+unit.lower(),cluster)
         outcomes=[]
         for quantity,sequence in zip(quantities,sequences):
-            payload=dict(service='Jetbridge Incremental '+unit,quantity=quantity,sequence=sequence,period='2026-10',cluster=cluster)
+            payload=dict(service='Flock Incremental '+unit,quantity=quantity,sequence=sequence,period='2026-10',cluster=cluster)
             # Raw HTTP deliberately bypasses our validation to inspect pinned Central.
             try:
                 receipt=adapter.request('POST',PREFIX+'report_usage',adapter.headers,payload)
@@ -34,7 +34,7 @@ for unit in ('GB','Minutes'):
                 status=200
             except Exception as e:
                 http=type(e).__name__;status=getattr(e,'code',None)
-            frappe.init(site='central.jetbridge.localhost');frappe.connect()
+            frappe.init(site='central.flock.localhost');frappe.connect()
             try:
                 rows=frappe.db.sql('select cast(quantity as char) as quantity, sequence from `tabUsage Rollup` where resource_id=%s and period_start=%s',(enrolled['service_subject'],'2026-10-01'),as_dict=True)
                 outcomes.append(dict(quantity=quantity,sequence=sequence,http=http,http_status=status,sql=[dict(r) for r in rows]))

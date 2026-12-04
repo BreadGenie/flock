@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 const relayPorts = relayPortRange();
-const data = resolve(process.env.JETBRIDGE_DATA_DIR ?? '.dev/data');
+const data = resolve(process.env.FLOCK_DATA_DIR ?? '.dev/data');
 mkdirSync(data, {recursive:true});
 const secret = resolve(data, 'turn-secret');
 if (!existsSync(secret)) writeFileSync(secret, randomBytes(32).toString('hex'), {mode:0o600});
@@ -12,7 +12,7 @@ chmodSync(secret, 0o600);
 const cert = resolve(data,'turn-cert.pem'), key=resolve(data,'turn-key.pem');
 if (!existsSync(cert) || !existsSync(key)) execFileSync(resolve(process.env.TURN_INSTALL_PREFIX ?? '.dev/turn','bin/openssl'), ['req','-config','/dev/null','-x509','-newkey','rsa:2048','-nodes','-days','30','-subj',`/CN=${process.env.PUBLIC_IP ?? '103.48.90.246'}`,'-keyout',key,'-out',cert], {stdio:'ignore'});
 chmodSync(key,0o600);
-const publicProfile = process.env.JETBRIDGE_PROFILE === 'public';
+const publicProfile = process.env.FLOCK_PROFILE === 'public';
 const local = process.env.TURN_LISTEN_IP ?? (publicProfile ? '172.16.0.2' : '127.0.0.1');
 const external = process.env.PUBLIC_IP ?? '103.48.90.246';
 // Three PeerConnections and one overlapping send ICE restart can each
@@ -24,7 +24,7 @@ const lines = [
  `listening-port=${process.env.TURN_PORT ?? 3478}`,`tls-listening-port=${process.env.TURN_TLS_PORT ?? 5349}`,
  `min-port=${relayPorts.min}`,`max-port=${relayPorts.max}`,
  ...(publicProfile ? [`external-ip=${external}/${local}`] : []),
- 'realm=jetbridge.local','fingerprint','use-auth-secret',`static-auth-secret=${readFileSync(secret,'utf8').trim()}`,
+ 'realm=flock.local','fingerprint','use-auth-secret',`static-auth-secret=${readFileSync(secret,'utf8').trim()}`,
  `cert=${cert}`,`pkey=${key}`,'no-multicast-peers','no-tcp-relay', 
  `user-quota=${userQuota}`,`total-quota=${totalQuota}`,'relay-threads=2','no-software-attribute',
  'log-file=stdout','simple-log',`pidfile=${resolve('.dev/turnserver.internal.pid')}`,

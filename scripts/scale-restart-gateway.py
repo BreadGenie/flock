@@ -24,4 +24,4 @@ for _ in range(100):
     except (OSError, ValueError): pass
     time.sleep(.1)
 else: raise RuntimeError('Owned gateway did not become ready')
-print(f'Owned Jetbridge gateway restarted and ready: old={pid} new={child.pid}')
+print(f'Owned Flock gateway restarted and ready: old={pid} new={child.pid}')

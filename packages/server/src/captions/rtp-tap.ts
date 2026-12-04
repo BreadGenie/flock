@@ -1,5 +1,5 @@
 import type {types} from 'mediasoup';
-import {MAX_PACKET_BYTES,MAX_TRACKS} from '@jetbridge/processing-protocol';
+import {MAX_PACKET_BYTES,MAX_TRACKS} from '@flock/processing-protocol';
 
 export class RtpTap {
  private static active={live:0,capture:0};

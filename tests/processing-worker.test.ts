@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {createWorker,type types} from 'mediasoup';
 import {WebSocket} from 'ws';
-import type {CaptionStatus,CaptionText,Claim,TrackMessage} from '@jetbridge/processing-protocol';
+import type {CaptionStatus,CaptionText,Claim,TrackMessage} from '@flock/processing-protocol';
 import {ProcessingGateway} from '../packages/server/src/captions/processing.js';
 import {RtpTap} from '../packages/server/src/captions/rtp-tap.js';
 import {openStore} from '../packages/server/src/store.js';
@@ -36,7 +36,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
  const control=process.env.CONTROL_URL??'http://127.0.0.1:'+(process.env.CONTROL_PORT??8020);
  const call=async(method:string,body:object,credential=key)=>{
   const response=await fetch(control+'/internal/v1/processing-'+method,{
-   method:'POST',headers:{authorization:'Bearer '+credential,'x-jetbridge-protocol':'1'},
+   method:'POST',headers:{authorization:'Bearer '+credential,'x-flock-protocol':'1'},
    body:JSON.stringify({pool,...body}),signal:AbortSignal.timeout(3000),
   });
   return {ok:response.ok,value:await response.json()};
@@ -51,7 +51,7 @@ test('attempt credentials scope audio and observations across rooms, expiry and 
  function attach(value:Claim,options:{run?:string;path?:string;allowed?:boolean}={}){
   const {run=value.run,path='/processing',allowed=true}=options;
   const ws=new WebSocket(new URL(path,value.url),{
-   headers:{authorization:'Bearer '+value.credential,'x-jetbridge-run':run,'x-jetbridge-attempt':value.attempt},
+   headers:{authorization:'Bearer '+value.credential,'x-flock-run':run,'x-flock-attempt':value.attempt},
    handshakeTimeout:3000,
   });
   sockets.add(ws);
@@ -182,7 +182,7 @@ test('killing the live speech process mid-utterance preserves the media path and
  const keys=resolve('.dev/data/processing-workers'),keyPath=resolve(keys,pool);
  mkdirSync(keys,{recursive:true,mode:0o700});
  writeFileSync(keyPath,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600});
- const directory=mkdtempSync(resolve(tmpdir(),'jetbridge-worker-kill-'));
+ const directory=mkdtempSync(resolve(tmpdir(),'flock-worker-kill-'));
  const captionKey=resolve(directory,'caption-key');
  writeFileSync(captionKey,'local-caption-fixture',{mode:0o600});
  const standIn=await captionStandIn(),native=await createWorker(),gateway=await ProcessingGateway.start(store,{pool});
@@ -199,7 +199,7 @@ test('killing the live speech process mid-utterance preserves the media path and
  }
  function worker(){
   child=spawn(process.execPath,['packages/live-speech/dist/index.js'],{stdio:'ignore',env:{
-   ...process.env,JETBRIDGE_PROCESSING_POOL:pool,JETBRIDGE_PROCESSING_KEY_FILE:keyPath,
+   ...process.env,FLOCK_PROCESSING_POOL:pool,FLOCK_PROCESSING_KEY_FILE:keyPath,
    STT_URL:standIn.url,STT_API_KEY_FILE:captionKey,FFMPEG_PATH:ffmpeg,
   }});
  }
@@ -267,7 +267,7 @@ test('gateway process does not load decode, VAD or caption server modules',()=>{
   const {start}=await import('./packages/server/dist/index.js');
   const gateway=await start({port:0,rtcPort:50918});
   await gateway.close();
- `],{stdio:'pipe',encoding:'utf8',timeout:10000,env:{...process.env,JETBRIDGE_PROCESSING_POOL:'load-probe'}});
+ `],{stdio:'pipe',encoding:'utf8',timeout:10000,env:{...process.env,FLOCK_PROCESSING_POOL:'load-probe'}});
  assert.ifError(probe.error);
  assert.equal(probe.status,0,probe.stderr);
 });

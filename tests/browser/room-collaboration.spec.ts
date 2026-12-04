@@ -4,11 +4,11 @@ test('three participants: room data chat, pin, restriction, reaction, hand, poll
  const {secret}=JSON.parse(readFileSync('.dev/data/backend-alpha.json','utf8')),room='collab-'+crypto.randomUUID(),contexts=[] as any[],pages=[] as any[];
  async function join(subject:string,role:string){
   const response=await fetch('http://127.0.0.1:7880/v1/grants',{method:'POST',headers:{authorization:'Bearer '+secret},body:JSON.stringify({room,subject,role,actions:['read_data','send_data',...role==='host'?['manage_data']:[]],...role==='host'?{meeting_type:'open'}:{}})});expect(response.ok).toBe(true);const grant=await response.json();
-  const context=await browser.newContext();contexts.push(context);const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7881');await page.evaluate(async(g:any)=>{const c=(window as any).jetbridge;await c.connect('ws://127.0.0.1:7880/signal');await c.join(g);},grant);return page;
+  const context=await browser.newContext();contexts.push(context);const page=await context.newPage();pages.push(page);await page.goto('http://127.0.0.1:7881');await page.evaluate(async(g:any)=>{const c=(window as any).finch;await c.connect('ws://127.0.0.1:7880/signal');await c.join(g);},grant);return page;
  }
- const configure=(p:any,channel:string,policy:any)=>p.evaluate(({channel,policy}:any)=>(window as any).jetbridge.roomData.configure(channel,policy),{channel,policy});
- const write=(p:any,b:any)=>p.evaluate((b:any)=>(window as any).jetbridge.roomData.write(b),b);
- const state=(p:any)=>p.evaluate(()=>(window as any).jetbridge.roomData.state);
+ const configure=(p:any,channel:string,policy:any)=>p.evaluate(({channel,policy}:any)=>(window as any).finch.roomData.configure(channel,policy),{channel,policy});
+ const write=(p:any,b:any)=>p.evaluate((b:any)=>(window as any).finch.roomData.write(b),b);
+ const state=(p:any)=>p.evaluate(()=>(window as any).finch.roomData.state);
  try{
   const host=await join('host','host'),member=await join('member','member');
   for(const [channel,policy]of Object.entries({chat:{mode:'append',write:'all'},pin:{mode:'state',write:'host',history:1},hands:{mode:'state',write:'self'},reactions:{mode:'append',write:'all'},poll:{mode:'state',write:'host'},votes:{mode:'state',write:'self',once:true,values:[0,1]}}))await configure(host,channel,policy);
@@ -18,10 +18,10 @@ test('three participants: room data chat, pin, restriction, reaction, hand, poll
   for(const page of pages)await expect.poll(async()=>{const s=await state(page);return s.channels.find((c:any)=>c.channel==='chat')?.entries[0]?.value}).toBe('Hello room');
   const snapshot=await state(late);for(const channel of ['pin','hands','reactions','poll','votes'])expect(snapshot.channels.find((c:any)=>c.channel===channel).entries).toHaveLength(1);
   await configure(host,'chat',{mode:'append',write:'host'});
-  expect(await member.evaluate(async()=>{try{await (window as any).jetbridge.roomData.write({channel:'chat',value:'denied'});return 'accepted'}catch(e:any){return e.code}})).toBe('action_denied');
+  expect(await member.evaluate(async()=>{try{await (window as any).finch.roomData.write({channel:'chat',value:'denied'});return 'accepted'}catch(e:any){return e.code}})).toBe('action_denied');
   await write(host,{channel:'hands',key:'member',value:null,remove:true});
   await configure(host,'votes',{mode:'state',write:'self',closed:true});
-  expect(await late.evaluate(async()=>{try{await (window as any).jetbridge.roomData.write({channel:'votes',value:1});return 'accepted'}catch(e:any){return e.code}})).toBe('action_denied');
+  expect(await late.evaluate(async()=>{try{await (window as any).finch.roomData.write({channel:'votes',value:1});return 'accepted'}catch(e:any){return e.code}})).toBe('action_denied');
   for(const page of pages)await expect.poll(async()=>{const s=await state(page);return s.channels.find((c:any)=>c.channel==='hands').entries.length}).toBe(0);
- }finally{for(const p of pages)await p.evaluate(()=>(window as any).jetbridge.leave()).catch(()=>{});for(const c of contexts)await c.close();}
+ }finally{for(const p of pages)await p.evaluate(()=>(window as any).finch.leave()).catch(()=>{});for(const c of contexts)await c.close();}
 });

@@ -17,7 +17,7 @@ test('lost inventory events reconcile exact publications; reset/missing stats an
   });
   const room='inventory-fault-'+Date.now();
   for(const [p,subject] of [[a,'a'],[b,'b']] as const){await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill(subject);await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined');await p.locator('#mic').click();await p.locator('#camera').click();}
-  const sample=(p:typeof a)=>p.evaluate(async()=>{const w=window as any;w.nativeReads=2;return w.jetbridge.inboundStats();});
+  const sample=(p:typeof a)=>p.evaluate(async()=>{const w=window as any;w.nativeReads=2;return w.finch.inboundStats();});
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length,{timeout:12000}).toBe(2);
   await expect.poll(async()=> (await sample(a)).filter((s:any)=>s.bytesReceived>0&&(s.kind!=='video'||s.framesDecoded>0)).length).toBe(2);
   const windowProgress=async()=>{const x=await sample(a),y=await sample(b);await b.waitForTimeout(1000);for(const [p,old] of [[a,x],[b,y]] as const){const next=await sample(p);expect(old).toHaveLength(2);for(const r of old){const s=next.find((s:any)=>s.producerId===r.producerId);expect(s.consumerId).toBe(r.consumerId);expect(s.bytesReceived).toBeGreaterThan(r.bytesReceived);if(r.kind==='video')expect(s.framesDecoded).toBeGreaterThan(r.framesDecoded);}}};
@@ -26,20 +26,20 @@ test('lost inventory events reconcile exact publications; reset/missing stats an
   const videoId=(await sample(b)).find((s:any)=>s.kind==='video').producerId;
   expect(await b.evaluate(async id=>{(window as any).rejectPlay=true;const el=document.getElementById(id) as HTMLVideoElement;el.pause();try{await el.play();return false;}catch{return el.paused;}},videoId)).toBe(true);
   for(let i=0;i<3;i++)await windowProgress();
-  const report=JSON.parse(await b.evaluate(async id=> (window as any).jetbridge.exportDiagnostics([{producerId:id,playRejected:true,paused:true}]),videoId));
+  const report=JSON.parse(await b.evaluate(async id=> (window as any).finch.exportDiagnostics([{producerId:id,playRejected:true,paused:true}]),videoId));
   expect(report.playback).toEqual([{producerId:videoId,playRejected:true,paused:true}]);expect(report.recovery).toEqual([]);
   await b.evaluate(async id=>{(window as any).rejectPlay=false;await (document.getElementById(id) as HTMLVideoElement).play();},videoId);
   // Reset and unavailable stats are unknown, never eligibility for repair.
   for(const mode of ['reset','missing']){
    await b.evaluate(mode=>{(window as any).statsMode=mode;},mode);
    for(let i=0;i<5;i++)await windowProgress();
-   const evidence=JSON.parse(await b.evaluate(async()=> (window as any).jetbridge.exportDiagnostics()));
+   const evidence=JSON.parse(await b.evaluate(async()=> (window as any).finch.exportDiagnostics()));
    expect(evidence.media.filter((s:any)=>s.direction==='recv').every((s:any)=>s.counters.bytesReceived===(mode==='reset'?0:null))).toBe(true);
-   expect(await b.evaluate(()=>(window as any).jetbridge.mediaHealth().every((s:any)=>s.attempts===0))).toBe(true);
+   expect(await b.evaluate(()=>(window as any).finch.mediaHealth().every((s:any)=>s.attempts===0))).toBe(true);
    await b.evaluate(()=>{(window as any).statsMode='normal';});await windowProgress();
   }
-  await a.evaluate(async()=>{await (window as any).jetbridge.unpublish('camera');});
-  await expect.poll(async()=> (await b.evaluate(async()=> (window as any).jetbridge.mediaInventory())).consumers.length,{timeout:12000}).toBe(1);
+  await a.evaluate(async()=>{await (window as any).finch.unpublish('camera');});
+  await expect.poll(async()=> (await b.evaluate(async()=> (window as any).finch.mediaInventory())).consumers.length,{timeout:12000}).toBe(1);
   await a.locator('#camera').click();
   await expect.poll(async()=> (await sample(b)).filter((s:any)=>s.kind==='video'&&s.producerId!==videoId&&s.framesDecoded>0).length,{timeout:12000}).toBe(1);
   for(let i=0;i<3;i++)await windowProgress();

@@ -18,6 +18,8 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE_MODULES = ROOT / "node_modules"
+# Workspace package scopes, current and historical (renewal A/B checks out older revisions).
+WORKSPACE_SCOPES = {"@flock", "@finch", "@jetbridge"}
 DATA = ROOT / ".dev/data"
 ARTIFACTS = ROOT / ".dev/evidence/renewal-gap-artifacts"
 KNOWN_INTERMITTENT = ROOT / "tests/known-intermittent.json"
@@ -72,15 +74,16 @@ def prepare(path, sha, logdir, stack, *, observe_turn_log, revision_tests, worke
             modules = path / "node_modules"
             modules.mkdir()
             for entry in NODE_MODULES.iterdir():
-                if entry.name == "@jetbridge":
+                if entry.name in WORKSPACE_SCOPES:
                     continue
                 if entry.name == "mediasoup" and (worker or mediasoup):
                     install_worker(mediasoup or entry, modules / entry.name, worker)
                 else:
                     (modules / entry.name).symlink_to(entry)
-            (modules / "@jetbridge").mkdir()
             for package in (path / "packages").iterdir():
-                (modules / "@jetbridge" / package.name).symlink_to(package)
+                scope, name = json.loads((package / "package.json").read_text())["name"].split("/")
+                (modules / scope).mkdir(exist_ok=True)
+                (modules / scope / name).symlink_to(package)
             dev = path / ".dev"
             dev.mkdir()
             (dev / "data").mkdir()
@@ -188,21 +191,21 @@ def scratch_gateway(tree, env, label, *, packet_file=None, gateway_cpu=None, spe
             sockets.enter_context(socket.socket(type=socket.SOCK_DGRAM)).bind(("127.0.0.1", port))
     fixture_env = dict(
         env, SERVER_PORT=str(GATEWAY_PORT), DEMO_PORT=str(DEMO_PORT),
-        RTC_PORT=str(RTC_PORT), JETBRIDGE_WORKERS=str(WORKERS),
+        RTC_PORT=str(RTC_PORT), FLOCK_WORKERS=str(WORKERS),
         RTC_LISTEN_IP="127.0.0.1", RTC_ANNOUNCED_IP="127.0.0.1",
-        CONTROL_URL="http://127.0.0.1:8020", JETBRIDGE_DATA_DIR=str(tree / ".dev/data"),
-        JETBRIDGE_CREDENTIALS=str(DATA / "backend-alpha.json"),
+        CONTROL_URL="http://127.0.0.1:8020", FLOCK_DATA_DIR=str(tree / ".dev/data"),
+        FLOCK_CREDENTIALS=str(DATA / "backend-alpha.json"),
         TURN_SECRET_FILE=str(DATA / "turn-secret"),
         TURN_URLS="turn:127.0.0.1:3478?transport=udp,turn:127.0.0.1:3478?transport=tcp,"
                   "turns:127.0.0.1:5349?transport=tcp",
     )
-    fixture_env.pop("JETBRIDGE_STALL_TRACE", None)
+    fixture_env.pop("FLOCK_STALL_TRACE", None)
     gateway_args = ["node", "packages/server/dist/index.js"]
     if packet_file:
-        fixture_env.update(NODE_ENV="development", JETBRIDGE_STALL_TRACE=str(packet_file))
+        fixture_env.update(NODE_ENV="development", FLOCK_STALL_TRACE=str(packet_file))
     if gateway_cpu is not None:
         gateway_args = ["taskset", "-c", str(gateway_cpu), *gateway_args]
-    fixture_env.pop("JETBRIDGE_PROCESSING_POOL", None)
+    fixture_env.pop("FLOCK_PROCESSING_POOL", None)
     fixture_env.pop("MEDIASOUP_WORKER_BIN", None)
     gateway = f"http://127.0.0.1:{GATEWAY_PORT}"
     demo = f"http://127.0.0.1:{DEMO_PORT}"
@@ -213,7 +216,7 @@ def scratch_gateway(tree, env, label, *, packet_file=None, gateway_cpu=None, spe
             # the completed native trace before its Playwright result returns.
             spec_env = dict(fixture_env, SEAMLESS_DEMO=demo, SEAMLESS_TEST_RTC_PORT=str(RTC_PORT))
             spec_env.pop("SEAMLESS_GATEWAY", None)
-            spec_env.pop("JETBRIDGE_STALL_TRACE", None)
+            spec_env.pop("FLOCK_STALL_TRACE", None)
             if packet_file:
                 spec_env["SEAMLESS_PACKET_OUTPUT"] = str(packet_file)
             with service(["node", "backend.mjs"], tree / "examples/two-person", fixture_env, log, demo+"/config"):
@@ -417,7 +420,7 @@ def main():
                        and entry["file"] in {"seamless-renewal.spec.ts", "simulcast-fallback.spec.ts"}]
     (logdir / "known-intermittent.json").write_text(json.dumps(relevant_flakes, indent=2) + "\n")
     with ExitStack() as stack:
-        tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="jetbridge-renewal-", dir="/dev/shm"))
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="flock-renewal-", dir="/dev/shm"))
         env = dict(os.environ, TMPDIR=tmp, FAULT_BROWSER=args.browser,
                    PLAYWRIGHT_HOST_PLATFORM_OVERRIDE="ubuntu24.04-x64")
         for name in ("SEAMLESS_GATEWAY", "SEAMLESS_DEMO", "SEAMLESS_CONSUMER_DIR", "SEAMLESS_CONTROL_MS",
@@ -438,7 +441,7 @@ def main():
                 [str(lib / "../bin/pulseaudio"), "--daemonize=no", "--exit-idle-time=-1",
                  "--use-pid-file=no", f"--dl-search-path={pulse_modules}", "-n",
                  f"--load=module-native-protocol-unix socket={sock} auth-anonymous=1",
-                 "--load=module-null-sink sink_name=jetbridge_renewal"], ROOT, env, pulse_log,
+                 "--load=module-null-sink sink_name=flock_renewal"], ROOT, env, pulse_log,
             ))
             for _ in range(100):
                 if sock.is_socket():

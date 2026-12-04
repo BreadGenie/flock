@@ -87,7 +87,7 @@ test('signaling flood closes the connection with the defined slow-consumer polic
    res.writeHead(403,{'content-type':'application/json'});
    res.end(JSON.stringify({code:'invalid_grant'}));return;
   }
-  const result=await fetch(control+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-jetbridge-protocol':'1'},body});
+  const result=await fetch(control+req.url,{method:'POST',headers:{authorization:String(req.headers.authorization),'x-flock-protocol':'1'},body});
   res.statusCode=result.status;res.end(await result.text());
  });
  let app:Awaited<ReturnType<typeof start>>|undefined,ws:WebSocket|undefined;

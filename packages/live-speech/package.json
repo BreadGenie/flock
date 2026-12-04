@@ -1,5 +1,5 @@
 {
-  "name": "@jetbridge/live-speech",
+  "name": "@flock/live-speech",
   "version": "0.1.0",
   "license": "AGPL-3.0-or-later",
   "private": true,
@@ -7,7 +7,7 @@
   "exports": {".": "./dist/index.js", "./audio-tap": "./dist/audio-tap.js"},
   "scripts": {"start": "node dist/index.js"},
   "dependencies": {
-    "@jetbridge/processing-protocol": "0.1.0",
+    "@flock/processing-protocol": "0.1.0",
     "onnxruntime-node": "1.30.0",
     "ws": "8.18.3"
   }

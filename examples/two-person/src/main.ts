@@ -1,4 +1,4 @@
-import { Call } from "@jetbridge/sdk-core";
+import { Call } from "@finch/core";
 const params = new URLSearchParams(location.search);
 const call = new Call({
   recovery: params.has("recovery") ? {
@@ -82,4 +82,4 @@ action("leave", async () => {
 });
 window.addEventListener("pagehide", () => void call.leave());
 // Expose the same SDK instance for the local synthetic-media acceptance test.
-Object.assign(window, { jetbridge: call });
+Object.assign(window, { finch: call });

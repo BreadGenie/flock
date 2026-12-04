@@ -9,8 +9,8 @@ import {openStore} from '../packages/server/src/store.ts';
 // Run with: node_modules/.bin/tsx scripts/metering-throughput-bench.mjs [rooms] [participantsPerRoom]
 // Creates isolated authority fixtures and drains its own durable spool normally.
 // Serialize fixture creation, delivery and deletion with operator cleanup.
-if(process.env.JETBRIDGE_BENCH_LOCKED!=='1'){
- const child=spawnSync('flock',[resolve('.dev/throughput-bench.lock'),process.execPath,...process.execArgv,...process.argv.slice(1)],{stdio:'inherit',env:{...process.env,JETBRIDGE_BENCH_LOCKED:'1'}});
+if(process.env.FLOCK_BENCH_LOCKED!=='1'){
+ const child=spawnSync('flock',[resolve('.dev/throughput-bench.lock'),process.execPath,...process.execArgv,...process.argv.slice(1)],{stdio:'inherit',env:{...process.env,FLOCK_BENCH_LOCKED:'1'}});
  process.exit(child.status??1);
 }
 const rooms=Number(process.argv[2]??1),perRoom=Number(process.argv[3]??25),ticks=Number(process.env.METER_BENCH_TICKS??5);
@@ -19,9 +19,9 @@ assert.ok(Number.isInteger(perRoom)&&perRoom>0&&perRoom<=25);
 assert.ok(Number.isInteger(ticks)&&ticks>=5&&ticks<=120);
 const fixture=JSON.parse(execFileSync(resolve('.dev/control-bench/env/bin/python'),['-c',`
 import frappe,json,uuid
-from jetbridge_control.authority.operations import insert
-from jetbridge_control.authority.grants import issue,consume
-from jetbridge_control.authority.enforcement import lease,activate
+from flock_control.authority.operations import insert
+from flock_control.authority.grants import issue,consume
+from flock_control.authority.enforcement import lease,activate
 frappe.init(site='control.localhost',sites_path=${JSON.stringify(resolve('.dev/control-bench/sites'))});frappe.connect()
 p='throughput-'+uuid.uuid4().hex;insert('Project',p,status='active',resource_version=0)
 connections=[];sessions=[]
@@ -67,5 +67,5 @@ try{
 }finally{
  spool.close();
  // Pending or active evidence retains its fixture, including failed runs.
- execFileSync(resolve('.dev/control-bench/env/bin/python'),['-m','jetbridge_control.benchmark_cleanup','--project',fixture.project],{stdio:'inherit'});
+ execFileSync(resolve('.dev/control-bench/env/bin/python'),['-m','flock_control.benchmark_cleanup','--project',fixture.project],{stdio:'inherit'});
 }

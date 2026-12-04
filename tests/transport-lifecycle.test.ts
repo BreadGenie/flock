@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {test} from 'node:test';
 import type {Device} from 'mediasoup-client';
-import {TransportLifecycle} from '../packages/sdk-core/src/transport-lifecycle.js';
+import {TransportLifecycle} from '../packages/core/src/transport-lifecycle.js';
 
 const profile = {rtpCapabilities: {codecs: []}, separateReceiveKinds: true};
 const ice = {iceServers: [{urls: 'turn:localhost'}]};

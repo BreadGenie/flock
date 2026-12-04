@@ -23,7 +23,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
   c.stdout!.on('data',s=>outputs.set(c,outputs.get(c)+s));c.stderr!.on('data',s=>outputs.set(c,outputs.get(c)+s));
   exits.set(c,once(c,'close'));return c;
  }
- const host=child('node_modules/.bin/tsx',['tests/load/group-host.ts'],{...process.env,JETBRIDGE_DATA_DIR:data,TURN_SECRET_FILE:resolve('.dev/data/turn-secret'),TURN_URLS:'turn:127.0.0.1:3478?transport=udp'});
+ const host=child('node_modules/.bin/tsx',['tests/load/group-host.ts'],{...process.env,FLOCK_DATA_DIR:data,TURN_SECRET_FILE:resolve('.dev/data/turn-secret'),TURN_URLS:'turn:127.0.0.1:3478?transport=udp'});
  const contexts=[];const pages=[];const room='ordinary-'+randomUUID();const joins:number[]=[];
  try{
   await expect.poll(()=>outputs.get(host),{timeout:15000}).toContain('GROUP_HOST_READY');
@@ -45,10 +45,10 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
      navigator.mediaDevices.getDisplayMedia=async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d')!;let frame=0;const timer=setInterval(()=>{x.fillStyle=frame++%2?'#f06':'#06f';x.fillRect(0,0,640,360);x.fillStyle='#fff';x.fillRect(frame%500,100,100,100);},100);const stream=c.captureStream(10);stream.getVideoTracks()[0].addEventListener('ended',()=>clearInterval(timer));return stream;};
     });
     await p.goto('http://127.0.0.1:7881');await p.locator('#room').fill(room);await p.locator('#subject').fill('browser-'+i);
-    await p.evaluate(()=>{const w=window as any,join=w.jetbridge.join.bind(w.jetbridge);w.jetbridge.join=async(...args:any[])=>{w.groupJoinedAt=undefined;await join(...args);w.groupJoinedAt=Date.now();};});
+    await p.evaluate(()=>{const w=window as any,join=w.finch.join.bind(w.finch);w.finch.join=async(...args:any[])=>{w.groupJoinedAt=undefined;await join(...args);w.groupJoinedAt=Date.now();};});
     const at=Date.now();await p.locator('#join').click();await expect(p.locator('#status')).toHaveText('joined',{timeout:3000});await expect.poll(()=>p.evaluate(()=>(window as any).groupJoinedAt),{timeout:3000}).toBeTruthy();joins.push((await p.evaluate(()=>(window as any).groupJoinedAt))-at);expect(joins.at(-1)).toBeLessThan(3000);
     if(!nativePublisherCount)await p.locator('#mic').click();if(i<3)await p.locator('#camera').click();
-    if(i<3)await expect.poll(()=>p.evaluate(()=>{const t=(window as any).jetbridge.localTracks();return !!t.camera;}),{timeout:5000}).toBe(true);
+    if(i<3)await expect.poll(()=>p.evaluate(()=>{const t=(window as any).finch.localTracks();return !!t.camera;}),{timeout:5000}).toBe(true);
    }
    let publishers:ChildProcess|undefined;
    if(nativePublisherCount){
@@ -57,10 +57,10 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
     await expect.poll(()=>outputs.get(publishers!),{timeout:30000}).toContain('"publishersReady":'+nativePublisherCount);
    }else{
     await pages[0].locator('#screen').click();
-    await expect.poll(()=>pages[0].evaluate(()=>!!(window as any).jetbridge.localTracks().screen)).toBe(true);
+    await expect.poll(()=>pages[0].evaluate(()=>!!(window as any).finch.localTracks().screen)).toBe(true);
    }
-   for(const [i,p] of pages.entries())await expect.poll(()=>p.evaluate(()=>(window as any).jetbridge.getPublications().filter((p:any)=>p.source==='camera').length),{timeout:10000}).toBe((i<3?2:3)+nativePublisherCount);
-   for(const p of pages)await p.evaluate(async()=>{const c=(window as any).jetbridge;const camera=c.getPublications().filter((p:any)=>p.source==='camera').slice(0,16);await c.setReceiverDemand(2,{visible:camera.map((p:any)=>({producerId:p.id,spatialLayer:0,temporalLayer:0}))});});
+   for(const [i,p] of pages.entries())await expect.poll(()=>p.evaluate(()=>(window as any).finch.getPublications().filter((p:any)=>p.source==='camera').length),{timeout:10000}).toBe((i<3?2:3)+nativePublisherCount);
+   for(const p of pages)await p.evaluate(async()=>{const c=(window as any).finch;const camera=c.getPublications().filter((p:any)=>p.source==='camera').slice(0,16);await c.setReceiverDemand(2,{visible:camera.map((p:any)=>({producerId:p.id,spatialLayer:0,temporalLayer:0}))});});
    const receivers=[];
    for(let i=0;i<receiverCount;i++){
     const directory=captures+'/'+i;mkdirSync(directory);
@@ -84,7 +84,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
    if(nativePublisherCount){
     const target=pages[3],observer=pages[0],unaffectedBefore=await sampleInbound(observer),rejoinAt=Date.now();
     await target.locator('#leave').click();await target.locator('#join').click();await expect(target.locator('#status')).toHaveText('joined',{timeout:3000});
-    await target.evaluate(async()=>{const c=(window as any).jetbridge;await c.setReceiverDemand(2,{visible:c.getPublications().filter((p:any)=>p.source==='camera').slice(0,16).map((p:any)=>({producerId:p.id,spatialLayer:0,temporalLayer:0}))});});
+    await target.evaluate(async()=>{const c=(window as any).finch;await c.setReceiverDemand(2,{visible:c.getPublications().filter((p:any)=>p.source==='camera').slice(0,16).map((p:any)=>({producerId:p.id,spatialLayer:0,temporalLayer:0}))});});
     await expect.poll(async()=>(await sampleInbound(target)).filter((s:any)=>s.kind==='video'&&s.framesDecoded>0).length,{timeout:Math.max(1,10000-(Date.now()-rejoinAt))}).toBe(17);
     const rejoinMs=Date.now()-rejoinAt,dropAt=Date.now();network!.state.drop=true;await target.waitForTimeout(3000);network!.state.drop=false;
     expect(network!.state.droppedUp).toBeGreaterThan(0);expect(network!.state.droppedDown).toBeGreaterThan(0);
@@ -98,7 +98,7 @@ for(const nativePublisherCount of [0,14])test(`25 participants decode media with
    }
    const publisherEvents=publishers?outputs.get(publishers)!.split('\n').flatMap(line=>{try{return [JSON.parse(line)]}catch{return []}}):[];
    const nativeSources=publisherEvents.findLast(e=>e.nativePublisherStats)?.nativePublisherStats??[];
-   const expectedAudio=nativePublisherCount?nativeSources.filter((p:any)=>p.source==='mic'&&(faults?[1,2,3]:[0,1,2]).includes(p.publisher)).map((p:any)=>p.id):[...new Set((await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).jetbridge.getPublications().filter((p:any)=>p.source==='mic').map((p:any)=>p.id))))).flat())];
+   const expectedAudio=nativePublisherCount?nativeSources.filter((p:any)=>p.source==='mic'&&(faults?[1,2,3]:[0,1,2]).includes(p.publisher)).map((p:any)=>p.id):[...new Set((await Promise.all(pages.map(p=>p.evaluate(()=>(window as any).finch.getPublications().filter((p:any)=>p.source==='mic').map((p:any)=>p.id))))).flat())];
    expect(expectedAudio).toHaveLength(3);
    const publisherAdmissions:number[]=[];let publisherAt=publishers?childStarted.get(publishers)!:0;
    for(const event of publisherEvents.filter(e=>e.publisherAdmitted!==undefined)){publisherAdmissions.push(event.at-publisherAt);publisherAt=event.at;}

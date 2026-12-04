@@ -3,7 +3,7 @@
 set -euxo pipefail
 hostname
 printf 'SOURCE_SHA=%s\n' "$SOURCE_SHA"
-work=$(mktemp -d /tmp/jetbridge-batch1.XXXXXX)
+work=$(mktemp -d /tmp/flock-batch1.XXXXXX)
 image=mcr.microsoft.com/playwright:v1.58.2-noble
 owned_image=0
 container=$(basename "$work")

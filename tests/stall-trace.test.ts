@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {openStallTrace} from '../packages/server/src/stall-trace.js';
 
 test('stall tracing adds no trace listeners or native requests when disabled', async () => {
-  for (const env of [{NODE_ENV: 'development'}, {NODE_ENV: 'production', JETBRIDGE_STALL_TRACE: '/unused'}]) {
+  for (const env of [{NODE_ENV: 'development'}, {NODE_ENV: 'production', FLOCK_STALL_TRACE: '/unused'}]) {
     let nativeRequests = 0;
     const target = Object.assign(new EventEmitter(), {
       id: 'fixture',

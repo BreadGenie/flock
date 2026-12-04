@@ -2,12 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { h } from "vue";
-import { MeetingProvider, useMeeting } from "@jetbridge/react";
+import { MeetingProvider, useMeeting } from "@finch/react";
 import {
   createMeetingPlugin,
   useMeeting as useVueMeeting,
-} from "@jetbridge/vue";
-import { MeetingSession } from "@jetbridge/sdk-core";
+} from "@finch/vue";
+import { MeetingSession } from "@finch/core";
 test("React hook receives fake call state and provider unmount leaves its session", async () => {
   const { act, create } = await import("react-test-renderer");
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,7 +39,7 @@ test("React hook receives fake call state and provider unmount leaves its sessio
     call.onStateChange("joined");
     call.onParticipants([{ connection: "c", subject: "alice" }]);
     call.onError(
-      new (await import("@jetbridge/sdk-core")).AuthorizationError(
+      new (await import("@finch/core")).AuthorizationError(
         "banned",
         "Banned",
       ),

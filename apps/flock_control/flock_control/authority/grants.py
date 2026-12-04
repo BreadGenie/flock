@@ -1,0 +1,227 @@
+from datetime import datetime, timezone
+import hashlib
+import json
+import re
+import secrets
+import time
+import uuid
+import frappe
+from frappe.utils import now_datetime, get_datetime
+from flock_control.authority import sessions, endpoints
+from flock_control.authority.operations import ControlError, digest, insert, execute, execute_fast, lock_room, lock_session
+
+
+def name(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,80}', value):
+        raise ControlError('invalid_request')
+    return value
+
+def backend(header):
+    secret = (header or '').removeprefix('Bearer ')
+    row = frappe.db.get_value('Backend Credential', hashlib.sha256(secret.encode()).hexdigest(), ['project','status'], as_dict=True)
+    if not row or row.status not in ('active', 'rotating'):
+        raise ControlError('invalid_credentials')
+    if frappe.db.get_value('Project', row.project, 'status') != 'active':
+        raise ControlError('invalid_credentials')
+    return row.project
+
+def allowed(project, room, subject):
+    row = frappe.db.get_value('Room', digest([project, room]), ['status', 'banned_subjects'], as_dict=True)
+    if row:
+        if row.status != 'open': raise ControlError('room_ended')
+        if subject in json.loads(row.banned_subjects or '[]'): raise ControlError('subject_banned')
+
+def issue(project, b):
+    encrypted = b.get('e2ee_required', False)
+    if type(encrypted) is not bool:
+        raise ControlError('invalid_request')
+    if encrypted:
+        raise ControlError('e2ee_unsupported')
+    room, subject = name(b.get('room')), name(b.get('subject'))
+    endpoint = name(b.get('endpoint', subject))
+    if b.get('project', project) != project:
+        raise ControlError('scope_mismatch')
+    if 'incarnation' in b and (type(b['incarnation']) is not int or not 1 <= b['incarnation'] <= sessions.MAX_INCARNATION):
+        raise ControlError('invalid_request')
+    ttl = b.get('ttl', 300)
+    if type(ttl) is not int or not 1 <= ttl <= 300:
+        raise ControlError('invalid_request')
+    actions = b.get('actions', ['publish_audio','publish_video','publish_screen','subscribe'])
+    if not isinstance(actions, list) or not all(a in ['publish_audio','publish_video','publish_screen','subscribe','moderate_hands','read_data','send_data','manage_data','use_captions'] for a in actions):
+        raise ControlError('invalid_actions')
+    def apply():
+        allowed(project, room, subject)
+        sessions.room_lock(project, room, create=True)
+        selected = sessions.current(project, room)
+        if selected is None:
+            # Versioned legacy compatibility: unbound issuance may create only
+            # the original incarnation. Later calls require explicit selection.
+            selected = sessions.create(project, room)
+        if 'incarnation' in b and b['incarnation'] != selected['incarnation']: raise ControlError('scope_mismatch')
+        if b.get('session') is None:
+            if selected['incarnation'] != 1: raise ControlError('session_required')
+        elif b['session'] != selected['session'] or b.get('incarnation', selected['incarnation']) != selected['incarnation']:
+            raise ControlError('scope_mismatch')
+        if selected['status'] != 'active': raise ControlError('session_ended')
+        from . import lobby
+        role = lobby.bind(project, room, subject, b)
+        display_name = b.get('display_name', subject)
+        if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 120: raise ControlError('invalid_request')
+        if ('manage_data' in actions and role not in ('host', 'cohost')) or (role == 'guest' and 'moderate_hands' in actions): raise ControlError('action_denied')
+        sid = selected['session']
+        endpoints.require_open(project, sid, subject, endpoint)
+        token = secrets.token_urlsafe(48)
+        jti, connection = str(uuid.uuid4()), str(uuid.uuid4())
+        claims = dict(v=1, iss='flock-local', aud='flock-participant', project=project, room=room,
+                      subject=subject, endpoint=endpoint, actions=actions, role=role, role_policy='role' in b, display_name=display_name.strip(), session=sid,
+                      incarnation=selected['incarnation'], connection=connection, jti=jti, exp=int(time.time())+ttl)
+        claims.update(sessions.caption_policy(sid))
+        if 'caption_title' in b:
+            claims['caption_title'] = sessions.caption_title(b['caption_title'])
+        insert('Grant', jti, project=project, subject=subject, endpoint=endpoint, actions=json.dumps(claims['actions']),
+               session=sid, connection=connection, expires_at=datetime.fromtimestamp(claims['exp'], timezone.utc).replace(tzinfo=None),
+               token_hash=hashlib.sha256(token.encode()).hexdigest(), claims=json.dumps(claims))
+        allowed(project, room, subject)
+        return dict(token=token, project=project, room=room, session=sid, incarnation=selected['incarnation'], protocol=1, lobbyProtocol=1)
+    operation_id = b.get('operation_id', str(uuid.uuid4()))
+    expected = b.get('expected_resource_version')
+    if expected is None:
+        return execute_fast(project, operation_id, dict(kind='issue_grant', payload=b), apply)
+    return execute(project, operation_id, dict(kind='issue_grant', payload=b), expected, apply)
+
+def consume(b):
+    token = b.get('token')
+    if not isinstance(token, str) or len(token)>4096:
+        raise ControlError('invalid_grant')
+    gid = frappe.db.get_value('Grant', {'token_hash':hashlib.sha256(token.encode()).hexdigest()}, 'name')
+    if not gid:
+        raise ControlError('invalid_grant')
+    sessions.room_lock(b.get('project'), b.get('room'))
+    encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
+    # The Grant row lock — not the project row — serializes same-grant
+    # consumption. Different rooms proceed concurrently.
+    rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
+    grant = frappe._dict(rows[0])
+    claims = json.loads(grant.claims)
+    if claims['project'] != b.get('project') or claims['room'] != b.get('room'):
+        raise ControlError('scope_mismatch')
+    if b.get('protocol') != 1:
+        raise ControlError('unsupported_protocol')
+    # Check persisted policy before execute_fast can replay a receipt.
+    if encrypted:
+        raise ControlError('e2ee_unsupported')
+    def apply():
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
+        allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
+        from .lobby import require_admitted
+        require_admitted(claims)
+        if claims['exp'] <= time.time():
+            raise ControlError('grant_expired')
+        if grant.consumed_at:
+            raise ControlError('grant_replayed')
+        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
+        previous = b.get('renew_connection')
+        if previous:
+            old = frappe.get_doc('Connection Intent', previous, for_update=True)
+            if (old.project, old.session, old.subject, old.endpoint) != (grant.project, grant.session, grant.subject, grant.endpoint):
+                raise ControlError('scope_mismatch')
+            if old.status != 'active' or get_datetime(old.expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None):
+                raise ControlError('authority_expired')
+            frappe.db.set_value('Connection Intent', previous, dict(expires_at=grant.expires_at, grant=gid))
+            claims['connection'] = previous
+            return claims
+        insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
+               subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
+               grant=gid, status='intended', expires_at=grant.expires_at)
+        # Recheck policy before returning the transaction outcome.
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
+        allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
+        return claims
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='consume_grant', payload=b), apply)
+
+def admit(b):
+    """Single-transaction join admission: consume-grant plus activation.
+
+    The gateway reserves placement first, then admits with that placement's
+    execution generation in one transaction and one HTTP round trip. Grant
+    single-use rides the Grant row lock; lifecycle/ban fencing rides the Room
+    lock shared with ensure/end/moderate; receipt atomicity and idempotency ride
+    execute_fast; metering and quarantine stores are untouched.
+    """
+    token = b.get('token')
+    if not isinstance(token, str) or len(token) > 4096:
+        raise ControlError('invalid_grant')
+    generation = name(b.get('generation'))
+    gid = frappe.db.get_value('Grant', {'token_hash': hashlib.sha256(token.encode()).hexdigest()}, 'name')
+    if not gid:
+        raise ControlError('invalid_grant')
+    sessions.room_lock(b.get('project'), b.get('room'))
+    encrypted = lock_session(frappe.db.get_value('Grant', gid, 'session'))
+    # The Grant row lock — not the project row — serializes same-grant
+    # admission. Different rooms proceed concurrently.
+    rows = frappe.db.sql('select * from `tabGrant` where name=%s for update', gid, as_dict=True)
+    grant = frappe._dict(rows[0])
+    claims = json.loads(grant.claims)
+    if claims['project'] != b.get('project') or claims['room'] != b.get('room'):
+        raise ControlError('scope_mismatch')
+    if b.get('protocol') != 1:
+        raise ControlError('unsupported_protocol')
+    # Check persisted policy before execute_fast can replay a receipt.
+    if encrypted:
+        raise ControlError('e2ee_unsupported')
+    def fence():
+        # The Room lock was acquired before Session/Grant and remains held
+        # through commit. Repeat the policy check at the operation fence.
+        if lock_room(grant.project, claims['room']) is None:
+            raise ControlError('not_found')
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
+        allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
+    def apply():
+        endpoints.require_open(grant.project, grant.session, grant.subject, grant.endpoint)
+        allowed(grant.project, claims['room'], claims['subject'])
+        sessions.require_active(grant.project, claims['room'], grant.session)
+        from .lobby import require_admitted
+        require_admitted(claims)
+        if claims['exp'] <= time.time():
+            raise ControlError('grant_expired')
+        if grant.consumed_at:
+            raise ControlError('grant_replayed')
+        # Placement reserves before admitting, so the execution assignment
+        # must already exist and be live.
+        assignment = frappe.db.get_value('Execution Assignment',
+            digest([grant.project, grant.session, generation]), ['lease_expires_at','status'], as_dict=True)
+        if (not assignment or assignment.status == 'retired' or get_datetime(assignment.lease_expires_at) <= datetime.now(timezone.utc).replace(tzinfo=None)):
+            raise ControlError('authority_expired')
+        frappe.db.set_value('Grant', gid, 'consumed_at', datetime.now(timezone.utc).replace(tzinfo=None))
+        insert('Connection Intent', claims['connection'], project=grant.project, session=grant.session,
+               subject=grant.subject, endpoint=grant.endpoint, connection_id=claims['connection'],
+               grant=gid, status='active', generation=generation,
+               expires_at=grant.expires_at)
+        from .webhooks import participant
+        participant(claims,'participant_joined')
+        return claims
+    return execute_fast(grant.project, b.get('operation_id', str(uuid.uuid4())), dict(kind='admit', payload=b), apply, fence)
+
+def release(b):
+    project = name(b.get('project'))
+    cid = b.get('connection')
+    if not isinstance(cid, str):
+        raise ControlError('scope_mismatch')
+    grant_id=frappe.db.get_value('Connection Intent',cid,'grant')
+    if not grant_id: raise ControlError('scope_mismatch')
+    claims=json.loads(frappe.db.get_value('Grant',grant_id,'claims'))
+    sessions.room_lock(project,claims['room'])
+    rows = frappe.db.sql('select project from `tabConnection Intent` where name=%s for update', cid, as_dict=True)
+    if not rows or rows[0].project != project:
+        raise ControlError('scope_mismatch')
+    def apply():
+        intent=frappe.get_doc('Connection Intent',cid,for_update=True)
+        if intent.status == 'active':
+            from .webhooks import participant
+            participant(json.loads(frappe.db.get_value('Grant',intent.grant,'claims')),'participant_left')
+        frappe.db.set_value('Connection Intent', cid, 'status', 'released')
+        return dict(released=True)
+    return execute_fast(project, b.get('operation_id', str(uuid.uuid4())), dict(kind='release_connection',payload=b), apply)

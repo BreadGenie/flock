@@ -1,9 +1,9 @@
-import { AuthorizationError } from "@jetbridge/sdk-core";
+import { AuthorizationError } from "@finch/core";
 import { createElement as h, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { MeetingProvider, MeetingSession, useMeeting } from "@jetbridge/react";
-import { Meeting } from "@jetbridge/react-ui";
-import "@jetbridge/react-ui/style.css";
+import { MeetingProvider, MeetingSession, useMeeting } from "@finch/react";
+import { Meeting } from "@finch/react-ui";
+import "@finch/react-ui/style.css";
 let activationIdentity: Readonly<{room:string;subject:string}>;
 async function freshGrant() {
   const result = await fetch("/join-token", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(activationIdentity)});
@@ -35,7 +35,7 @@ function App() {
   return h(
     "main",
     null,
-    h("h1", null, "Jetbridge React"),
+    h("h1", null, "Flock React"),
     h(
       "label",
       null,
@@ -75,4 +75,4 @@ window.addEventListener(
   "pagehide",
   () => void session.leave().catch(session.reportError),
 );
-Object.assign(window, { jetbridge: session });
+Object.assign(window, { finch: session });
