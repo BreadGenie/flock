@@ -56,6 +56,13 @@ jobs:
         with:
           enable-cache: false
       - run: corepack enable
+      # The Python ledger suite starts a TypeScript spool fixture through Node.
+      - name: Install workspace dependencies for Python integration fixtures
+        if: matrix.suite == 'Python'
+        env:
+          MEDIASOUP_WORKER_BIN: ${{ github.workspace }}/node_modules/mediasoup/worker/out/Release/mediasoup-worker
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: yarn install --frozen-lockfile --non-interactive
       - run: bash scripts/ci-control-setup.sh
       - name: Test Python control app, transcription worker and TURN supervisor
         if: matrix.suite == 'Python'
