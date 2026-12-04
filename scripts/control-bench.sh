@@ -79,11 +79,19 @@ case "${1:-status}" in
 init)
   umask 077
   mkdir -p "$BENCH/apps" "$BENCH/sites" "$BENCH/logs" "$BENCH/config"
+  frappe_revision=1bb71e74436a8837b861082cd1b0a6e2901b496d
   if [[ ! -d "$BENCH/apps/frappe" ]]; then
-    git clone https://github.com/frappe/frappe.git "$BENCH/apps/frappe"
-    git -C "$BENCH/apps/frappe" checkout 1bb71e74436a8837b861082cd1b0a6e2901b496d
+    (
+      frappe_stage=$(mktemp -d "$BENCH/apps/frappe.XXXXXXXX")
+      trap 'rm -rf -- "$frappe_stage"' EXIT
+      git -C "$frappe_stage" init --quiet
+      git -C "$frappe_stage" remote add origin https://github.com/frappe/frappe.git
+      git -C "$frappe_stage" fetch --depth 1 origin "$frappe_revision"
+      git -C "$frappe_stage" checkout --detach FETCH_HEAD
+      mv -T "$frappe_stage" "$BENCH/apps/frappe"
+    )
   fi
-  [[ "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" == 1bb71e74436a8837b861082cd1b0a6e2901b496d ]]
+  [[ "$(git -C "$BENCH/apps/frappe" rev-parse HEAD)" == "$frappe_revision" ]]
   [[ -x "$BENCH/env/bin/python" ]] || uv venv --python 3.14 "$BENCH/env"
   uv pip install --python "$BENCH/env/bin/python" -e "$BENCH/apps/frappe" -e "$ROOT/apps/flock_control" -r "$ROOT/scripts/control-requirements.lock"
   ln -sfn "$ROOT/apps/flock_control" "$BENCH/apps/flock_control"

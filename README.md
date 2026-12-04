@@ -47,6 +47,18 @@ PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn test:browser
 
 `yarn test` uses HTTP 7888 and UDP 50099 (override `TEST_SERVER_PORT` / `TEST_RTC_PORT`) and checks grant verification/scope, a real worker/gateway's cross-project join/read/signaling and expiry behavior, and **installed packed SDK** SSR inertness. `yarn test:browser` requires the stack running. It uses Chromium fake devices, verifies increasing inbound audio/video RTP bytes on both clients, screen-track delivery/removal, leave/rejoin and typed authorization errors. On this Ubuntu 26.04 host, Playwright 1.58.2 does not recognize the platform. Install its pinned browser with `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn playwright install chromium` and use the same override for the test command above. This exercises the Ubuntu 24.04 browser artifact locally; it is not broad Ubuntu 26.04 qualification. On a natively supported host, omit the override. Report missing OS dependencies instead of using sudo.
 
+Pull requests run five check types on Ubuntu 24.04:
+
+| Job | Coverage |
+| --- | --- |
+| Lint, build and unit tests | `yarn lint` (Oxlint and Ruff 0.14.10), `yarn build`, and `yarn test:unit` |
+| Node integration | All top-level Node tests via `yarn test`, the control readiness test, and TURN wire tests |
+| Python | Control app pytest suite, transcription worker, TURN supervisor and capture decoder tests |
+| Browser | Default `yarn test:browser` Playwright suite split across three isolated Chromium runners, each with its own loopback media stack and packed SDK examples |
+| Go | `go test ./...` in each module under `tools/` |
+
+The service jobs provision a disposable native control bench per runner. External Suite/Central pilots, FC v2 deployment checks and opt-in load profiles require their own environments. Add new stack-independent Node files to `scripts/test-unit.sh` for fast feedback; the full Node job discovers all `tests/*.test.ts` files.
+
 Logs and PIDs are `.dev/{server,demo}.{log,pid}`. Durable state lives in the standalone Frappe/MariaDB control bench under `.dev/control-bench/`; generated local credentials are in `.dev/data/`. Preserve both across restarts. Do not commit or serve credentials. The local demo admission policy grants alpha membership to any local visitor: replace this with application user authentication before using real users.
 
 Configuration is inherited by `scripts/dev.sh`:
