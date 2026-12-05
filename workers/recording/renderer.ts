@@ -34,29 +34,33 @@ let stopping=false;
 let writes=Promise.resolve();
 let pending=0;
 
+// Neutral dark palette: recordings should not compete with the people in them.
+const PAGE='#0f0f10',TILE='#1c1c1e',SPEAKER='#6b6b70',INITIAL='#9a9aa0',LABEL='rgba(0,0,0,0.55)',NAME='#e6e6e8';
+
 function drawTile(member:Member,video:HTMLVideoElement|undefined,x:number,y:number,width:number,height:number,highlight:boolean){
- context.fillStyle=highlight?'#496bfa':'#28364e';
+ context.fillStyle=highlight?SPEAKER:TILE;
  context.fillRect(x,y,width,height);
+ if(highlight){context.fillStyle=TILE;context.fillRect(x+2,y+2,width-4,height-4);}
  if(video?.readyState&&video.videoWidth){
   const scale=Math.min((width-4)/video.videoWidth,(height-4)/video.videoHeight);
   const w=scale*video.videoWidth,h=scale*video.videoHeight;
   context.drawImage(video,x+(width-w)/2,y+(height-h)/2,w,h);
  }else{
-  context.fillStyle='#d5dcf1';
+  context.fillStyle=INITIAL;
   context.font='38px system-ui';
   context.textAlign='center';
   context.fillText(member.name.slice(0,1).toUpperCase(),x+width/2,y+height/2);
  }
- context.fillStyle='#0e1629';
+ context.fillStyle=LABEL;
  context.fillRect(x+2,y+height-30,width-4,28);
  context.textAlign='left';
  context.font='16px system-ui';
- context.fillStyle='#fff';
+ context.fillStyle=NAME;
  context.fillText(member.name,x+10,y+height-10,width-20);
 }
 
 function drawDefault(ctx:CanvasRenderingContext2D,{snapshot:state,videos}:Frame){
- ctx.fillStyle='#111827';
+ ctx.fillStyle=PAGE;
  ctx.fillRect(0,0,1280,720);
  const shares=state.publications.filter(p=>p.source==='screen'&&p.kind==='video');
  const camera=new Map(state.publications.filter(p=>state.stage.includes(p.id)).map(p=>[p.connection,p.id]));
