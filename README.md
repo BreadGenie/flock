@@ -5,7 +5,6 @@
 **Calls That Take Flight**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
-[![Pull request CI](https://github.com/BreadGenie/flock/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/BreadGenie/flock/actions/workflows/unit-tests.yml)
 
 [Developer Guide](docs/developers/README.md) - [Quickstart](docs/developers/quickstart.md) - [SDK Reference](docs/developers/sdk-reference.md)
 
@@ -13,7 +12,7 @@
 
 ## Flock
 
-Flock lets you add audio, video and screen sharing to your app. Your backend decides who can join, and the Finch SDK handles the call in the browser.
+Flock is an open source, self-hosted platform for adding audio and video calls to any app. You run the server, your app decides who gets in, and Finch, our browser SDK, puts the call on the page.
 
 > [!WARNING]
 > Flock is in **alpha** and runs locally only. SDK packages aren't on npm yet, and APIs may change.
