@@ -8,6 +8,7 @@ mkdir -p .dev
 # The full test suite also exercises the running control and media services.
 exec tsx --test --test-reporter=tap \
   tests/auth.test.ts \
+  tests/authority-close-margin.test.ts \
   tests/authority-fencing.test.ts \
   tests/caption-config.test.ts \
   tests/caption-processor.test.ts \
