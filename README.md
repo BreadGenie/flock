@@ -2,7 +2,7 @@
 
 <h1>Flock</h1>
 
-**Open Source Audio and Video Calls For Any App**
+**Calls That Take Flight**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 [![Pull request CI](https://github.com/BreadGenie/flock/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/BreadGenie/flock/actions/workflows/unit-tests.yml)
