@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import shutil
+import subprocess
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ import frappe
 
 from flock_control.authority import sessions, webhooks
 from flock_control.authority.operations import ControlError, digest
+from flock_control.processing import audio
 from flock_control.processing import runs
 
 POOL = 'transcription'
@@ -20,6 +22,12 @@ LEASE_MS = 30_000
 KEEP_MS = 7 * 24 * 60 * 60 * 1000
 SEGMENT_MS = 15_000
 MAX_SEGMENTS = 10_000
+# Opus segments average about 4 kB/s per unmuted participant, speaking or not
+# (audio.py). The default allowance holds a whole Capture with five of them,
+# with a tenth more for bitrate peaks and Ogg framing. A gateway that sends raw
+# audio uses it twelve times faster.
+OPUS_BYTES_PER_SECOND = 4_000
+CAPTURE_BYTES = CAP_MS // 1000 * 5 * OPUS_BYTES_PER_SECOND * 11 // 10
 RATE = 24000
 MODEL = {
     'identifier': 'Trelis/whisper-hinglish-preview',
@@ -175,7 +183,7 @@ def _start(body, now):
         if (run.project, run.session, run.gateway, existing.room, bool(existing.video), bool(existing.transcribe)) != (
                 project, session, gateway, room, video, transcribe):
             raise ControlError('capture_conflict')
-        return _snap(existing)
+        return _started(existing)
     sessions.require_active(project, room, session, e2ee_error='capture_encrypted')
     scope = digest([project, room, 'source_capture'])
     if _row('select id from jb_processing_run where active_scope=%s', scope):
@@ -183,13 +191,13 @@ def _start(body, now):
     totals = frappe.db.sql("""select project,sum(ended is null) active,
         sum(if(ended is null,allowance,bytes)) reserved
         from jb_capture where transcribe=1 and (ended is null or bytes>0) group by project""", as_dict=True)
-    allowance = _limit('CAPTURE_BYTES', 128 * 1024**2)
+    allowance = _limit('CAPTURE_BYTES', CAPTURE_BYTES)
     total = sum(r.reserved for r in totals)
     own = next((r for r in totals if r.project == project), None)
     if transcribe and own and own.active >= _limit('PROJECT_ACTIVE', 2):
         raise ControlError('capture_capacity')
-    if transcribe and ((own and own.reserved + allowance > _limit('PROJECT_BYTES', 512 * 1024**2))
-            or total + allowance > _limit('STORAGE_BYTES', 1024**3)
+    if transcribe and ((own and own.reserved + allowance > _limit('PROJECT_BYTES', 2 * CAPTURE_BYTES))
+            or total + allowance > _limit('STORAGE_BYTES', 6 * CAPTURE_BYTES)
             or shutil.disk_usage(os.environ.get('FLOCK_DATA_DIR', '.')).free - total - allowance
             < _limit('MIN_FREE_BYTES', 9 * 1024**3)):
         raise ControlError('capture_storage_limit')
@@ -211,7 +219,12 @@ def _start(body, now):
         from flock_control.processing import recording
         recording.admit(row, run, body, now)
     runs._audit(run, 'capture_started', now)
-    return _snap(row)
+    return _started(row)
+
+
+def _started(row):
+    """The start reply also tells the gateway it may send Opus segments."""
+    return {**_snap(row), **({'audio': 'opus'} if row.transcribe and audio.available() else {})}
 
 
 def _append(row, body, now):
@@ -220,8 +233,7 @@ def _append(row, body, now):
     if row.audio_interrupted:
         return _snap(row)
     source, start = _key(body, 'source'), _offset(body.get('start_ms'))
-    encoded = runs._value(body, 'pcm', r'[0-9a-f]{4,1440000}')
-    pcm = bytes.fromhex(encoded)
+    pcm, stored, codec = _segment(body)
     if len(pcm) % 48:
         raise ControlError('invalid_capture_timeline')
     end = _offset(start + len(pcm) // 48)
@@ -235,8 +247,8 @@ def _append(row, body, now):
         return _snap(row)
     count = frappe.db.sql('select count(*) from jb_capture_source where capture=%s', row.id)[0][0]
     free = shutil.disk_usage(os.environ.get('FLOCK_DATA_DIR', '.')).free
-    if (row.bytes + len(pcm) > row.allowance or count >= MAX_SEGMENTS
-            or free - len(pcm) < _limit('MIN_FREE_BYTES', 9 * 1024**3)):
+    if (row.bytes + len(stored) > row.allowance or count >= MAX_SEGMENTS
+            or free - len(stored) < _limit('MIN_FREE_BYTES', 9 * 1024**3)):
         if row.video:
             _gap(row, start, max(start, min(now - row.started, CAP_MS)), 'storage_limit')
             row.audio_interrupted = 1
@@ -245,11 +257,13 @@ def _append(row, body, now):
         return _stop(row, now, 'storage_limit')
     speaker = _text(body.get('speaker_id'), 256)
     name = _text(body.get('speaker_name'), 200)
-    # mysqlclient's query logger decodes interpolated SQL as UTF-8. PCM is
+    # mysqlclient's query logger decodes interpolated SQL as UTF-8. Audio is
     # binary, and private payloads do not belong in SQL debug telemetry.
+    # `digest` and `size` describe the decoded PCM the worker verifies.
     frappe.db._cursor.execute("""insert into jb_capture_source
-        (capture,id,speaker_id,speaker_name,start_ms,end_ms,digest,size,pcm)
-        values (%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (row.id, source, speaker, name, start, end, sha, len(pcm), pcm))
+        (capture,id,speaker_id,speaker_name,start_ms,end_ms,digest,size,pcm,codec)
+        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (row.id, source, speaker, name, start, end, sha, len(pcm), stored, codec))
     binding = body.get('binding')
     if binding is not None:
         connection = _text(binding.get('connection'), 140)
@@ -264,8 +278,29 @@ def _append(row, body, now):
             raise ControlError('scope_mismatch')
         frappe.db.sql('insert into jb_capture_source_binding values (%s,%s,%s,%s,%s)',
                       (row.id, source, connection, generation, observed))
-    frappe.db.sql('update jb_capture set bytes=bytes+%s where id=%s', (len(pcm), row.id))
+    frappe.db.sql('update jb_capture set bytes=bytes+%s where id=%s', (len(stored), row.id))
     return _snap(row)
+
+
+def _segment(body):
+    """(decoded PCM, stored bytes, codec) of one appended segment."""
+    if 'opus' not in body:
+        pcm = bytes.fromhex(runs._value(body, 'pcm', r'[0-9a-f]{4,1440000}'))
+        return pcm, pcm, 'pcm'
+    opus = bytes.fromhex(runs._value(body, 'opus', r'[0-9a-f]{4,1440000}'))
+    samples = body.get('samples')
+    if type(samples) is not int or not 0 < samples <= 360_000:
+        raise ControlError('invalid_capture_timeline')
+    return _decode(opus, samples), opus, 'opus'
+
+
+def _decode(opus, samples):
+    try:
+        return audio.decode(opus, samples)
+    except audio.Undecodable:
+        raise ControlError('invalid_capture_request')
+    except (OSError, subprocess.SubprocessError):
+        raise ControlError('control_unavailable')
 
 
 def _gateway(action, body, now):
@@ -412,31 +447,41 @@ def _worker(action, body, now):
         runs._end_attempt(run, 'failed' if discard else 'complete', now)
         return _publish(run, row, now)
     source = _key(body, 'source')
-    entry = _row('select pcm,transcript from jb_capture_source where capture=%s and id=%s', (row.id, source))
+    entry = _row('select pcm,codec,size,digest,transcript from jb_capture_source where capture=%s and id=%s',
+                 (row.id, source))
     if not entry:
         raise ControlError('not_found')
     if action == 'source':
-        return dict(pcm=entry.pcm.hex())
+        if entry.codec != 'opus':
+            return dict(pcm=entry.pcm.hex())
+        pcm = _decode(entry.pcm, entry.size // 2)
+        sha = hashlib.sha256(pcm).hexdigest()
+        if sha != entry.digest:
+            # Another ffmpeg build decodes differently. This attempt fails its
+            # integrity check; the next claim carries the new digest.
+            frappe.db.sql('update jb_capture_source set digest=%s where capture=%s and id=%s', (sha, row.id, source))
+        return dict(pcm=pcm.hex())
     text = _text(body.get('text'), 8000)
     if entry.transcript is not None and entry.transcript != text:
         raise ControlError('checkpoint_conflict')
     if entry.transcript is None and body.get('transcribed') is True:
         frappe.db.sql('insert into jb_transcription_rate values (%s,%s) on duplicate key update samples=samples+values(samples)',
-                      (now // 60_000, len(entry.pcm) // 2))
+                      (now // 60_000, entry.size // 2))
         binding = _row('select * from jb_capture_source_binding where capture=%s and source=%s', (row.id, source))
         if binding:
             observed = datetime.fromtimestamp(binding.observed / 1000, timezone.utc).isoformat(timespec='milliseconds')
             observed = observed.replace('T', ' ').removesuffix('+00:00')
             payload = dict(project=row.project, connection=binding.connection, execution_generation=binding.generation,
                            source_id='transcription-' + source, boot_id=row.id, leg_type='transcription',
-                           cumulative=str(len(entry.pcm) // 2), window_start=observed, window_end=observed)
+                           cumulative=str(entry.size // 2), window_start=observed, window_end=observed)
             frappe.db.sql('insert into jb_transcription_usage values (%s,%s)', (source, json.dumps(payload)))
     frappe.db._cursor.execute('update jb_capture_source set transcript=%s where capture=%s and id=%s', (text, row.id, source))
     return dict(checkpointed=True)
 
 
 def _metrics(now):
-    queued = _row("""select count(*) jobs,coalesce(sum(c.bytes),0) bytes,min(c.ended) oldest
+    queued = _row("""select count(*) jobs,coalesce(sum((select coalesce(sum(s.size),0) from jb_capture_source s
+        where s.capture=c.id)),0) bytes,min(c.ended) oldest
         from jb_processing_run r join jb_capture c on c.job=r.id
         where r.pool=%s and r.kind='batch_transcription' and r.state in ('queued','retry_wait')""", POOL)
     running = frappe.db.sql("select count(*) from jb_processing_run where pool=%s and kind='batch_transcription' and state='running'", POOL)[0][0]

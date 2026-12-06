@@ -1,4 +1,5 @@
 import {openCaptureDecoder} from './transcription/decoder.js';
+import {opusEncoder} from './transcription/opus.js';
 import {RtpTap} from './captions/rtp-tap.js';
 import {acceptRecorder} from './recording/receiver.js';
 import {TranscriptionCapture} from './transcription/capture.js';
@@ -109,6 +110,7 @@ export async function start(
   const meter = metering(store, String(options.port ?? process.env.SERVER_PORT ?? 7880));
   const localDecoder=resolve(repoRoot,'.dev/captions/bin/ffmpeg');
   const captureDecoder=process.env.FFMPEG_PATH??(existsSync(localDecoder)?localDecoder:'ffmpeg');
+  const captureEncoder=opusEncoder(captureDecoder);
   const captureGateway=generation.replaceAll('-','');
   const rooms = new Map<string, Room>();
   const cameraIngress = new WeakMap<mediasoup.types.Producer, NonNullable<ReturnType<typeof VideoAllocation.watchFirefoxCamera>>>();
@@ -639,6 +641,7 @@ export async function start(
         }
       },
       changed:state=>{for(const p of peers)if(dailyEligible(p))send(p.ws,{event:'transcription',data:state});},
+      encode:captureEncoder,
       names:()=>[...new Set([...peers].filter(dailyEligible).map(p=>p.grant.display_name??p.grant.subject))].slice(0,100),
       sources:function*(){
         for(const source of sources())yield {id:source.id,speaker:()=>{

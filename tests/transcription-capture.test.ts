@@ -48,3 +48,47 @@ test('last leave closes the run and a new host start creates a different capture
  await capture.stop('session_ended');
  assert.deepEqual(states,['capturing','stopped','capturing','stopped']);
 });
+
+test('segments go as Opus only where control decodes it, and as raw PCM when encoding fails',async()=>{
+ for(const [advertised,encodes,expected] of [[true,true,'opus'],[false,true,'pcm'],[true,false,'pcm']] as const){
+  const appends:Record<string,unknown>[]=[];
+  const published:Record<string,unknown>[]=[];
+  let write:((pcm:Buffer)=>void)|undefined;
+  const capture=new TranscriptionCapture({
+   call:async (action,body)=>{
+    if(action==='append')appends.push(body);
+    return {capture:String(body.run),state:action==='stop'?'stopped':'capturing',started_ms:Date.now(),max_ms:14_400_000,
+     ...(action==='start'&&advertised&&{audio:'opus'})};
+   },
+   changed:state=>published.push(state),
+   names:()=>['Ada'],
+   sources:()=>[{id:'track',speaker:()=>({subject:'subject',displayName:'Ada'}),tap:async frame=>{write=frame;return ()=>{};}}],
+   encode:async pcm=>{if(!encodes)throw Error('no encoder');return Buffer.from([pcm.length%256,1,2,3]);},
+  });
+  await capture.toggle(true,{role:'host',encrypted:false,title:'Meeting'});
+  write!(Buffer.alloc(4800,1));
+  await capture.toggle(false,{role:'host',encrypted:false,title:''});
+  const [segment]=appends;
+  if(expected==='opus'){
+   assert.equal(segment.opus,Buffer.from([4800%256,1,2,3]).toString('hex'));
+   assert.equal(segment.samples,2400);
+   assert.equal(segment.pcm,undefined);
+  }else{
+   assert.equal(segment.pcm,Buffer.alloc(4800,1).toString('hex'));
+   assert.equal(segment.opus,undefined);
+  }
+  assert.ok(published.every(state=>!('audio' in state)),'the codec offer stays between gateway and control');
+ }
+});
+
+test('the Opus encoder compresses a segment with the local ffmpeg',async t=>{
+ const {existsSync}=await import('node:fs');
+ const ffmpeg=new URL('../.dev/captions/bin/ffmpeg',import.meta.url).pathname;
+ if(!existsSync(ffmpeg)){t.skip('no local ffmpeg');return;}
+ const {opusEncoder}=await import('../packages/server/src/transcription/opus.js');
+ const pcm=Buffer.alloc(480_000);
+ for(let i=0;i<pcm.length/2;i++)pcm.writeInt16LE(Math.round(8000*Math.sin(i/10)),2*i);
+ const opus=await opusEncoder(ffmpeg)(pcm);
+ assert.equal(opus.subarray(0,4).toString(),'OggS');
+ assert.ok(opus.length<pcm.length/8,`${opus.length} bytes is not compressed`);
+});

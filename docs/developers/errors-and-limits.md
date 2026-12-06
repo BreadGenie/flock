@@ -140,8 +140,14 @@ A full 1,000-person room needs at least five Workers at the default per-Worker l
 | Recording size | about 1.3 GiB, a full Capture at the encoder's peak rate | `FLOCK_RECORDING_CAPTURE_BYTES` |
 | Recording storage | 4 GiB; each active recording reserves twice its size | `FLOCK_RECORDING_STORAGE_BYTES` |
 | Recording video | 1280×720 at 30 fps, H.264 at 550 kbit/s plus 64 kbit/s AAC | none |
+| Transcription audio per Capture | about 302 MiB: 4 hours with five unmuted participants | `FLOCK_TRANSCRIPTION_CAPTURE_BYTES` |
+| Transcription audio per project | twice the per-Capture limit | `FLOCK_TRANSCRIPTION_PROJECT_BYTES` |
+| Transcription audio stored | six times the per-Capture limit | `FLOCK_TRANSCRIPTION_STORAGE_BYTES` |
+| Transcriptions at once per project | 2 | `FLOCK_TRANSCRIPTION_PROJECT_ACTIVE` |
 
 A recording that reaches its size limit stops and is delivered as partial. With more recordings at once, raise the storage limit to match.
+
+Transcription audio is held per unmuted participant, speaking or not; muted participants add nothing. The gateway sends it as Opus, about 4 kB/s each, when control has ffmpeg (`FFMPEG_PATH`), and as raw 24 kHz audio, 48 kB/s, otherwise. When a Capture reaches its limit, a transcript-only Capture stops; with video, recording continues and the transcript marks the rest as missing.
 
 ### Rate limits
 
