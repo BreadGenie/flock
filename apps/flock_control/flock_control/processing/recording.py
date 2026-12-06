@@ -21,6 +21,16 @@ GATEWAY_ACTIONS = {'attach', 'verify', 'status', 'maintain', 'usage', 'usage-ack
 APPLICATION_ACTIONS = {'artifact', 'ack', 'delete', 'delivery-status'}
 MAX_ATTEMPTS = 4
 WORKER_TTL = 5_000
+# The recording worker encodes both the source and the MP4 at 550 kbit/s video,
+# peaking at 650, plus 64 kbit/s audio (workers/recording). A Capture can run for
+# capture.CAP_MS, so the default allowance holds a whole one at the peak rate,
+# with a tenth more for container overhead: a recording is never cut short while
+# its Capture is still allowed to run.
+PEAK_BITS_PER_SECOND = 650_000 + 64_000
+CAPTURE_BYTES = PEAK_BITS_PER_SECOND // 8 * capture.CAP_MS // 1000 * 11 // 10
+# Each active recording reserves twice its allowance (source and MP4); the default
+# fits the default capacity of one. Deployments size it to their disk.
+STORAGE_BYTES = 4 * 1024**3
 
 
 def _limit(name, default):
@@ -58,9 +68,9 @@ def admit(row, source, body, now):
         coalesce(sum(if(outcome is null,2*allowance,retained+source_bytes)),0) from jb_recording where realm=%s""", _realm())[0]
     if active >= min(workers, _limit('CAPACITY', 1)):
         raise ControlError('recording_capacity')
-    allowance = _limit('CAPTURE_BYTES', 512 * 1024**2)
+    allowance = _limit('CAPTURE_BYTES', CAPTURE_BYTES)
     floor = _limit('MIN_FREE_BYTES', 9 * 1024**3)
-    if (reserved + 2 * allowance > _limit('STORAGE_BYTES', 4 * 1024**3)
+    if (reserved + 2 * allowance > _limit('STORAGE_BYTES', STORAGE_BYTES)
             or shutil.disk_usage(_root().parent).free - reserved - 2 * allowance < floor):
         raise ControlError('recording_storage_limit')
 

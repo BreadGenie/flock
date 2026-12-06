@@ -131,6 +131,18 @@ A full 1,000-person room needs at least five Workers at the default per-Worker l
 | Stored state per Room | about 96 KiB |
 | Rooms with room data per gateway | 64 active sessions |
 
+### Capture
+
+| Item | Limit | Configurable with |
+| --- | --- | --- |
+| Capture length | 4 hours | none |
+| Recordings at once | 1 per worker realm | `FLOCK_RECORDING_CAPACITY` |
+| Recording size | about 1.3 GiB, a full Capture at the encoder's peak rate | `FLOCK_RECORDING_CAPTURE_BYTES` |
+| Recording storage | 4 GiB; each active recording reserves twice its size | `FLOCK_RECORDING_STORAGE_BYTES` |
+| Recording video | 1280×720 at 30 fps, H.264 at 550 kbit/s plus 64 kbit/s AAC | none |
+
+A recording that reaches its size limit stops and is delivered as partial. With more recordings at once, raise the storage limit to match.
+
 ### Rate limits
 
 Per Subject and endpoint (room data: per Subject), in a sliding window. Exceeding a limit returns `rate_limited`.

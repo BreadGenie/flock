@@ -18,6 +18,20 @@ def capture_storage(monkeypatch, tmp_path):
     return tmp_path
 
 
+def test_default_allowance_holds_a_whole_capture_at_the_encoder_peak():
+    from pathlib import Path
+
+    from flock_control.processing import recording
+
+    worker = Path(__file__).resolve().parents[4] / 'workers' / 'recording'
+    media, renderer = ((worker / name).read_text() for name in ('media.ts', 'renderer.ts'))
+    # The allowance is derived from these encoder settings; changing them needs a new one.
+    assert "'-maxrate','650k'" in media and "'-b:a','64k'" in media
+    assert 'videoBitsPerSecond:550_000,audioBitsPerSecond:64_000' in renderer
+    assert recording.CAPTURE_BYTES * 8 >= recording.PEAK_BITS_PER_SECOND * capture.CAP_MS / 1000
+    assert 2 * recording.CAPTURE_BYTES <= recording.STORAGE_BYTES
+
+
 def test_video_admission_and_fixed_outputs(session, monkeypatch, capture_storage):
     from flock_control.processing import recording
 
