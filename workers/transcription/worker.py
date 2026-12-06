@@ -42,6 +42,31 @@ class Control:
             raise WorkError('control_unavailable', transient=True) from None
 
 
+FRAME = 480              # 20 ms at 24 kHz
+LEVEL = 128              # a frame peaking at or below this is room noise
+MIN_SOUNDING_FRAMES = 13  # 260 ms; less is a breath or a click, not a word
+PAD_FRAMES = 25          # keep 500 ms of quiet around the speech
+
+
+def speech(pcm: bytes) -> bytes:
+    """The part of a source worth recognizing, or nothing.
+
+    A turn often begins in the last moment of a 10 s source. Given seconds of
+    room noise ending in a breath, the model detects the wrong language and
+    repeats one token until it runs out, so every attempt fails and the source
+    becomes a gap; given the breath alone, it invents a word. Recognize only
+    the span from the first to the last sounding frame, padded, and treat a
+    source with under a quarter second of sound as silence.
+    """
+    signal = memoryview(pcm).cast('h')
+    sounding = [i for i in range(0, len(signal), FRAME) if max(map(abs, signal[i:i + FRAME])) > LEVEL]
+    if len(sounding) < MIN_SOUNDING_FRAMES:
+        return b''
+    start = max(0, sounding[0] - PAD_FRAMES * FRAME)
+    end = min(len(signal), sounding[-1] + FRAME + PAD_FRAMES * FRAME)
+    return pcm[2 * start:2 * end]
+
+
 def process(control, recognizer, claim):
     fence = {key: claim[key] for key in ('run', 'attempt', 'credential')}
     job = claim['work']
@@ -75,11 +100,11 @@ def process(control, recognizer, claim):
                 response = control.call('source', fence, source=source.source_id)
                 pcm = bytes.fromhex(response['pcm'])
                 source.check_audio(pcm)
-                # Avoid inference for near-digital silence. The capture source
-                # remains intact and is still attributed on the shared timeline.
-                signal = memoryview(pcm).cast('h')
-                transcribed = max(map(abs, signal)) > 128
-                text = recognizer.transcribe(pcm, source.sample_rate, hints=job['hints'],
+                # Skip inference for silence. The capture source remains intact
+                # and is still attributed on the shared timeline.
+                heard = speech(pcm)
+                transcribed = bool(heard)
+                text = recognizer.transcribe(heard, source.sample_rate, hints=job['hints'],
                                              speaker_name=source.speaker_name) if transcribed else ''
                 if lost.is_set():
                     return
