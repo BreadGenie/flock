@@ -31,7 +31,12 @@ def application(environ, start_response):
             fleet = Path(os.environ['FLOCK_DATA_DIR'], 'fleet-secret').read_text().strip()
             if not hmac.compare_digest(environ.get('HTTP_AUTHORIZATION', ''), 'Bearer '+fleet):
                 raise ControlError('invalid_fleet_credentials')
-        if environ.get('HTTP_X_FLOCK_PROTOCOL') != '1':
+        protocol = environ.get('HTTP_X_FLOCK_PROTOCOL')
+        # Processing workers run apart from control, and those deployed before the
+        # Flock rename still send the old header. Everything else uses the new one.
+        if protocol is None and authenticated_worker:
+            protocol = environ.get('HTTP_X_JETBRIDGE_PROTOCOL')
+        if protocol != '1':
             raise ControlError('unsupported_protocol')
         if environ.get('REQUEST_METHOD') != 'POST':
             raise ControlError('invalid_request')
