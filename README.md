@@ -1,121 +1,108 @@
-# Flock
+<div align="center" markdown="1">
 
-Realtime media platform service for FCV2 (Atlas, Central): the Flock SFU plus Tern (TURN) with project-scoped access and the Finch client SDKs. Suite Meet will eventually be built on these primitives.
+<h1>Flock</h1>
 
-**Building an app on Flock?** Start with the [developer guide](docs/developers/README.md): [quickstart](docs/developers/quickstart.md), [grant flow and backend API](docs/developers/grant-flow.md), [SDK reference](docs/developers/sdk-reference.md), and [errors and limits](docs/developers/errors-and-limits.md).
+**Realtime Calls For Frappe Cloud Apps**
 
-## Tern (TURN) and public development call
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
+[![Pull request CI](https://github.com/BreadGenie/flock/actions/workflows/unit-tests.yml/badge.svg)](https://github.com/BreadGenie/flock/actions/workflows/unit-tests.yml)
 
-Build pinned native dependencies without sudo (logs/builds stay in `.dev/`):
+[Developer Guide](docs/developers/README.md) - [Quickstart](docs/developers/quickstart.md) - [SDK Reference](docs/developers/sdk-reference.md) - [Development](docs/development.md)
 
-```bash
-./scripts/build-coturn.sh >.dev/build-coturn.log 2>&1
-./scripts/dev.sh stop
-./scripts/dev.sh start --public
-cat .dev/public-url
-```
+</div>
 
-Open the printed HTTPS URL from two browsers, use the same room and different subjects, Join, Camera and Mic. Direct media targets **103.48.90.246 UDP 50000 + home Worker index** (50000–50002 with the default three Workers on this four-core host). Append `?ice=relay&turn=udp` or `?ice=relay&turn=tcp` to force TURN. TLS uses `turn=tls` but the generated self-signed certificate is not suitable for ordinary browser trust. The tunnel carries demo/signaling only; media still needs reachable inbound ports. This is a public synthetic demo with open alpha admission: anyone knowing its URL can request a demo grant. Use synthetic media and stop it when finished.
+## Flock
 
-`./scripts/dev.sh start` keeps the loopback media profile and starts stock TURN and its expiry supervisor if built. SDK clients can use `new Call({iceTransportPolicy:'relay', turnTransport:'udp'})`; iceServers arrive only in authenticated join responses. Diagnostics: `await window.finch.selectedCandidates()` and `await window.finch.inboundStats()`.
-Media lifecycle, opt-in recovery and renewal: [SDK lifecycle](docs/specs/stability-sdk-lifecycle.md).
+Flock is an open-source realtime media platform for FCV2 (Atlas, Central). It runs a mediasoup SFU, a Frappe control app on MariaDB that owns projects, rooms and admission, and Tern, a stock coturn TURN relay. Apps add audio, video and screen sharing with Finch, the browser SDK for plain TypeScript, React and Vue. Suite Meet will be built on these primitives.
 
+> [!WARNING]
+> Flock is **alpha** and runs on one machine for local development. Finch packages are not on npm yet, and the backend API (protocol 1) has no compatibility promise.
 
-Additional environment configuration: `PUBLIC_IP` (103.48.90.246), `TURN_LISTEN_IP` (172.16.0.2 public / 127.0.0.1 local), `TURN_PORT` (3478 UDP/TCP), `TURN_TLS_PORT` (5349 TLS), `TURN_CLI_PORT` (5766 loopback), `TURN_MIN_PORT`/`TURN_MAX_PORT` (20000/32000 UDP relay), `TURN_URLS` (comma-separated URLs), `CLOUDFLARED_BIN` (installed executable or detected T3 tool), `TUNNEL_METRICS_PORT` (7890 loopback), `BUILD_JOBS` (4). Media bind/announced IP overrides below still apply. The local TURN defaults allow 12 allocations per credential and 12,000 in total across the 12,001 UDP relay ports. A smaller configured relay range reduces the total allocation budget. Update public inbound NAT and firewall rules for the configured listener and relay ports. All secrets, keys and generated configuration remain ignored under `.dev/`; TURN secret/key/config are mode 0600. Logs/PIDs also include `turn` and `tunnel`.
+### Motivation
 
-See [TURN and public development](docs/adr/0002-turn-public.md) for peer restrictions, certificate trust and reachability qualification.
+Suite Meet needs calls, but so do other apps, and they shouldn't have to install Suite to get them. Flock is an independently usable realtime service: any app brings its own identity and policy, gets project-scoped credentials and quotas, and admits users with single-use grants from its own backend. Hosted and self-hosted deployments share the same engine and security rules. Recording and speech processing are optional workers, so core-only users never run them.
 
-## Local direct call
+### Key Features
 
-First slice of Phase A. Independent Node/mediasoup gateway, core browser SDK, and a demo with its own admission backend. No Suite, Central, Atlas, Docker or sudo required. This is a local development call, not the full Phase A release or a production service.
+- **Your Backend Decides Who Joins**: The browser never sees project credentials. Your server authenticates the user and exchanges a Bearer credential for a single-use grant that lasts at most five minutes.
+- **Large Rooms**: Up to 1,000 participants per room, spread across same-host mediasoup Workers with load-aware placement. Large rooms switch to a 16-camera shared stage driven by speakers and moderator spotlight.
+- **Meeting Essentials**: Screen sharing, chat, raised hands, reactions, polls, roles, lobby and guest admission, and session-local room data.
+- **Recording, Transcription and Live Captions**: Durable processing jobs record the shared stage and produce transcripts. Captions stream live to entitled participants.
+- **Resilient Connections**: Signaling resumes on the same connection for 75 seconds after a socket drops, and authority renewal keeps media flowing. TURN relays over UDP, TCP and TLS when direct UDP is blocked.
+- **Framework SDKs and UI Kits**: `@finch/core` plus thin React and Vue bindings, with ready-made meeting components in `@finch/react-ui` and `@finch/vue-ui`.
 
-Initialize the control bench once with `./scripts/control-bench.sh init` (uv, Python 3.14, MariaDB 11.8 and Redis required). `dev.sh start` also initializes it when absent. Run migrations with `./scripts/control-bench.sh migrate` and Python tests with `./scripts/control-bench.sh test`. The independent MariaDB datadir/socket and Frappe site stay in `.dev/control-bench/`. Configuration: `CONTROL_PORT=8020`, `CONTROL_DB_PORT=3320`, `CONTROL_REDIS_PORT=13320`, `CONTROL_MARIADB_HOME` (binary distribution path), `CONTROL_REDIS_LIBS` (optional shared-library path), `CONTROL_URL` (gateway target). Stop before changing ports; rerun init to update Redis config, and update the private site config if changing an existing database port. No other bench state is reused.
+### Under the Hood
 
-From this directory, using Node **24.21.0** and Yarn **1.22.22**:
+- [mediasoup](https://mediasoup.org): The SFU that forwards media between participants.
+- [Frappe Framework](https://github.com/frappe/frappe): The control app for projects, rooms, grants, metering and processing jobs.
+- [coturn](https://github.com/coturn/coturn): The TURN server behind Tern.
+- [mediasoup-client](https://github.com/versatica/mediasoup-client): WebRTC transport in the Finch SDK.
 
-```bash
-./scripts/install.sh
-./scripts/dev.sh start
-./scripts/dev.sh status
-```
+### Repository Layout
 
-Open **http://127.0.0.1:7881** in two browser tabs. Use the same room and different identities, click Join in each, then Camera and Mic. Remote tracks play automatically when browser policy allows; interact with the page to enable audio if necessary. Share screen / Stop sharing and Leave are explicit controls. Rejoin requests a fresh grant. Grants expire after at most five minutes. Raw signaling `renew` consumes a fresh backend-issued grant while old authority is still live; the demo does not automatically renew. The gateway and its independent supervisor enforce sixty-second owner leases. See [Phase B decision](docs/adr/0004-phase-b-authority.md) for qualification limits.
+| Path | Contents |
+| :--- | :------- |
+| `packages/server` | Node gateway: signaling, mediasoup Workers, placement |
+| `apps/flock_control` | Frappe control app |
+| `packages/core`, `react`, `vue`, `react-ui`, `vue-ui` | Finch SDK packages |
+| `workers/` | Recording and transcription workers |
+| `examples/` | Two-person, React and Vue meeting apps |
+| `docs/` | [Specs](docs/specs/), [ADRs](docs/adr/) and the [glossary](GLOSSARY.md) |
 
-```bash
-yarn test
+## Getting Started (Development)
+
+### Prerequisites
+
+Linux x64, Node **24.21.0**, Yarn **1.22.22**, uv with Python 3.14, MariaDB 11.8 and Redis. Flock runs as native processes; it needs no Docker or sudo. All state stays in the gitignored `.dev/` directory.
+
+### Local Setup
+
+1. Install dependencies, the pinned mediasoup Worker, and build the SDK:
+    ```sh
+    ./scripts/install.sh
+    ```
+1. Start the control bench, gateway and demo:
+    ```sh
+    ./scripts/dev.sh start
+    ./scripts/dev.sh status
+    ```
+1. Open [http://127.0.0.1:7881](http://127.0.0.1:7881) in two browser tabs. Use the same room and different identities, click **Join** in each, then **Camera** and **Mic**.
+1. Stop everything when done:
+    ```sh
+    ./scripts/dev.sh stop
+    ```
+
+To build your own app against the local stack, follow the [quickstart](docs/developers/quickstart.md).
+
+### Tests
+
+```sh
+yarn test                                                  # Node integration (stack running)
 PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn test:browser
-./scripts/dev.sh stop
+./scripts/control-bench.sh test                            # control app (Python)
 ```
 
-`yarn test` uses HTTP 7888 and UDP 50099 (override `TEST_SERVER_PORT` / `TEST_RTC_PORT`) and checks grant verification/scope, a real worker/gateway's cross-project join/read/signaling and expiry behavior, and **installed packed SDK** SSR inertness. `yarn test:browser` requires the stack running. It uses Chromium fake devices, verifies increasing inbound audio/video RTP bytes on both clients, screen-track delivery/removal, leave/rejoin and typed authorization errors. On this Ubuntu 26.04 host, Playwright 1.58.2 does not recognize the platform. Install its pinned browser with `PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64 yarn playwright install chromium` and use the same override for the test command above. This exercises the Ubuntu 24.04 browser artifact locally; it is not broad Ubuntu 26.04 qualification. On a natively supported host, omit the override. Report missing OS dependencies instead of using sudo.
+Ports, TURN and public tunnels, configuration variables, CI jobs and the mediasoup pin are in [Development](docs/development.md).
 
-Pull requests run five check types on Ubuntu 24.04:
+## Learn More
 
-| Job | Coverage |
-| --- | --- |
-| Lint, build and unit tests | `yarn lint` (Oxlint and Ruff 0.14.10), `yarn build`, and `yarn test:unit` |
-| Node integration | All top-level Node tests via `yarn test`, the control readiness test, and TURN wire tests |
-| Python | Control app pytest suite, transcription worker, TURN supervisor and capture decoder tests |
-| Browser | Default `yarn test:browser` Playwright suite split across three isolated Chromium runners, each with its own loopback media stack and packed SDK examples |
-| Go | `go test ./...` in each module under `tools/` |
+1. [Developer guide](docs/developers/README.md): grant flow, backend API, SDK reference, errors and limits.
+1. [Service spec](docs/specs/spec.md) and [public contracts](docs/specs/contracts.md).
+1. [Architecture decisions](docs/adr/).
+1. [Glossary](GLOSSARY.md): Project, Room, Media Session, Subject, Grant and Participant Connection.
 
-The service jobs provision a disposable native control bench per runner. External Suite/Central pilots, FC v2 deployment checks and opt-in load profiles require their own environments. Add new stack-independent Node files to `scripts/test-unit.sh` for fast feedback; the full Node job discovers all `tests/*.test.ts` files.
+## License
 
-Logs and PIDs are `.dev/{server,demo}.{log,pid}`. Durable state lives in the standalone Frappe/MariaDB control bench under `.dev/control-bench/`; generated local credentials are in `.dev/data/`. Preserve both across restarts. Do not commit or serve credentials. The local demo admission policy grants alpha membership to any local visitor: replace this with application user authentication before using real users.
+[GNU Affero General Public License v3.0 or later](LICENSE).
 
-Configuration is inherited by `scripts/dev.sh`:
-
-| Variable                        | Default                                       |
-| ------------------------------- | --------------------------------------------- |
-| `SERVER_PORT`                   | 7880 (loopback HTTP/WebSocket)                |
-| `DEMO_PORT`                     | 7881 (loopback demo backend/static page)      |
-| `RTC_PORT`                      | 50000 (Worker 0; other Workers use base + index) |
-| `FLOCK_WORKERS`             | available CPU cores minus one, minimum one |
-| `RTC_MIN_PORT` / `RTC_MAX_PORT` | 51000 / 51999 (internal loopback pipe sockets) |
-| `RTC_LISTEN_IP`                 | 127.0.0.1                                     |
-| `RTC_ANNOUNCED_IP`              | 127.0.0.1                                     |
-| `FLOCK_DATA_DIR`            | repository `.dev/data`                        |
-| `FLOCK_CREDENTIALS`         | data directory `backend-alpha.json`           |
-
-Keep the ports distinct. Each Worker has one UDP WebRtcServer and advertises its assigned base-plus-index port; make every configured endpoint port reachable. Production endpoint ports reserve the default TURN relay range 20000–32000, the previous relay range 50200–50478, and the isolated fixture block 50090–50199. Internal demand-owned pipes bind loopback sockets in the auxiliary range. New rooms choose the eligible Worker with the fewest active video Consumers, including pipe Consumers. Existing rooms keep their Router until its Worker is busy. `FLOCK_WORKER_BUSY_CPU_PERCENT` defaults to 70% of one core. New joins then prefer another eligible non-busy Worker already hosting the room before opening a Router elsewhere. If every eligible Worker is busy, placement falls back to room affinity and participant counts. `FLOCK_ROOM_WORKER_PARTICIPANT_LIMIT` defaults to 200 and caps reservations plus live Participant Connections per Worker. Production rooms default to 1,000 participants. `FLOCK_ROOM_PARTICIPANT_LIMIT` accepts integers from 2 to 1,000, and the next join receives `room_full`. A full room needs at least five Workers at the default per-Worker limit. See [group-call configuration](docs/specs/group-calls-configuration.md) and [same-host execution](docs/adr/0010-same-host-execution-shards.md). Qualify HTTPS/WSS, NAT and firewall settings before relying on a remote call.
-
-The SDK workspace is compiled and **npm packed** to `artifacts/finch-core-0.1.0.tgz`. The demo is deliberately excluded from Yarn workspaces, has its own package-lock, and installs this file rather than a workspace link. Rebuild with `yarn setup`. After changing SDK source, explicitly refresh the example's packed dependency and lock with `npm --prefix examples/two-person install --force ./artifacts/finch-core-0.1.0.tgz`, then rebuild the example. Record artifacts with `node scripts/manifest.mjs` after validation.
-
-The Linux x64 install verifies the locked upstream mediasoup 3.32.1 npm
-bindings and the official kernel-6 Linux x64 Worker. For an offline install,
-cache the release archive in `.dev/mediasoup-release/3.32.1` or set
-`FLOCK_MEDIASOUP_RELEASE_DIR` to its containing directory. The gateway
-supervisor uses Linux pidfds and requires Python 3.13 or later.
-See [ADR 0027](docs/adr/0027-mediasoup-fork.md) for the release policy.
-To reinstall the exact Worker and bindings from the repository root:
-
-```bash
-export MEDIASOUP_WORKER_BIN="$PWD/node_modules/mediasoup/worker/out/Release/mediasoup-worker"
-ONNXRUNTIME_NODE_INSTALL=skip yarn install --frozen-lockfile --non-interactive
-./scripts/fetch-mediasoup.sh
-node scripts/verify-mediasoup-bindings.cjs node_modules/mediasoup
-printf '%s  %s\n' 10f54b0ba51e762dbb2b7f636af3650b46f5324f8c69194693671b9fa4873b92 \
-  "$MEDIASOUP_WORKER_BIN" | sha256sum --check --strict
-```
-
-The control app issues opaque single-use grants using protocol 1. Backend `POST /v1/grants` derives project from its Bearer credential; `GET /v1/projects/:project/rooms/:room` requires a credential belonging to that project. Browser WebSocket `/signal` accepts a single-use grant in a `join` message, never in the URL. Every signaling resource resolves through the connection's authenticated room and ownership maps.
-
-See [the slice decision](docs/adr/0001-phase-a-slice-1.md) for deviations and remaining architectural work, and [the manifest](artifacts/manifest.json) for exact pins/digests. Existing architecture documents remain the source of the full service requirements.
-
-Architecture references include the [service spec](docs/specs/spec.md), [public contracts](docs/specs/contracts.md), [integration contracts](docs/specs/integration-contracts.md), [safety and recovery](docs/specs/safety-recovery-contract.md), [session lifecycle](docs/specs/live-session-lifecycle.md), [project provisioning](docs/specs/site-project-provisioning.md), [glossary](GLOSSARY.md), and [ADRs](docs/adr/).
-
-Repository boundary: never modify the existing Runway/Atlas/Central checkouts or their configuration (`~/projects/exp/fc-bench`, `~/projects/exp/runway`), or Suite. Integrate through adapters in their owning repositories when separately authorized.
-
-Control API, fixed shared identities and parallel Phase B/C ownership: [decision 0003](docs/adr/0003-control-app-foundation.md). The Node test suite requires the control bench running.
-
-## Isolated local pilot
-
-Use `.dev/control-bench/env/bin/python scripts/setup-suite-pilot.py` to provision the owned pilot from the verified adapter snapshot, then use `scripts/suite-pilot.sh start|stop|status`. The pilot consumes packed SDK assets. Refresh an already installed dependency tree inside the owned snapshot with:
-
-```bash
-yarn build
-cp -a packages/core/dist/. .dev/suite-pilot/source/node_modules/@finch/core/dist/
-cp -a packages/vue/dist/. .dev/suite-pilot/source/node_modules/@finch/vue/dist/
-npm --prefix .dev/suite-pilot/source/frontend run build
-python3 scripts/check-suite-pilot-assets.py
-```
+<br>
+<br>
+<div align="center">
+	<a href="https://frappe.io" target="_blank">
+		<picture>
+			<source media="(prefers-color-scheme: light)" srcset="https://frappe.io/files/Frappe-black.png">
+			<source media="(prefers-color-scheme: dark)" srcset="https://frappe.io/files/Frappe-white.png">
+			<img src="https://frappe.io/files/Frappe-black.png" alt="Frappe Technologies" height="28"/>
+		</picture>
+	</a>
+</div>
