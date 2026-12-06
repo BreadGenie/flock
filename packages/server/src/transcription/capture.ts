@@ -25,6 +25,8 @@ type Options={
  videoReady?:(run:string)=>Promise<boolean>;
  names:()=>string[];
  sources:()=>Iterable<Track>;
+ /** Ogg Opus for one segment of 24 kHz mono PCM, about a twelfth of its size. */
+ encode?:(pcm:Buffer)=>Promise<Buffer>;
 };
 type OpenTrack={
  abort:AbortController;
@@ -49,6 +51,8 @@ type Active={
  cap?:NodeJS.Timeout;
  closing?:Promise<void>;
  touching:boolean;
+ /** Control decodes Opus segments; otherwise they go as raw PCM. */
+ opus?:boolean;
 };
 
 const SEGMENT_BYTES=10*48_000;
@@ -76,11 +80,15 @@ export class TranscriptionCapture {
   try{
    const body={title:actor.title,names:outputs?.transcription===false?[]:this.options.names(),
     ...(outputs&&{outputs}),...(outputs?.video&&actor.recording)};
-   try{run.state=await this.call(run,'start',body);}
+   let started:CaptureState&{audio?:unknown};
+   try{started=await this.call(run,'start',body);}
    catch(error){
     if(!(error instanceof AuthError)||error.code!=='control_unavailable')throw error;
-    run.state=await this.call(run,'start',body);
+    started=await this.call(run,'start',body);
    }
+   const {audio,...state}=started;
+   run.state=state;
+   run.opus=audio==='opus'&&!!this.options.encode;
   }catch(error){
    if(this.active===run)this.active=undefined;
    // A lost response can still have committed admission. The ownership lease
@@ -234,6 +242,14 @@ export class TranscriptionCapture {
   void task.then(()=>run.flushes.delete(task));
  }
 
+ private async audio(run:Active,pcm:Buffer):Promise<Record<string,unknown>>{
+  if(run.opus){
+   try{return {opus:(await this.options.encode!(pcm)).toString('hex'),samples:pcm.length/2};}
+   catch{/* Raw PCM still reaches control, only larger. */}
+  }
+  return {pcm:pcm.toString('hex')};
+ }
+
  private interruptAudio(run:Active){
   if(!run.state||run.state.transcription_interrupted||run.closing)return;
   run.state={...run.state,transcription_interrupted:true};
@@ -264,9 +280,10 @@ export class TranscriptionCapture {
   const observed=track.observed;
   track.observed=undefined;
   const binding=track.speaker.connection&&{connection:track.speaker.connection,generation:track.speaker.generation,observed};
-  const payload={binding,source:randomUUID().replaceAll('-',''),start_ms:start,pcm:pcm.toString('hex'),
+  const segment={binding,source:randomUUID().replaceAll('-',''),start_ms:start,
    speaker_id:track.speaker.subject,speaker_name:track.speaker.displayName};
   this.enqueue(run,track,async()=>{
+   const payload={...segment,...await this.audio(run,pcm)};
    let state:CaptureState;
    try{state=await this.call(run,'append',payload);}
    catch{state=await this.call(run,'append',payload);}

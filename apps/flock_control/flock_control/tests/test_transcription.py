@@ -42,6 +42,46 @@ def test_capture_restart_preserves_audio_and_fences_publication(session, monkeyp
     assert tx.application('artifact', session['project'], {'capture': capture['run']}) == result
 
 
+def test_opus_segments_are_stored_compressed_and_served_as_the_pcm_the_worker_verifies(session, monkeypatch):
+    import math
+    import struct
+    import subprocess
+
+    from flock_control.processing import audio
+
+    if not audio.available():
+        pytest.skip('no ffmpeg')
+    now = 100_000
+    monkeypatch.setattr(runs, 'milliseconds', lambda: now)
+    capture = {**session, 'title': 'Weekly meeting', 'names': ['Ada']}
+    assert tx.dispatch('start', capture)['audio'] == 'opus'
+    samples = 2 * audio.RATE
+    tone = b''.join(struct.pack('<h', round(8000 * math.sin(i / 10))) for i in range(samples))
+    opus = subprocess.run([audio.ffmpeg(), '-v', 'error', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', 'pipe:0',
+                           '-c:a', 'libopus', '-b:a', '32k', '-f', 'ogg', 'pipe:1'],
+                          input=tone, capture_output=True, check=True).stdout
+    segment = {**capture, 'source': uuid4().hex, 'start_ms': 0, 'speaker_id': 'ada', 'speaker_name': 'Ada'}
+    for bad, error in (({'opus': 'ff' * 64, 'samples': samples}, 'invalid_capture_request'),
+                       ({'opus': opus.hex(), 'samples': samples * 2}, 'invalid_capture_request'),
+                       ({'opus': opus.hex(), 'samples': 0}, 'invalid_capture_timeline')):
+        with pytest.raises(ControlError, match=error):
+            tx.dispatch('append', {**segment, **bad})
+    now += 3000
+    tx.dispatch('append', {**segment, 'opus': opus.hex(), 'samples': samples})
+    # The allowance counts the bytes held, about a twelfth of the raw audio.
+    held = frappe.db.sql('select bytes from jb_capture where id=%s', capture['run'])[0][0]
+    assert held == len(opus) < len(tone) / 8
+    queued = tx.dispatch('metrics', {})['queued_audio_seconds']
+    tx.dispatch('stop', {**capture, 'reason': 'host_stop'})
+    # Queued audio is measured in decoded time, not in bytes held.
+    assert tx.dispatch('metrics', {})['queued_audio_seconds'] - queued == 2
+    claim = tx.dispatch('claim', {'pool': tx.POOL})
+    [source] = claim['work']['sources']
+    assert (source['start_ms'], source['end_ms'], source['size']) == (0, 2000, len(tone))
+    pcm = bytes.fromhex(tx.dispatch('source', {**claim, 'source': segment['source']})['pcm'])
+    assert len(pcm) == source['size'] and hashlib.sha256(pcm).hexdigest() == source['sha256']
+
+
 def test_fair_claim_checkpoint_retry_and_retention(session, monkeypatch):
     from flock_control.authority import sessions
     from flock_control.authority.operations import insert
